@@ -91,10 +91,12 @@ export function selectCodexTurnAccountObservation(
     return undefined;
   }
   const now = Date.now();
-  const requiresCoverage =
-    reference !== undefined && hasConclusiveCodexAccountWindows(reference, now);
   const referenceReset =
     resolveCodexAccountUsageLimitResetAtMs(reference, now, false, "lower-bound") ?? 0;
+  // An untimed sibling does not invalidate a measured lower bound.
+  const requiresCoverage =
+    referenceReset > 0 ||
+    (reference !== undefined && hasConclusiveCodexAccountWindows(reference, now));
   const usable = (candidate: CodexRateLimitObservation | undefined) =>
     candidate &&
     (!requiresCoverage ||
@@ -187,9 +189,7 @@ export function rememberCodexInlineAccountObservation(
   if (!coversHeldAccountWindows(current, observation.value, now)) {
     // It cannot replace the cached deadline, but an exhausted meter still
     // limits what this turn can claim even when it supplies no timing.
-    return readCodexAccountWindows(observation.value).some(({ window }) =>
-      isUntimedCodexAccountWindow(window),
-    ) ||
+    return hasUntimedAccountMeter(observation.value) ||
       resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false, "lower-bound") !==
         undefined
       ? observation
@@ -281,8 +281,8 @@ export function rememberCodexRateLimitsRead(
         ? currentState?.spendControlOrder
         : checkpoint.order,
   });
-  // An incomplete read cannot replace the cached account snapshot. A longer
-  // measured reset still gives the durable writer a lower bound.
+  // An incomplete read cannot replace the cached account snapshot; it can
+  // still contribute a lower bound or evidence that the full reset is unknown.
   const reset = resolveCodexAccountUsageLimitResetAtMs(value, receivedAt, spendControlReached);
   const previousReset = resolveCodexAccountUsageLimitResetAtMs(
     currentState?.accountObservation?.value,
@@ -291,6 +291,7 @@ export function rememberCodexRateLimitsRead(
   );
   return coversKnown ||
     reportedSpendControlReached !== undefined ||
+    hasUntimedAccountMeter(value) ||
     (reset !== undefined && reset > (previousReset ?? 0))
     ? observation
     : undefined;
@@ -452,6 +453,10 @@ function mergeRateLimitUpdate(
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {
   return value && isJsonObject(value[key]) ? value[key] : undefined;
+}
+
+function hasUntimedAccountMeter(value: JsonValue): boolean {
+  return readCodexAccountWindows(value).some(({ window }) => isUntimedCodexAccountWindow(window));
 }
 
 function hasConclusiveCodexAccountWindows(value: JsonValue, nowMs: number): boolean {

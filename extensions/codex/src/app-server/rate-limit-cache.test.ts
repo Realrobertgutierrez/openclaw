@@ -602,13 +602,17 @@ it.each([
   "inline exhaustion",
   "inline before primary notice",
   "untimed inline on warm cache",
+  "longer inline secondary",
+  "untimed sparse read on warm cache",
   "sparse capacity notice",
 ] as const)("settles only evidenced account quota after %s", async (scenario) => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
   const primary = { usedPercent: 100, resetsAt: now / 1000 + 300 };
-  const inlineBeforeNotice = scenario === "inline before primary notice";
+  const longerSecondary = scenario === "longer inline secondary";
+  const inlineBeforeNotice = scenario === "inline before primary notice" || longerSecondary;
   const warmInline = scenario === "untimed inline on warm cache";
+  const warmRead = scenario === "untimed sparse read on warm cache";
   const untimed = { usedPercent: 100 };
   const bound = {
     rateLimits: { limitId: "codex", primary: { ...primary, resetsAt: now / 1000 + 360 } },
@@ -622,12 +626,15 @@ it.each([
       if (inlineBeforeNotice) {
         throw new Error("account rate-limit read timed out");
       }
+      if (warmRead) {
+        return { rateLimits: { limitId: "codex", secondary: untimed } };
+      }
       return scenario === "inline exhaustion" || warmInline
         ? bound
         : { rateLimits: { planType: "pro" } };
     }),
   });
-  if (warmInline) {
+  if (warmInline || warmRead) {
     rememberCodexRateLimitsRead(client, {
       rateLimits: {
         limitId: "codex",
@@ -647,8 +654,13 @@ it.each([
       mergeCodexRateLimitsUpdate(client, { rateLimits });
     }
   }
-  if (inlineBeforeNotice) {
-    mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "codex", primary } });
+  if (inlineBeforeNotice || warmRead) {
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: {
+        limitId: "codex",
+        primary: longerSecondary ? { ...primary, resetsAt: now / 1000 + 120 } : primary,
+      },
+    });
   }
   const result = await resolveCodexTurnStartError({
     client,
@@ -665,8 +677,8 @@ it.each([
                 rateLimits: {
                   rateLimits: {
                     limitId: "codex",
-                    ...(warmInline ? {} : { primary }),
-                    secondary: untimed,
+                    ...(warmInline ? {} : { primary: longerSecondary ? untimed : primary }),
+                    secondary: longerSecondary ? primary : untimed,
                   },
                 },
               }
@@ -682,7 +694,7 @@ it.each([
   if (scenario === "sparse capacity notice") {
     expect(result?.message).toContain("could not determine a reset time");
   } else {
-    const minutes = scenario === "separate meters" ? 2 : inlineBeforeNotice ? 5 : 6;
+    const minutes = scenario === "separate meters" ? 2 : inlineBeforeNotice || warmRead ? 5 : 6;
     expect(result?.message).toContain("Wait at least " + minutes + " minutes");
     expect(result?.rateLimitsForProfile?.minimumResetOnly).toBe(true);
   }
