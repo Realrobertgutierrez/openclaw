@@ -411,6 +411,8 @@ it.each([
   [true, true, "newer bound during read"],
   [true, false, "spending cap reply"],
   [false, false, "stronger partial without sibling"],
+  [false, false, "cold same meter"],
+  [true, false, "spending notice during failed read"],
 ] as const)(
   "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s, ordering: %s)",
   async (warm, complete, ordering) => {
@@ -420,7 +422,8 @@ it.each([
     const untimed = ordering === "untimed secondary";
     const omitted = ordering === "omitted untimed secondary";
     const newer = ordering === "newer bound during read";
-    const cap = ordering === "spending cap reply";
+    const failedRead = ordering === "spending notice during failed read";
+    const cap = ordering === "spending cap reply" || failedRead;
     const stronger = ordering === "stronger partial without sibling";
     const minimum = untimed || stronger || (omitted && !complete);
     const primary = { usedPercent: 100, resetsAt: now / 1_000 + (earlier ? 180 : 300) };
@@ -441,6 +444,10 @@ it.each([
       request: vi.fn(async () => {
         if (untimed) {
           return partlyTimed;
+        }
+        if (failedRead) {
+          mergeCodexRateLimitsUpdate(client, spendOnly);
+          throw new Error("account rate-limit read timed out");
         }
         if (cap) {
           return spendOnly;
@@ -487,6 +494,11 @@ it.each([
       mergeCodexRateLimitsUpdate(client, strongerNotice);
     } else if (!untimed && !newer && ordering !== "disjoint during read") {
       mergeCodexRateLimitsUpdate(client, notice);
+    }
+    if (ordering === "cold same meter") {
+      mergeCodexRateLimitsUpdate(client, {
+        rateLimits: { ...notice.rateLimits, primary: { ...primary, resetsAt: now / 1_000 + 120 } },
+      });
     }
     if (ordering === "successive") {
       mergeCodexRateLimitsUpdate(client, {

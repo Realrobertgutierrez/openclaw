@@ -86,9 +86,14 @@ export function selectCodexTurnAccountObservation(
   const now = Date.now();
   const requiresCoverage =
     reference !== undefined && hasConclusiveCodexAccountWindows(reference, now);
+  const referenceReset =
+    resolveCodexAccountUsageLimitResetAtMs(reference, now, false, "lower-bound") ?? 0;
   const usable = (candidate: CodexRateLimitObservation | undefined) =>
     candidate &&
-    (!requiresCoverage || coversCodexAccountRateLimitWindows(candidate.value, reference))
+    (!requiresCoverage ||
+      coversCodexAccountRateLimitWindows(candidate.value, reference) ||
+      (resolveCodexAccountUsageLimitResetAtMs(candidate.value, now, false, "lower-bound") ?? 0) >
+        referenceReset)
       ? candidate
       : undefined;
   const measuredOrder = state.accountObservationOrder ?? 0;
@@ -102,7 +107,7 @@ export function selectCodexTurnAccountObservation(
     bound.resetAt >
       Math.max(
         resolveCodexAccountUsageLimitResetAtMs(measured?.value, now, false) ?? 0,
-        resolveCodexAccountUsageLimitResetAtMs(reference, now, false, "lower-bound") ?? 0,
+        referenceReset,
       )
       ? {
           ...bound.observation,
@@ -197,7 +202,14 @@ export function rememberCodexRateLimitsRead(
       : settled;
   }
   if (value === undefined) {
-    return undefined;
+    return newerSpendControl === undefined
+      ? undefined
+      : {
+          value: { rateLimits: { spendControlReached: newerSpendControl } },
+          observedAt: checkpoint.requestedAt,
+          spendControlReached: newerSpendControl,
+          reportedSpendControlReached: newerSpendControl,
+        };
   }
   const reportedSpendControlReached = newerSpendControl ?? replySpendControl;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
@@ -392,17 +404,23 @@ function coversHeldAccountWindows(
   value: JsonValue,
   now: number,
 ): boolean {
-  const known = state?.accountObservation?.value;
-  // An omitted meter is not recovery while a previously measured hold is active.
-  if (
-    known !== undefined &&
-    resolveCodexAccountUsageLimitResetAtMs(known, now, false) !== undefined &&
-    !coversCodexAccountRateLimitWindows(value, known)
-  ) {
-    return false;
+  if (!state || coversCodexAccountRateLimitWindows(value)) {
+    return true;
   }
-  return !state?.accountLowerBounds?.some(
-    ({ observation, resetAt }) =>
-      resetAt > now && !coversCodexAccountRateLimitWindows(value, observation.value),
+  const known = state.accountObservation?.value;
+  const knownReset = resolveCodexAccountUsageLimitResetAtMs(known, now, false);
+  // Partial evidence cannot relax an active hold even if it repeats the only known meter.
+  if (knownReset === undefined && !state.accountLowerBounds?.some(({ resetAt }) => resetAt > now)) {
+    return true;
+  }
+  const reset = resolveCodexAccountUsageLimitResetAtMs(value, now, false, "lower-bound") ?? 0;
+  return (
+    (knownReset === undefined ||
+      (reset >= knownReset && coversCodexAccountRateLimitWindows(value, known))) &&
+    !state.accountLowerBounds?.some(
+      ({ observation, resetAt }) =>
+        resetAt > now &&
+        (reset < resetAt || !coversCodexAccountRateLimitWindows(value, observation.value)),
+    )
   );
 }
