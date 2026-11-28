@@ -415,6 +415,7 @@ it.each([
   [true, false, "spending notice during failed read"],
   [true, false, "spending clearance during failed read"],
   [false, false, "untimed notice before error"],
+  [false, false, "untimed notice during failed read"],
 ] as const)(
   "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s, ordering: %s)",
   async (warm, complete, ordering) => {
@@ -429,7 +430,9 @@ it.each([
     const cap = ordering === "spending cap reply" || (failedRead && !clearsCap);
     const stronger = ordering === "stronger partial without sibling";
     const untimedBeforeError = ordering === "untimed notice before error";
-    const minimum = untimed || stronger || untimedBeforeError || (omitted && !complete);
+    const untimedDuringRead = ordering === "untimed notice during failed read";
+    const minimum =
+      untimed || stronger || untimedBeforeError || untimedDuringRead || (omitted && !complete);
     const primary = { usedPercent: 100, resetsAt: now / 1_000 + (earlier ? 180 : 300) };
     const notice = { rateLimits: { limitId: "codex", primary } };
     const partlyTimed = { rateLimits: { ...notice.rateLimits, secondary: { usedPercent: 100 } } };
@@ -451,6 +454,12 @@ it.each([
       request: vi.fn(async () => {
         if (untimed) {
           return partlyTimed;
+        }
+        if (untimedDuringRead) {
+          mergeCodexRateLimitsUpdate(client, {
+            rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } },
+          });
+          throw new Error("account rate-limit read timed out");
         }
         if (failedRead) {
           mergeCodexRateLimitsUpdate(client, spendOnly);
@@ -557,15 +566,21 @@ it.each([
         ? strongerNotice
         : untimedBeforeError
           ? earlierMeasured
-          : minimum
-            ? partlyTimed
-            : complete && !newer
-              ? reply
-              : notice,
+          : untimedDuringRead
+            ? notice
+            : minimum
+              ? partlyTimed
+              : complete && !newer
+                ? reply
+                : notice,
     );
     expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
     if (clearsCap) {
       expect(result?.rateLimitsForProfile?.spendControlReached).toBe(false);
+    }
+    if (untimedDuringRead) {
+      expect(result?.rateLimitsForProfile?.minimumResetOnly).toBe(true);
+      expect(result?.message).not.toContain("Next reset in");
     }
   },
 );

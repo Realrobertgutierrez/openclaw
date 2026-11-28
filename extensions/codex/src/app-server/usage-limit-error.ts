@@ -402,11 +402,16 @@ async function refreshCodexUsageLimitError(params: {
       resolveObservedAccountReset(refreshed, undefined, knownSpendControlReached) !== undefined);
   // Incomplete refreshes cannot supersede a longer measured bound from this turn.
   const keepInitial =
+    initialObservation !== undefined &&
     !refreshSettles &&
     knownSpendControlReached !== true &&
     (resolveObservedAccountReset(initialObservation, "lower-bound", knownSpendControlReached) ??
       0) > (resolveObservedAccountReset(refreshed, "lower-bound", knownSpendControlReached) ?? 0);
-  const settledObservation = keepInitial ? initialObservation : (refreshed ?? initialObservation);
+  const settledObservation = keepInitial
+    ? refreshed?.minimumResetOnly
+      ? { ...initialObservation, minimumResetOnly: true as const }
+      : initialObservation
+    : (refreshed ?? initialObservation);
   const reserve = readRecentCodexRateLimitState(params.client)?.reserveNotification;
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,

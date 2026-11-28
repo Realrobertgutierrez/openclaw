@@ -145,7 +145,7 @@ export function selectCodexTurnAccountObservation(
         ? { value: reference, observedAt: checkpoint.requestedAt, minimumResetOnly: true }
         : observation && reset > 0
           ? { ...observation, minimumResetOnly: true }
-          : untimed.observation;
+          : { ...untimed.observation, minimumResetOnly: true };
   }
   if (!observation) {
     return undefined;
