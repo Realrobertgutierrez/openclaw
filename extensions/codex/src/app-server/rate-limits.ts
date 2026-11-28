@@ -258,14 +258,18 @@ export function isUntimedCodexAccountWindow(window: RateLimitReset) {
   return (window.usedPercent ?? 0) >= 100 && window.resetsAtMs === 0;
 }
 
+export function isMeasuredRateLimitWindow(window: RateLimitReset, now: number) {
+  return window.usedPercent !== undefined && (window.usedPercent < 100 || now < window.resetsAtMs);
+}
+
 export function hasCompleteCodexRateLimitWindows(value: JsonValue, limitId: string, nowMs: number) {
   const snapshot = collectCodexRateLimitSnapshots(value).find(
     (entry) => resolveCodexRateLimitId(entry) === limitId,
   );
   const windows = snapshot ? readWindowEntries(snapshot) : [];
-  const isSettled = ({ usedPercent, resetsAtMs }: RateLimitReset) =>
-    usedPercent !== undefined && (usedPercent < 100 || resetsAtMs > nowMs);
-  return windows.length > 0 && windows.every(({ window }) => isSettled(window));
+  return (
+    windows.length > 0 && windows.every(({ window }) => isMeasuredRateLimitWindow(window, nowMs))
+  );
 }
 
 export function coversCodexAccountRateLimitWindows(newer: JsonValue, reference?: JsonValue) {
@@ -643,8 +647,7 @@ function selectSnapshotBlockingReset(
     authority !== "lower-bound" &&
     isCodexLimitSnapshot(snapshot) &&
     windows.some(
-      ({ window }) =>
-        window.usedPercent === undefined || (window.usedPercent >= 100 && !window.resetsAtMs),
+      ({ window }) => window.usedPercent === undefined || isUntimedCodexAccountWindow(window),
     )
   ) {
     return undefined;

@@ -6,6 +6,7 @@ import {
   confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
   hasCompleteCodexRateLimitWindows,
+  isMeasuredRateLimitWindow,
   isUntimedCodexAccountWindow,
   type LimitWindowKey,
   readCodexAccountSpendControlReached,
@@ -139,6 +140,31 @@ export function selectCodexTurnAccountObservation(
   }
   if (!observation) {
     return undefined;
+  }
+  if (reference !== undefined && !observation.minimumResetOnly) {
+    const inlineUntimed = readCodexAccountWindows(reference).filter(({ window }) =>
+      isUntimedCodexAccountWindow(window),
+    );
+    if (
+      inlineUntimed.length > 0 &&
+      !(
+        coversCodexAccountRateLimitWindows(observation.value) &&
+        confirmsCodexAccountCapacity(observation.value, false)
+      )
+    ) {
+      const observedWindows = readCodexAccountWindows(observation.value);
+      if (
+        inlineUntimed.some(
+          ({ key }) =>
+            !observedWindows.some(
+              (candidate) =>
+                candidate.key === key && isMeasuredRateLimitWindow(candidate.window, now),
+            ),
+        )
+      ) {
+        observation = { ...observation, minimumResetOnly: true };
+      }
+    }
   }
   // Spending evidence since dispatch is independent of the measured window.
   return (state.spendControlOrder ?? 0) > checkpoint.order
@@ -329,10 +355,7 @@ export function mergeCodexRateLimitsUpdate(
             value: { rateLimits: { limitId, [key]: update[key] ?? null } },
           },
         };
-      } else if (
-        window.usedPercent !== undefined &&
-        (window.usedPercent < 100 || window.resetsAtMs > now)
-      ) {
+      } else if (isMeasuredRateLimitWindow(window, now)) {
         delete untimedExhaustion[key];
       }
     }
