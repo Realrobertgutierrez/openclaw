@@ -271,11 +271,8 @@ function resolveObservedSpendingState(
   newer: CodexRateLimitObservation | undefined,
   prior: boolean | undefined,
 ): boolean | undefined {
-  // A sparse observation can inherit an older clear, but cannot override a reported cap.
-  return (
-    newer?.reportedSpendControlReached ??
-    (prior === true ? true : (newer?.spendControlReached ?? prior))
-  );
+  // Sparse observations inherit cache history, not a new provider decision.
+  return newer?.reportedSpendControlReached ?? prior ?? newer?.spendControlReached;
 }
 
 function resolveObservedAccountReset(observation: CodexRateLimitObservation | undefined) {
