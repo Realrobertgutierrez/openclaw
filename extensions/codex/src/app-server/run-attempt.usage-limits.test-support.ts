@@ -270,11 +270,11 @@ export function registerCodexUsageLimitTests() {
       },
     );
 
-    it.each(["primary", "unrelated"] as const)(
+    it.each(["primary", "unrelated", "primary before inline quota"] as const)(
       "preserves reset details with a %s startup update",
       async (source) => {
         const resetsAt = Math.ceil(Date.now() / 1000) + 120;
-        const primary = source === "primary";
+        const primary = source !== "unrelated";
         const unrelated = {
           method: "account/rateLimits/updated",
           params: { rateLimits: exhaustedLimit(resetsAt + 60, "codex_other", 60) },
@@ -286,6 +286,21 @@ export function registerCodexUsageLimitTests() {
             if (primary) {
               expect(readCodexRateLimitsRevision(harness.client)).toBe(revision + 1);
             }
+            if (source === "primary before inline quota") {
+              throw new CodexAppServerRpcError(
+                {
+                  code: -32603,
+                  message: usageError.message,
+                  data: {
+                    error: {
+                      ...usageError,
+                      rateLimits: { rateLimits: exhaustedLimit(resetsAt + 5_400) },
+                    },
+                  },
+                },
+                "turn/start",
+              );
+            }
             throwUsageError();
           }
           return undefined;
@@ -293,11 +308,23 @@ export function registerCodexUsageLimitTests() {
         if (!primary) {
           rememberCodexRateLimitsRead(harness.client, { rateLimits: exhaustedLimit(resetsAt) });
         }
-        const params = createUsageParams(primary ? "agent" : undefined);
+        const params = createUsageParams(
+          primary ? "startup-" + source.replaceAll(" ", "-") : undefined,
+        );
+        if (primary) {
+          saveAuthProfileStore(params.authProfileStore, params.agentDir);
+        }
         const result = await runCodexAppServerAttempt(params);
         if (primary) {
           expect(readAttemptTerminal(result).promptErrorSource).toBe("prompt");
-          expectResetError(result);
+          const error = expectResetError(result);
+          expect(error.message).toContain(usageError.message);
+          expectRateRead(harness, false);
+          const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+          expect(persisted.usageStats?.["openai:work"]).toMatchObject({
+            blockedUntil: resetsAt * 1000,
+            blockedSource: "codex_rate_limits",
+          });
         } else {
           expect(expectUsageLimitPromptError(result).message).toContain("Next reset in");
           expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();

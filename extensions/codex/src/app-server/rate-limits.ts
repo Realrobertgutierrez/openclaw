@@ -613,11 +613,19 @@ function selectSnapshotBlockingReset(
   snapshot: RateLimitSnapshot,
   nowMs: number,
 ): RateLimitReset | undefined {
-  const entries = readWindowEntries(snapshot);
-  const exhausted = entries.filter(({ window }) => (window.usedPercent ?? 0) >= 100);
-  // Once the provider identifies an exhausted window, its healthy sibling cannot supply a reset.
-  const window = selectRateLimitWindowEntry(exhausted.length ? exhausted : entries, nowMs)?.window;
-  return window && window.resetsAtMs > nowMs ? window : undefined;
+  // Workspace caps and depleted credits are not timed by the included usage windows.
+  if (
+    snapshot.spendControlReached ||
+    (snapshot.rateLimitReachedType && snapshot.rateLimitReachedType !== "rate_limit_reached")
+  ) {
+    return undefined;
+  }
+  return selectRateLimitWindowEntry(
+    readWindowEntries(snapshot).filter(
+      ({ window }) => (window.usedPercent ?? 0) >= 100 && window.resetsAtMs > nowMs,
+    ),
+    nowMs,
+  )?.window;
 }
 
 function selectRateLimitWindowEntry(

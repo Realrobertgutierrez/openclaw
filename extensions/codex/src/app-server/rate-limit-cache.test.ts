@@ -137,6 +137,24 @@ it("does not replace a newer ordinary update with an older account read", () => 
   expect(readRecentCodexRateLimits(client)).toEqual(fresh);
 });
 
+it("keeps read availability across supplemental updates, but not a newer ordinary observation", () => {
+  const client = clientIdentity();
+  const now = 1_900_000_000_000;
+  const resetsAt = now / 1_000 + 120;
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: true,
+    rateLimits: snapshot("codex", 45),
+  });
+  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("gpt-reserve", 100) });
+  expect(readRecentCodexRateLimits(client)).toHaveProperty("ordinaryUsageAllowed", true);
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { ...snapshot("codex", 100), primary: { usedPercent: 100, resetsAt } },
+  });
+  expect(resolveCodexAccountUsageLimitResetAtMs(readRecentCodexRateLimits(client), now)).toBe(
+    resetsAt * 1_000,
+  );
+});
+
 it("keeps ordinary exhaustion when a sparse Reserve notification follows it", () => {
   const client = clientIdentity();
   const now = 1_900_000_000_000;

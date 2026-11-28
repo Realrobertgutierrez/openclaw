@@ -158,11 +158,16 @@ function mergeRateLimitUpdate(
       [limitId]: merged,
     };
   }
-  return {
+  const next: JsonObject = {
     ...currentEnvelope,
     rateLimits: nextPrimary,
     ...(nextByLimitId ? { rateLimitsByLimitId: nextByLimitId } : {}),
   };
+  if (limitId === "codex") {
+    // This read-only flag is not part of the new ordinary meter observation.
+    delete next.ordinaryUsageAllowed;
+  }
+  return next;
 }
 
 function hasCodexRateLimit(value: JsonValue): boolean {

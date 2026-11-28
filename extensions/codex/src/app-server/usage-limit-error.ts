@@ -81,6 +81,7 @@ type CodexUsageLimitErrorSource = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
+  nativeRateLimitReachedType?: string;
   rateLimitsForProfile?: CodexRateLimitObservation;
 };
 
@@ -347,7 +348,8 @@ async function refreshCodexUsageLimitError(params: {
     promptError: new CodexUsageLimitPromptError(
       message,
       params.source.message,
-      readCodexRateLimitReachedType(params.source.rateLimits) ??
+      params.source.nativeRateLimitReachedType ??
+        readCodexRateLimitReachedType(params.source.rateLimits) ??
         readCodexRateLimitReachedType(rateLimits),
     ),
     rateLimitsForProfile: refreshed
@@ -419,18 +421,19 @@ function readCodexTurnStartUsageLimitErrorSource(
     notificationError.message === errorPayload.message
       ? notificationError
       : errorPayload;
-  // The cached snapshot may predate this attempt or belong to another turn on
-  // the same process. Trust it for the auth profile only when this client saw
-  // a primary update after this turn's startup began.
+  // The inline quota can have been sampled when startup began. An ordinary
+  // observation from after that checkpoint supplies timing, not the error cause.
+  const newerAccount = selectCodexTurnAccountObservation(cached, beforeTurnStart);
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
-    rateLimits: errorPayload.rateLimits ?? cached?.value,
+    nativeRateLimitReachedType: readCodexRateLimitReachedType(errorPayload.rateLimits),
+    rateLimits: newerAccount ? cached?.value : (errorPayload.rateLimits ?? cached?.value),
     rateLimitsForProfile:
-      // The error can carry a snapshot gathered before the reply arrived.
-      errorPayload.rateLimits !== undefined && beforeTurnStart
+      newerAccount ??
+      (errorPayload.rateLimits !== undefined && beforeTurnStart
         ? { value: errorPayload.rateLimits, observedAt: beforeTurnStart.requestedAt }
-        : selectCodexTurnAccountObservation(cached, beforeTurnStart),
+        : undefined),
   };
 }
 
