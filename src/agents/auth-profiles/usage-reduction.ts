@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asDateTimestampMs,
@@ -36,7 +37,11 @@ function hasWhamAccountBlock(stats: ProfileUsageStats, now: number) {
 
 function readWhamModelBlock(stats: ProfileUsageStats, model: string, now: number) {
   const window = readModelCooldown(stats, model);
-  return window?.reason === "subscription_limit" && window.source === "wham" && window.until > now
+  // Older scoped rows had no observation timestamp; keep their recheck without
+  // applying an account probe to newly recorded, model-specific quota.
+  return window?.reason === "subscription_limit" &&
+    (window.source === "wham" || window.observedAt === undefined) &&
+    window.until > now
     ? window
     : undefined;
 }
@@ -78,7 +83,7 @@ export function reduceWhamReprobe(
   }
   const modelCooldowns = { ...stats.modelCooldowns };
   if (result.blockedUntil) {
-    modelCooldowns[target] = { ...window, until: result.blockedUntil, observedAt };
+    modelCooldowns[target] = { ...window, until: result.blockedUntil, source: "wham", observedAt };
   } else {
     delete modelCooldowns[target];
   }
@@ -126,6 +131,27 @@ export function isSameWhamCredential(
     normalizeProviderId(expected.provider) === normalizeProviderId(current.provider) &&
     expected.access === current.access &&
     expected.accountId === current.accountId
+  );
+}
+
+export function isSameQuotaCredential(
+  expected: AuthProfileCredential,
+  current: AuthProfileCredential,
+): boolean {
+  if (expected.type === "oauth") {
+    return isSameWhamCredential(expected, current);
+  }
+  if (normalizeProviderId(expected.provider) !== normalizeProviderId(current.provider)) {
+    return false;
+  }
+  if (expected.type === "api_key" && current.type === "api_key") {
+    return expected.key === current.key && isDeepStrictEqual(expected.keyRef, current.keyRef);
+  }
+  return (
+    expected.type === "token" &&
+    current.type === "token" &&
+    expected.token === current.token &&
+    isDeepStrictEqual(expected.tokenRef, current.tokenRef)
   );
 }
 

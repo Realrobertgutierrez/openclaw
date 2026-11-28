@@ -155,6 +155,8 @@ describe("modelsAuthListCommand", () => {
       id: profileId,
       label: profileId,
       blockedModel: model,
+      cooldownUntil: "2026-08-30T00:01:00.000Z",
+      cooldownReason: "rate_limit",
       modelCooldowns: [
         {
           modelId: model,

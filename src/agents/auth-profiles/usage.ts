@@ -3,7 +3,6 @@
  * Records failures under the store lock, applies WHAM usage probes for Codex
  * subscription OAuth profiles, and exposes display helpers for unavailable profiles.
  */
-import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asDateTimestampMs,
@@ -47,6 +46,7 @@ import type {
 import { resolveUsageWindowUntil } from "./usage-failure-state.js";
 import { runAuthProfileUsage } from "./usage-lifecycle.js";
 import {
+  isSameQuotaCredential,
   isSameWhamCredential,
   reduceAuthProfileQuota,
   reduceWhamReprobe,
@@ -694,13 +694,7 @@ export async function markAuthProfileBlockedUntil(params: {
       const profileLocal = freshStore.profiles[profileId];
       if (
         !profileLocal ||
-        (checkCredential &&
-          !(observedProfile.type === "token" && profileLocal.type === "token"
-            ? normalizeProviderId(observedProfile.provider) ===
-                normalizeProviderId(profileLocal.provider) &&
-              observedProfile.token === profileLocal.token &&
-              isDeepStrictEqual(observedProfile.tokenRef, profileLocal.tokenRef)
-            : isSameWhamCredential(observedProfile, profileLocal)))
+        (checkCredential && !isSameQuotaCredential(observedProfile, profileLocal))
       ) {
         return false;
       }

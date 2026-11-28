@@ -82,9 +82,15 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       };
       const options = { rateLimits, rateLimitsAuthoritative: true, nowMs };
       expect(
-        usageError({ ...options, turnReserveRateLimits: { rateLimits: reserve(100, 120) } }),
+        usageError({
+          ...options,
+          turnReserveRateLimits: [
+            { rateLimits: { limitName: "gpt-reserve" } },
+            { rateLimits: reserve(100, 120) },
+          ],
+        }),
       ).toContain("Next reset in 2 minutes");
-      expect(usageError({ ...options, turnReserveRateLimits: null })).toContain(
+      expect(usageError({ ...options, turnReserveRateLimits: [] })).toContain(
         "current account usage does not report an exhausted limit",
       );
     },

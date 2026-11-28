@@ -130,7 +130,14 @@ export async function modelsAuthListCommand(
       agentDir: shortenHomePath(agentDir),
       authStatePath: shortenHomePath(resolveAuthStatePathForDisplay(agentDir)),
       provider: provider || null,
-      profiles,
+      profiles: profiles.map((profile) => {
+        const throttles = profile.modelCooldowns?.filter((entry) => entry.reason === "rate_limit");
+        const throttle =
+          !profile.cooldownUntil && throttles?.length === 1 ? throttles[0] : undefined;
+        return throttle
+          ? { ...profile, cooldownUntil: throttle.until, cooldownReason: throttle.reason }
+          : profile;
+      }),
     });
     return;
   }

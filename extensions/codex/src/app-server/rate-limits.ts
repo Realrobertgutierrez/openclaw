@@ -102,7 +102,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  turnReserveRateLimits?: JsonValue;
+  turnReserveRateLimits?: ReadonlyArray<JsonValue | undefined>;
   knownSpendControlReached?: boolean;
   rateLimitsAuthoritative?: boolean;
   nowMs?: number;
@@ -116,10 +116,12 @@ export function formatCodexUsageLimitErrorMessage(params: {
   let allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
   if (params.turnReserveRateLimits !== undefined) {
     allSnapshots = allSnapshots.filter((snapshot) => !isReserveSnapshot(snapshot));
-    const reserve = collectCodexRateLimitSnapshots(params.turnReserveRateLimits).find(
-      isReserveSnapshot,
-    );
-    if (reserve && selectSnapshotBlockingReset(reserve, nowMs)) {
+    const reserve = params.turnReserveRateLimits
+      .flatMap(collectCodexRateLimitSnapshots)
+      .find(
+        (snapshot) => isReserveSnapshot(snapshot) && selectSnapshotBlockingReset(snapshot, nowMs),
+      );
+    if (reserve) {
       allSnapshots.push(reserve);
     }
   }

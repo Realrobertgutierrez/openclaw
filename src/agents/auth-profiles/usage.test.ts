@@ -308,7 +308,7 @@ describe("markAuthProfileBlockedUntil", () => {
     expect(inCooldown(store, now + 60_000, [model, sibling])).toEqual([true, false]);
   });
 
-  it("settles confirmed account capacity without discarding independent model holds", async () => {
+  it.each([false, true])("settles quota with a saved credential (API key: %s)", async (apiKey) => {
     const blockedUntil = now + 60_000;
     const store = codexStore({
       modelCooldowns: { [model]: block(blockedUntil) },
@@ -317,6 +317,9 @@ describe("markAuthProfileBlockedUntil", () => {
       blockedReason: "subscription_limit",
       lastAccountQuotaAt: now - 2000,
     });
+    if (apiKey) {
+      store.profiles[codexId] = { type: "api_key", provider: "openai", key: "test" };
+    }
     const record = (reset: number | null, observedAt: number) => {
       mockLockedUpdateForStore(store);
       return atTime(now, () =>
@@ -725,7 +728,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     },
   );
 
-  it("shortens a migrated WHAM block without widening it to sibling models", async () => {
+  it.each([true, false])("rechecks legacy model quota (WHAM: %s)", async (wham) => {
     const now = testNow;
     const modelId = "gpt-5.5";
     prepareSharedAuthStoreOwnershipForNative();
@@ -733,7 +736,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       coerceProfileUsageStats({
         blockedUntil: now + 6 * 86_400_000,
         blockedReason: "subscription_limit",
-        blockedSource: "wham",
+        blockedSource: wham ? "wham" : "codex_rate_limits",
         blockedScope: "model",
         blockedModel: modelId,
       }),

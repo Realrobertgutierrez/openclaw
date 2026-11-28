@@ -375,10 +375,12 @@ async function refreshCodexUsageLimitError(params: {
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
     rateLimits: settledObservation?.value ?? params.source.rateLimits,
-    turnReserveRateLimits:
+    turnReserveRateLimits: [
       reserve && params.checkpoint && reserve.order > params.checkpoint.order
         ? reserve.value
-        : (params.source.rateLimits ?? null),
+        : undefined,
+      params.source.rateLimits,
+    ],
     knownSpendControlReached,
     rateLimitsAuthoritative: rateLimits !== undefined,
   });
