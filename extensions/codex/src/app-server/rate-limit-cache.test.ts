@@ -760,14 +760,17 @@ it("keeps read-backed capacity when a newer notice agrees", () => {
   ).toBeUndefined();
 });
 
-it("keeps current-turn Reserve timing when sparse metadata arrives during the account read", async () => {
+it.each([
+  ["metadata-only update", {}],
+  ["measurement without a reset", { primary: { usedPercent: 100, resetsAt: null } }],
+] as const)("uses the latest current-turn Reserve timing after a %s", async (_label, update) => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
   const identity = clientIdentity();
   const client = Object.assign(identity, {
     request: vi.fn(async () => {
       mergeCodexRateLimitsUpdate(identity, {
-        rateLimits: { limitId: "gpt-reserve", planType: "pro" },
+        rateLimits: { limitId: "gpt-reserve", planType: "pro", ...update },
       });
       return {
         ordinaryUsageAllowed: true,
@@ -791,7 +794,12 @@ it("keeps current-turn Reserve timing when sparse metadata arrives during the ac
     promptError: native,
     checkpoint,
   });
-  expect(failure?.message).toContain("Next reset in 2 minutes");
+  if ("primary" in update) {
+    expect(failure?.message).not.toContain("Next reset in");
+    expect(failure?.message).toContain("current account usage does not report an exhausted limit");
+  } else {
+    expect(failure?.message).toContain("Next reset in 2 minutes");
+  }
   expect(
     resolveCodexAccountUsageLimitResetAtMs(failure?.rateLimitsForProfile?.value, now),
   ).toBeUndefined();

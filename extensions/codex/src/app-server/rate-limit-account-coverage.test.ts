@@ -34,6 +34,7 @@ it.each([
   "sparse timed notice after warm two-meter capacity and failed read",
   "older capacity reply",
   "older capacity reply after past-due exhaustion",
+  "older capacity reply after exhaustion expires in flight",
   "newer confirmed recovery",
   "explicit allowance",
 ])("only settles an account hold with sufficient read evidence: %s", async (scenario) => {
@@ -42,6 +43,7 @@ it.each([
   const identity = {} as CodexAppServerClient;
   const olderCapacity = scenario.startsWith("older capacity reply");
   const pastDue = scenario.endsWith("past-due exhaustion");
+  const expiresInFlight = scenario.endsWith("expires in flight");
   const failedSparseNotice = scenario.startsWith("sparse timed notice");
   const warmTwoMeter =
     failedSparseNotice || scenario === "null secondary after warm two-meter capacity";
@@ -96,9 +98,17 @@ it.each([
         mergeCodexRateLimitsUpdate(identity, {
           rateLimits: {
             limitId: "codex",
-            secondary: { usedPercent: 100, ...(pastDue ? { resetsAt: now / 1_000 } : {}) },
+            secondary: {
+              usedPercent: 100,
+              ...(pastDue || expiresInFlight
+                ? { resetsAt: now / 1_000 + (expiresInFlight ? 2 : 0) }
+                : {}),
+            },
           },
         });
+      }
+      if (expiresInFlight) {
+        clock.mockReturnValue(now + 2_001);
       }
       const reply = {
         ...(scenario === "explicit allowance" ? { ordinaryUsageAllowed: true } : {}),
@@ -141,9 +151,9 @@ it.each([
     recovered ? true : undefined,
   );
   const extended = scenario === "longer measured primary";
-  expect(resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, now)).toBe(
-    extended ? now + 300_000 : failedSparseNotice ? now + 120_000 : undefined,
-  );
+  expect(
+    resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, Date.now()),
+  ).toBe(extended ? now + 300_000 : failedSparseNotice ? now + 120_000 : undefined);
   expect(settled?.message).not.toContain("Next reset in");
   if (failedSparseNotice) {
     expect(settled?.message).toContain("Wait at least 2 minutes");

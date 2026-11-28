@@ -118,10 +118,9 @@ export function formatCodexUsageLimitErrorMessage(params: {
     allSnapshots = allSnapshots.filter((snapshot) => !isReserveSnapshot(snapshot));
     const reserve = params.turnReserveRateLimits
       .flatMap(collectCodexRateLimitSnapshots)
-      .find(
-        (snapshot) => isReserveSnapshot(snapshot) && selectSnapshotBlockingReset(snapshot, nowMs),
-      );
-    if (reserve) {
+      .find((snapshot) => isReserveSnapshot(snapshot) && snapshotHasMeterMeasurement(snapshot));
+    // A current measurement without timing supersedes older Reserve timing.
+    if (reserve && selectSnapshotBlockingReset(reserve, nowMs)) {
       allSnapshots.push(reserve);
     }
   }
@@ -262,14 +261,15 @@ export function isMeasuredRateLimitWindow(window: RateLimitReset, now: number) {
   return window.usedPercent !== undefined && !isUnresolvedCodexAccountExhaustion(window, now);
 }
 
-export function hasCompleteCodexRateLimitWindows(value: JsonValue, limitId: string, nowMs: number) {
+export function hasCodexRateLimitMeasurement(value: JsonValue, limitId: string): boolean {
   const snapshot = collectCodexRateLimitSnapshots(value).find(
     (entry) => resolveCodexRateLimitId(entry) === limitId,
   );
-  const windows = snapshot ? readWindowEntries(snapshot) : [];
-  return (
-    windows.length > 0 && windows.every(({ window }) => isMeasuredRateLimitWindow(window, nowMs))
-  );
+  return snapshot !== undefined && snapshotHasMeterMeasurement(snapshot);
+}
+
+function snapshotHasMeterMeasurement(snapshot: RateLimitSnapshot): boolean {
+  return readWindowEntries(snapshot).some(({ window }) => window.usedPercent !== undefined);
 }
 
 export function coversCodexAccountRateLimitWindows(newer: JsonValue, reference?: JsonValue) {
