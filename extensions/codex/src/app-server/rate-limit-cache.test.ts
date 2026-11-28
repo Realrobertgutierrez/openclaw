@@ -397,9 +397,14 @@ it.each([
   );
 });
 
-it.each([true, false])(
-  "uses a complete account read or keeps the timed notice when partial (complete: %s)",
-  async (complete) => {
+it.each([
+  [false, true],
+  [false, false],
+  [true, true],
+  [true, false],
+] as const)(
+  "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s)",
+  async (warm, complete) => {
     const now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const primary = { usedPercent: 100, resetsAt: now / 1_000 + 300 };
@@ -412,6 +417,15 @@ it.each([true, false])(
       },
     };
     const client = Object.assign(clientIdentity(), { request: vi.fn().mockResolvedValue(reply) });
+    if (warm) {
+      rememberCodexRateLimitsRead(client, {
+        rateLimits: {
+          limitId: "codex",
+          primary: { usedPercent: 20 },
+          secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+        },
+      });
+    }
     const checkpoint = captureCodexRateLimitCheckpoint();
     clock.mockReturnValue(now + 1);
     mergeCodexRateLimitsUpdate(client, notice);

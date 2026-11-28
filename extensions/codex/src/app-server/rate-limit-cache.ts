@@ -30,6 +30,7 @@ type CodexRateLimitCacheState = {
   updatedAtMs: number;
   accountObservation?: CodexRateLimitObservation;
   accountObservationOrder?: number;
+  accountLowerBound?: { observation: CodexRateLimitObservation; order: number };
   reserveNotification?: { value: JsonObject; order: number };
   spendControlReached?: boolean;
   spendControlOrder?: number;
@@ -73,20 +74,36 @@ export function selectCodexTurnAccountObservation(
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
   reference?: JsonValue,
 ): CodexRateLimitObservation | undefined {
-  const observation = state?.accountObservation;
-  if (
-    !state ||
-    !checkpoint ||
-    !observation ||
-    (state.accountObservationOrder ?? 0) <= checkpoint.order
-  ) {
+  if (!state || !checkpoint) {
     return undefined;
   }
-  if (
-    reference !== undefined &&
-    hasConclusiveCodexAccountWindows(reference, Date.now()) &&
-    !coversCodexAccountRateLimitWindows(observation.value, reference)
-  ) {
+  const now = Date.now();
+  const requiresCoverage =
+    reference !== undefined && hasConclusiveCodexAccountWindows(reference, now);
+  const usable = (candidate: CodexRateLimitObservation | undefined) =>
+    candidate &&
+    (!requiresCoverage || coversCodexAccountRateLimitWindows(candidate.value, reference))
+      ? candidate
+      : undefined;
+  const measuredOrder = state.accountObservationOrder ?? 0;
+  const measured = measuredOrder > checkpoint.order ? usable(state.accountObservation) : undefined;
+  const bound = state.accountLowerBound;
+  const partial =
+    bound &&
+    bound.order > Math.max(checkpoint.order, measuredOrder) &&
+    !(requiresCoverage && coversCodexAccountRateLimitWindows(reference))
+      ? usable(bound.observation)
+      : undefined;
+  const observation =
+    partial &&
+    (resolveCodexAccountUsageLimitResetAtMs(partial.value, now, false, "lower-bound") ?? 0) >
+      Math.max(
+        resolveCodexAccountUsageLimitResetAtMs(measured?.value, now, false) ?? 0,
+        resolveCodexAccountUsageLimitResetAtMs(reference, now, false, "lower-bound") ?? 0,
+      )
+      ? partial
+      : measured;
+  if (!observation) {
     return undefined;
   }
   // Spending evidence since dispatch is independent of the measured window.
@@ -108,7 +125,9 @@ export function rememberCodexInlineAccountObservation(
   const current = rateLimitsByClient.get(client);
   const now = Date.now();
   if (!coversHeldAccountWindows(current, observation.value, now)) {
-    return undefined;
+    return resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false, "lower-bound")
+      ? observation
+      : undefined;
   }
   if (resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false) !== undefined) {
     rateLimitsByClient.set(client, {
@@ -180,6 +199,7 @@ export function rememberCodexRateLimitsRead(
     updatedAtMs: receivedAt,
     accountObservation: hasAccount ? observation : currentState?.accountObservation,
     accountObservationOrder: hasAccount ? checkpoint.order : currentState?.accountObservationOrder,
+    accountLowerBound: hasAccount ? undefined : currentState?.accountLowerBound,
     reserveNotification: currentState?.reserveNotification,
     spendControlReached,
     spendControlOrder:
@@ -224,22 +244,35 @@ export function mergeCodexRateLimitsUpdate(
     coversHeldAccountWindows(currentState, update, now) &&
     hasConclusiveCodexAccountWindows(update, now);
   const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId, ordinaryObservation);
+  const observation = {
+    value: { rateLimits: { ...update, limitId } },
+    observedAt: now,
+    spendControlReached,
+    reportedSpendControlReached,
+  };
+  const hasTimedBound =
+    limitId === "codex" &&
+    !ordinaryObservation &&
+    resolveCodexAccountUsageLimitResetAtMs(
+      observation.value,
+      now,
+      spendControlReached,
+      "lower-bound",
+    ) !== undefined;
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
     spendControlReached,
     spendControlOrder:
       reportedSpendControlReached === undefined ? currentState?.spendControlOrder : order,
-    // A partial notice can update the display, but cannot settle account timing.
-    accountObservation: ordinaryObservation
-      ? {
-          value: { rateLimits: { ...update, limitId } },
-          observedAt: now,
-          spendControlReached,
-          reportedSpendControlReached,
-        }
-      : currentState?.accountObservation,
+    // A partial notice may establish a bound but never replaces the account snapshot.
+    accountObservation: ordinaryObservation ? observation : currentState?.accountObservation,
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
+    accountLowerBound: ordinaryObservation
+      ? undefined
+      : hasTimedBound
+        ? { observation, order }
+        : currentState?.accountLowerBound,
     reserveNotification:
       limitId === "gpt-reserve" && hasCompleteCodexRateLimitWindows(update, limitId, now)
         ? { value: update, order }
