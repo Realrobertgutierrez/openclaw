@@ -98,6 +98,27 @@ export function selectCodexTurnAccountObservation(
     : observation;
 }
 
+/** Preserve inline windows that can set a hold without treating them as a successful read. */
+export function rememberCodexInlineAccountObservation(
+  client: CodexAppServerClient,
+  observation: CodexRateLimitObservation,
+  checkpoint: CodexTurnRateLimitCheckpoint,
+): CodexRateLimitObservation | undefined {
+  const current = rateLimitsByClient.get(client);
+  const now = Date.now();
+  if (!coversHeldAccountWindows(current, observation.value, now)) {
+    return undefined;
+  }
+  if (resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false) !== undefined) {
+    rateLimitsByClient.set(client, {
+      ...(current ?? { updatedAtMs: now }),
+      accountObservation: observation,
+      accountObservationOrder: checkpoint.order,
+    });
+  }
+  return observation;
+}
+
 /** Replaces one physical client's rate-limit cache unless newer ordinary evidence already settled. */
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
@@ -128,6 +149,7 @@ export function rememberCodexRateLimitsRead(
     }
     // Only a successful reply can authorize clearing the hold; do not promote the cached notice.
     return value !== undefined &&
+      coversCodexAccountRateLimitWindows(value, settled.value) &&
       confirmsCodexAccountCapacity(value, settled.spendControlReached) &&
       confirmsCodexAccountCapacity(settled.value, settled.spendControlReached)
       ? { ...settled, fromAccountRead: true }
@@ -146,7 +168,8 @@ export function rememberCodexRateLimitsRead(
     reportedSpendControlReached,
   } as const;
   const receivedAt = Date.now();
-  const hasAccount = hasConclusiveCodexAccountWindows(value, receivedAt);
+  const coversKnown = coversHeldAccountWindows(currentState, value, receivedAt);
+  const hasAccount = coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt);
   rateLimitsByClient.set(client, {
     value,
     updatedAtMs: receivedAt,
@@ -159,7 +182,7 @@ export function rememberCodexRateLimitsRead(
         ? currentState?.spendControlOrder
         : checkpoint.order,
   });
-  return observation;
+  return coversKnown ? observation : undefined;
 }
 
 /** Merges a sparse rolling notification into one physical client's latest read response. */
@@ -181,7 +204,10 @@ export function mergeCodexRateLimitsUpdate(
       ? update.spendControlReached
       : undefined;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
-  const ordinaryObservation = limitId === "codex" && hasConclusiveCodexAccountWindows(update, now);
+  const ordinaryObservation =
+    limitId === "codex" &&
+    coversHeldAccountWindows(currentState, update, now) &&
+    hasConclusiveCodexAccountWindows(update, now);
   const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId, ordinaryObservation);
   rateLimitsByClient.set(client, {
     value: valueNow,
@@ -280,7 +306,20 @@ function hasConclusiveCodexAccountWindows(value: JsonValue, nowMs: number): bool
   // Spending status is ordered independently; require usable evidence about the windows.
   return (
     confirmsCodexAccountCapacity(value, false) ||
-    (resolveCodexAccountUsageLimitResetAtMs(value, nowMs, false) !== undefined &&
-      hasCompleteCodexRateLimitWindows(value, "codex", nowMs))
+    resolveCodexAccountUsageLimitResetAtMs(value, nowMs, false) !== undefined
+  );
+}
+
+function coversHeldAccountWindows(
+  state: CodexRateLimitCacheState | undefined,
+  value: JsonValue,
+  now: number,
+): boolean {
+  const known = state?.accountObservation?.value;
+  // An omitted meter is not recovery while a previously measured hold is active.
+  return (
+    known === undefined ||
+    resolveCodexAccountUsageLimitResetAtMs(known, now, false) === undefined ||
+    coversCodexAccountRateLimitWindows(value, known)
   );
 }

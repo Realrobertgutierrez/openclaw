@@ -14,6 +14,7 @@ import { isJsonObject, type CodexServerNotification, type JsonValue } from "./pr
 import {
   captureCodexRateLimitCheckpoint,
   readRecentCodexRateLimitState,
+  rememberCodexInlineAccountObservation,
   rememberCodexInlineSpendControl,
   rememberCodexRateLimitsRead,
   selectCodexTurnAccountObservation,
@@ -374,7 +375,8 @@ async function refreshCodexUsageLimitError(params: {
   const reserve = readRecentCodexRateLimitState(params.client)?.reserveNotification;
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
-    rateLimits: settledObservation?.value ?? params.source.rateLimits,
+    rateLimits:
+      settledObservation?.value ?? (params.checkpoint ? undefined : params.source.rateLimits),
     turnReserveRateLimits: [
       reserve && params.checkpoint && reserve.order > params.checkpoint.order
         ? reserve.value
@@ -471,6 +473,22 @@ function readCodexTurnStartUsageLimitErrorSource(
     inlineSpendControlReached !== undefined
       ? rememberCodexInlineSpendControl(client, inlineSpendControlReached, beforeTurnStart)
       : inlineSpendControlReached;
+  const inlineAccount =
+    !newerAccount &&
+    source.codexErrorInfo === "usageLimitExceeded" &&
+    errorPayload.rateLimits !== undefined &&
+    beforeTurnStart
+      ? rememberCodexInlineAccountObservation(
+          client,
+          {
+            value: errorPayload.rateLimits,
+            observedAt: beforeTurnStart.requestedAt,
+            spendControlReached: settledSpendControlReached ?? cached?.spendControlReached,
+            reportedSpendControlReached: inlineSpendControlReached,
+          },
+          beforeTurnStart,
+        )
+      : undefined;
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
@@ -486,14 +504,7 @@ function readCodexTurnStartUsageLimitErrorSource(
             settledSpendControlReached,
           ),
         }
-      : errorPayload.rateLimits !== undefined && beforeTurnStart
-        ? {
-            value: errorPayload.rateLimits,
-            observedAt: beforeTurnStart.requestedAt,
-            spendControlReached: settledSpendControlReached ?? cached?.spendControlReached,
-            reportedSpendControlReached: inlineSpendControlReached,
-          }
-        : undefined,
+      : inlineAccount,
   };
 }
 

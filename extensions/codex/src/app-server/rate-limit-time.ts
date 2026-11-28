@@ -4,6 +4,14 @@ const ONE_MINUTE_MS = 60_000;
 const ONE_HOUR_MS = 60 * ONE_MINUTE_MS;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
 
+export function hasWeeklyResetGap(primaryResetMs: number | undefined, secondaryResetMs: number) {
+  return (
+    primaryResetMs !== undefined &&
+    primaryResetMs > 0 &&
+    secondaryResetMs - primaryResetMs >= 3 * ONE_DAY_MS
+  );
+}
+
 export function extractCodexRetryHint(message: string | undefined): string | undefined {
   if (!message) {
     return undefined;

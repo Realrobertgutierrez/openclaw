@@ -19,6 +19,7 @@ import {
   formatCalendarResetTime,
   formatRelativeDuration,
   formatResetDuration,
+  hasWeeklyResetGap,
 } from "./rate-limit-time.js";
 
 const CODEX_LIMIT_ID = "codex";
@@ -27,10 +28,8 @@ const CODEX_RESERVE_ROUTE = "gpt-reserve";
 const CODEX_RESERVE_USAGE_NOTICE =
   "Luna Reserve is a separate, backend-authorized route. Ordinary Luna does not use this reserve, even with Fast off. An unused reserve does not establish eligibility or per-request billing. Ordinary usage may consume credits after included limits are reached.";
 const LIMIT_WINDOW_KEYS = ["primary", "secondary"] as const;
-const ONE_DAY_MS = 24 * 60 * 60_000;
 const DAY_WINDOW_MINUTES = 24 * 60;
 const WEEKLY_WINDOW_MINUTES = 7 * DAY_WINDOW_MINUTES;
-const WEEKLY_RESET_GAP_MS = 3 * ONE_DAY_MS;
 // Native usageLimitExceeded also covers API quota and plans without Codex access.
 const CODEX_USAGE_LIMIT_MESSAGE_PREFIX = "Codex reported a usage or quota limit.";
 const CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE =
@@ -637,10 +636,18 @@ function selectSnapshotBlockingReset(
   if (spendControlReached || (cause && cause !== "rate_limit_reached")) {
     return undefined;
   }
+  const windows = readWindowEntries(snapshot);
+  if (
+    isCodexLimitSnapshot(snapshot) &&
+    windows.some(
+      ({ window }) =>
+        window.usedPercent === undefined || (window.usedPercent >= 100 && !window.resetsAtMs),
+    )
+  ) {
+    return undefined;
+  }
   return selectRateLimitWindowEntry(
-    readWindowEntries(snapshot).filter(
-      ({ window }) => (window.usedPercent ?? 0) >= 100 && window.resetsAtMs > nowMs,
-    ),
+    windows.filter(({ window }) => (window.usedPercent ?? 0) >= 100 && window.resetsAtMs > nowMs),
     nowMs,
   )?.window;
 }
@@ -745,10 +752,5 @@ function hasWeeklySecondaryResetCadence(
   }
   const primaryResetMs = entries.find((candidate) => candidate.key === "primary")?.window
     .resetsAtMs;
-  return (
-    typeof primaryResetMs === "number" &&
-    primaryResetMs > 0 &&
-    entry.window.resetsAtMs > 0 &&
-    entry.window.resetsAtMs - primaryResetMs >= WEEKLY_RESET_GAP_MS
-  );
+  return hasWeeklyResetGap(primaryResetMs, entry.window.resetsAtMs);
 }
