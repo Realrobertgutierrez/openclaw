@@ -218,20 +218,33 @@ export function rememberCodexRateLimitsRead(
       ? currentState?.spendControlReached
       : undefined;
   const replySpendControl = readCodexAccountSpendControlReached(value);
+  const receivedAt = Date.now();
+  const completeAccountCoverage =
+    value !== undefined && hasCompleteAccountReadCoverage(currentState, value, receivedAt);
   if (newerObservation && currentState) {
     // Newer windows can win without carrying a newer spending decision.
     let settled = newerObservation;
-    if (newerSpendControl === undefined && replySpendControl !== undefined) {
-      rateLimitsByClient.set(client, {
-        ...currentState,
-        spendControlReached: replySpendControl,
-        spendControlOrder: checkpoint.order,
-      });
+    const adoptReplySpending = newerSpendControl === undefined && replySpendControl !== undefined;
+    if (adoptReplySpending) {
       settled = {
         ...newerObservation,
         spendControlReached: replySpendControl,
         reportedSpendControlReached: replySpendControl,
       };
+    }
+    if (value !== undefined || adoptReplySpending) {
+      rateLimitsByClient.set(client, {
+        ...currentState,
+        ...(value !== undefined
+          ? {
+              value: mergeAccountReadForDisplay(value, settled.value, currentState, checkpoint),
+              updatedAtMs: receivedAt,
+            }
+          : {}),
+        ...(adoptReplySpending
+          ? { spendControlReached: replySpendControl, spendControlOrder: checkpoint.order }
+          : {}),
+      });
     }
     // Only a successful reply can authorize clearing the hold; do not promote the cached notice.
     return value !== undefined &&
@@ -241,7 +254,7 @@ export function rememberCodexRateLimitsRead(
       ? {
           ...settled,
           fromAccountRead: true,
-          ...(coversCodexAccountRateLimitWindows(value) ? { completeAccountCoverage: true } : {}),
+          ...(completeAccountCoverage ? { completeAccountCoverage: true } : {}),
         }
       : settled;
   }
@@ -257,15 +270,16 @@ export function rememberCodexRateLimitsRead(
   }
   const reportedSpendControlReached = newerSpendControl ?? replySpendControl;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
-  const observation = {
+  const observation: CodexRateLimitObservation = {
     value,
     observedAt: checkpoint.requestedAt,
     fromAccountRead: true,
+    ...(completeAccountCoverage ? { completeAccountCoverage: true } : {}),
     spendControlReached,
     reportedSpendControlReached,
-  } as const;
-  const receivedAt = Date.now();
-  const coversKnown = coversHeldAccountWindows(currentState, value, receivedAt);
+  };
+  const coversKnown =
+    completeAccountCoverage || coversHeldAccountWindows(currentState, value, receivedAt);
   const hasAccount = coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt);
   rateLimitsByClient.set(client, {
     value,
@@ -449,6 +463,75 @@ function mergeRateLimitUpdate(
     delete next.ordinaryUsageAllowed;
   }
   return next;
+}
+
+function mergeAccountReadForDisplay(
+  read: JsonValue,
+  newer: JsonValue,
+  state: CodexRateLimitCacheState,
+  checkpoint: CodexTurnRateLimitCheckpoint,
+): JsonValue {
+  const envelope = isJsonObject(read) ? read : undefined;
+  const notice = readObjectField(isJsonObject(newer) ? newer : undefined, "rateLimits");
+  if (!envelope || !notice || resolveCodexRateLimitId(notice) !== "codex") {
+    return read;
+  }
+  const ordinary = readObjectField(envelope, "rateLimits");
+  const bucket = readObjectField(readObjectField(envelope, "rateLimitsByLimitId"), "codex");
+  const prior =
+    bucket && resolveCodexRateLimitId(bucket) === "codex"
+      ? bucket
+      : ordinary && resolveCodexRateLimitId(ordinary) === "codex"
+        ? ordinary
+        : undefined;
+  // Keep the read’s independent meters for display without giving them settlement authority.
+  const reserve = state.reserveNotification;
+  const readWithReserve =
+    reserve && reserve.order > checkpoint.order
+      ? mergeRateLimitUpdate(read, reserve.value, "gpt-reserve", false)
+      : read;
+  return mergeRateLimitUpdate(
+    readWithReserve,
+    {
+      ...prior,
+      ...notice,
+      primary: notice.primary ?? prior?.primary ?? null,
+      secondary: notice.secondary ?? prior?.secondary ?? null,
+    },
+    "codex",
+    true,
+  );
+}
+
+function hasCompleteAccountReadCoverage(
+  state: CodexRateLimitCacheState | undefined,
+  value: JsonValue,
+  now: number,
+): boolean {
+  if (coversCodexAccountRateLimitWindows(value)) {
+    return true;
+  }
+  const ordinary = readObjectField(isJsonObject(value) ? value : undefined, "rateLimits");
+  const absent =
+    ordinary?.secondary === null ? "secondary" : ordinary?.primary === null ? "primary" : undefined;
+  const [meter, secondMeter] = readCodexAccountWindows(value);
+  // Explicit null in a read is valid for a single-window account; it cannot
+  // discard a sibling meter this physical client has already measured.
+  return (
+    absent !== undefined &&
+    ordinary !== undefined &&
+    resolveCodexRateLimitId(ordinary) === "codex" &&
+    meter !== undefined &&
+    secondMeter === undefined &&
+    meter.key !== absent &&
+    isMeasuredRateLimitWindow(meter.window, now) &&
+    !state?.untimedExhaustion?.[absent] &&
+    ![
+      state?.value,
+      state?.accountObservation?.value,
+      ...(state?.accountLowerBounds?.map((b) => b.observation.value) ?? []),
+    ].some((known) => readCodexAccountWindows(known).some(({ key }) => key === absent))
+  );
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {

@@ -8,7 +8,7 @@ import {
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
-import { resolveCodexAccountUsageLimitResetAtMs } from "./rate-limits.js";
+import { resolveCodexAccountUsageLimitResetAtMs, summarizeCodexRateLimits } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   refreshCodexUsageLimitPromptError,
@@ -139,26 +139,35 @@ it("retains explicit ordinary spending status across sparse reads and notificati
   });
 });
 
-it("does not replace a newer ordinary update with an older account read", () => {
-  const now = vi.spyOn(Date, "now").mockReturnValue(100);
+it("keeps independent meters for display when a newer notice owns the reset", () => {
+  const now = 1_900_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
   const client = clientIdentity();
   const checkpoint = captureCodexRateLimitCheckpoint();
-  now.mockReturnValue(200);
-  const fresh = { rateLimits: snapshot("codex", 45) };
-  mergeCodexRateLimitsUpdate(client, fresh);
-  now.mockReturnValue(300);
-  const accepted = rememberCodexRateLimitsRead(
+  const window = (seconds: number) => ({ usedPercent: 100, resetsAt: now / 1000 + seconds });
+  const notice = { rateLimits: { limitId: "codex", primary: window(300), secondary: null } };
+  const codex = { limitId: "codex", primary: window(120), secondary: { usedPercent: 25 } };
+  mergeCodexRateLimitsUpdate(client, notice);
+  const result = rememberCodexRateLimitsRead(
     client,
-    { rateLimits: snapshot("codex", 100) },
+    {
+      rateLimits: codex,
+      rateLimitsByLimitId: {
+        codex,
+        "gpt-reserve": { limitId: "gpt-reserve", primary: { usedPercent: 30 } },
+      },
+    },
     checkpoint,
   );
-  expect(accepted).toEqual({ value: fresh, observedAt: 200 });
-  expect(rememberCodexRateLimitsRead(client, undefined, checkpoint)).toEqual(accepted);
-  expect(readRecentCodexRateLimitState(client)?.accountObservation).toEqual({
-    value: fresh,
-    observedAt: 200,
-  });
-  expect(readRecentCodexRateLimits(client)).toEqual(fresh);
+  expect(result).toEqual({ value: notice, observedAt: now });
+  expect(rememberCodexRateLimitsRead(client, undefined, checkpoint)).toEqual(result);
+  expect(readRecentCodexRateLimitState(client)?.accountObservation).toEqual(result);
+  const display = readRecentCodexRateLimits(client);
+  expect(resolveCodexAccountUsageLimitResetAtMs(display, now)).toBe(now + 300_000);
+  expect(summarizeCodexRateLimits(display, now)).toContain("secondary 75% left");
+  expect(summarizeCodexRateLimits(display, now)).toContain(
+    "Luna Reserve (separate route): primary 70% left",
+  );
 });
 
 it.each([true, false])(
@@ -754,100 +763,103 @@ it.each([
   "missing secondary after inline hold",
   "longer measured primary",
   "measured recovery",
+  "native single-meter recovery",
+  "explicit null with a known secondary",
   "older capacity reply",
   "newer confirmed recovery",
   "explicit allowance",
-])(
-  "only settles a known two-window account with sufficient read evidence: %s",
-  async (scenario) => {
-    const now = 1_900_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    const identity = clientIdentity();
-    const prior = {
-      rateLimits: {
-        limitId: "codex",
-        primary: { usedPercent: 100, resetsAt: now / 1_000 + 40 },
-        secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
-      },
-    };
-    if (scenario === "missing secondary after inline hold") {
-      const startError = await resolveCodexTurnStartError({
-        client: identity,
-        model: "chat",
-        error: new CodexAppServerRpcError(
-          {
-            code: -32603,
-            message: "Quota exhausted",
-            data: { error: { codexErrorInfo: "usageLimitExceeded", rateLimits: prior } },
-          },
-          "turn/start",
-        ),
-        rateLimitsBeforeTurnStart: captureCodexRateLimitCheckpoint(),
-      });
-      expect(
-        resolveCodexAccountUsageLimitResetAtMs(startError?.rateLimitsForProfile?.value, now),
-      ).toBe(now + 120_000);
-    } else {
-      rememberCodexRateLimitsRead(identity, prior);
-    }
-    clock.mockReturnValue(now + 1_000);
-    const client = Object.assign(identity, {
-      request: vi.fn(async () => {
-        if (scenario === "missing secondary") {
-          mergeCodexRateLimitsUpdate(identity, { rateLimits: snapshot("codex", 20) });
-        }
-        if (scenario === "older capacity reply" || scenario === "newer confirmed recovery") {
-          mergeCodexRateLimitsUpdate(identity, {
-            rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } },
-          });
-        }
-        const reply = {
-          ...(scenario === "explicit allowance" ? { ordinaryUsageAllowed: true } : {}),
-          rateLimits: {
-            ...snapshot("codex", 20),
-            ...(scenario === "untimed exhaustion"
-              ? {
-                  primary: { usedPercent: 100, resetsAt: now / 1_000 + 40 },
-                  secondary: { usedPercent: 100 },
-                }
-              : scenario === "measured recovery" ||
-                  scenario === "older capacity reply" ||
-                  scenario === "newer confirmed recovery"
-                ? { secondary: { usedPercent: 35 } }
-                : scenario === "longer measured primary"
-                  ? { primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 } }
-                  : {}),
-          },
-        };
-        if (scenario === "newer confirmed recovery") {
-          mergeCodexRateLimitsUpdate(identity, reply);
-        }
-        return reply;
-      }),
+])("only settles an account hold with sufficient read evidence: %s", async (scenario) => {
+  const now = 1_900_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const identity = clientIdentity();
+  const prior = {
+    rateLimits: {
+      limitId: "codex",
+      primary: { usedPercent: 100, resetsAt: now / 1_000 + 40 },
+      secondary:
+        scenario === "native single-meter recovery"
+          ? null
+          : { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+    },
+  };
+  if (scenario === "missing secondary after inline hold") {
+    const startError = await resolveCodexTurnStartError({
+      client: identity,
+      model: "chat",
+      error: new CodexAppServerRpcError(
+        {
+          code: -32603,
+          message: "Quota exhausted",
+          data: { error: { codexErrorInfo: "usageLimitExceeded", rateLimits: prior } },
+        },
+        "turn/start",
+      ),
+      rateLimitsBeforeTurnStart: captureCodexRateLimitCheckpoint(),
     });
-    const promptError = resolveCodexPromptError(
-      { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
-      { model: "chat" },
-    );
-    const settled = await refreshCodexUsageLimitPromptError({ client, promptError });
-    const recovered =
-      scenario === "measured recovery" ||
-      scenario === "explicit allowance" ||
-      scenario === "newer confirmed recovery";
-    expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
-      recovered ? true : undefined,
-    );
-    const extended = scenario === "longer measured primary";
-    expect(resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, now)).toBe(
-      extended ? now + 300_000 : undefined,
-    );
-    expect(settled?.message?.includes("Next reset in")).toBe(extended);
-    if (extended) {
-      expect(readRecentCodexRateLimitState(client)?.accountObservation?.value).toEqual(prior);
-    }
-    expect(settled?.message?.includes("does not report an exhausted limit")).toBe(recovered);
-  },
-);
+    expect(
+      resolveCodexAccountUsageLimitResetAtMs(startError?.rateLimitsForProfile?.value, now),
+    ).toBe(now + 120_000);
+  } else {
+    rememberCodexRateLimitsRead(identity, prior);
+  }
+  clock.mockReturnValue(now + 1_000);
+  const client = Object.assign(identity, {
+    request: vi.fn(async () => {
+      if (scenario === "missing secondary") {
+        mergeCodexRateLimitsUpdate(identity, { rateLimits: snapshot("codex", 20) });
+      }
+      if (scenario === "older capacity reply" || scenario === "newer confirmed recovery") {
+        mergeCodexRateLimitsUpdate(identity, {
+          rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } },
+        });
+      }
+      const reply = {
+        ...(scenario === "explicit allowance" ? { ordinaryUsageAllowed: true } : {}),
+        rateLimits: {
+          ...snapshot("codex", 20),
+          ...(scenario === "untimed exhaustion"
+            ? {
+                primary: { usedPercent: 100, resetsAt: now / 1_000 + 40 },
+                secondary: { usedPercent: 100 },
+              }
+            : scenario === "measured recovery" ||
+                scenario === "older capacity reply" ||
+                scenario === "newer confirmed recovery"
+              ? { secondary: { usedPercent: 35 } }
+              : scenario === "longer measured primary"
+                ? { primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 } }
+                : {}),
+        },
+      };
+      if (scenario === "newer confirmed recovery") {
+        mergeCodexRateLimitsUpdate(identity, reply);
+      }
+      return reply;
+    }),
+  });
+  const promptError = resolveCodexPromptError(
+    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+    { model: "chat" },
+  );
+  const settled = await refreshCodexUsageLimitPromptError({ client, promptError });
+  const recovered =
+    scenario === "measured recovery" ||
+    scenario === "native single-meter recovery" ||
+    scenario === "explicit allowance" ||
+    scenario === "newer confirmed recovery";
+  expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
+    recovered ? true : undefined,
+  );
+  const extended = scenario === "longer measured primary";
+  expect(resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, now)).toBe(
+    extended ? now + 300_000 : undefined,
+  );
+  expect(settled?.message?.includes("Next reset in")).toBe(extended);
+  if (extended) {
+    expect(readRecentCodexRateLimitState(client)?.accountObservation?.value).toEqual(prior);
+  }
+  expect(settled?.message?.includes("does not report an exhausted limit")).toBe(recovered);
+});
 
 it("keeps current-turn Reserve timing when sparse metadata arrives during the account read", async () => {
   const now = 1_900_000_000_000;
