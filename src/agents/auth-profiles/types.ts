@@ -133,6 +133,7 @@ export type ProfileUsageStats = {
   cooldownClassification?: AuthProfileCooldownClassification;
   /** @deprecated Legacy input; persisted model windows are stored in modelCooldowns. */
   cooldownModel?: string;
+  /** Expired entries leave only a recovery hint until this model succeeds or the bounded map evicts them. */
   modelCooldowns?: Record<string, ModelCooldown>;
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
@@ -140,7 +141,7 @@ export type ProfileUsageStats = {
   errorCount?: number;
   failureCounts?: Partial<Record<Exclude<AuthProfileFailureReason, "rate_limit">, number>>;
   lastFailureAt?: number;
-  /** Latest provider rate limit since this profile's last successful request. */
+  /** Recovery hint from a profile-wide quota or a rate limit without provider timing; also accepted from legacy rows. */
   lastRateLimitAt?: number;
   /** Latest inference success, including inherited use that cannot change ordering. */
   lastSuccessAt?: number;

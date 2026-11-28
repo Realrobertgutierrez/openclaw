@@ -384,8 +384,8 @@ module.exports = {
                 );
                 const { shared, local } = await readPersistedHealth(agentId, agentDir);
                 const failed = shared.usageStats?.[primaryId];
-                expect(failed?.lastRateLimitAt).toBeGreaterThanOrEqual(started);
                 const cooldown = failed?.modelCooldowns?.["completion-model"];
+                expect(cooldown?.observedAt).toBeGreaterThanOrEqual(started);
                 expect(cooldown?.reason).toBe("rate_limit");
                 expect(cooldown?.until).toBeGreaterThanOrEqual(started + 60_000);
                 expect(failed?.cooldownUntil).toBeUndefined();

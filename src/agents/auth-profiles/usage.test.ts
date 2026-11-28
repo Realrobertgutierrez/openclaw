@@ -272,7 +272,6 @@ describe("markAuthProfileBlockedUntil", () => {
     expect(store.usageStats?.[codexId]).toEqual({
       modelCooldowns: { [model]: recorded(60_000), [sibling]: recorded(120_000) },
       lastFailureAt: now,
-      lastRateLimitAt: now,
     });
     expect(inCooldown(store, now, [model, sibling, "gpt-5.5"])).toEqual([true, true, false]);
     expect(inCooldown(store, now + 60_000, [model, sibling])).toEqual([false, true]);
@@ -928,7 +927,6 @@ describe("markAuthProfileFailure — per-model cooldowns", () => {
     await failCopilot(store, "rate_limit", opus, 10_000);
     const recorded = (wait: number) => ({ ...rateLimit(now + wait), observedAt: now });
     expect(store.usageStats?.[copilotId]).toEqual({
-      lastRateLimitAt: now,
       modelCooldowns: { [sonnet]: recorded(30_000), [opus]: recorded(90_000) },
     });
     expect(inCooldown(store, now, [sonnet, opus, "gpt-4.1"])).toEqual([true, true, false]);

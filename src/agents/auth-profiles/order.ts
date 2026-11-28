@@ -195,9 +195,8 @@ export function resolveAuthProfileOrderWithMetadata(
   const { providerAuthKey, matchesStoredProvider } = prepareProviderCompatibility(params);
   const now = Date.now();
 
-  // Clear expired windows so profiles become eligible for a half-open probe.
-  // Rate-limit counts persist until success to back off repeated failed probes;
-  // other transient failures still receive a fresh counter. See #3604.
+  // Reset profile-wide failure counters after expiry. Model windows stop
+  // blocking at their deadline without losing the affected model's recovery hint.
   if (params.readinessMode !== "read-only") {
     clearExpiredCooldowns(store, now);
   }

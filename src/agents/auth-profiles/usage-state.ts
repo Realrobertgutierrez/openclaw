@@ -64,9 +64,7 @@ export function resetAuthProfileFailureState(
       ? undefined
       : boundedModelCooldowns(
           Object.entries(existing.modelCooldowns ?? {}).filter(
-            ([id, entry]) =>
-              entry.until > settledAt &&
-              (id !== key || (entry.observedAt ?? 0) > (succeededAt ?? Infinity)),
+            ([id, entry]) => id !== key || (entry.observedAt ?? 0) > (succeededAt ?? Infinity),
           ),
         );
   return {
@@ -83,7 +81,7 @@ export function resetAuthProfileFailureState(
       : {}),
     failureCounts: undefined,
     modelCooldowns,
-    lastRateLimitAt: modelCooldowns || keepAccountBlock ? existing.lastRateLimitAt : undefined,
+    lastRateLimitAt: keepAccountBlock ? existing.lastRateLimitAt : undefined,
     // A sibling model succeeding does not replenish this model's quota.
     ...(successfulModel && existing.cooldownModel && existing.cooldownModel !== successfulModel
       ? {
@@ -343,7 +341,7 @@ export function getSoonestCooldownExpiry(
   return Math.min(soonest, latestMatchingModelCooldown);
 }
 
-/** Clear each expired window in memory; the next store write persists it. */
+/** Clear expired profile-wide windows. Model windows stop blocking at their deadline. */
 export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): boolean {
   const usageStats = store.usageStats;
   if (!usageStats) {
@@ -378,14 +376,6 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
       stats.failureCounts = undefined;
     }
 
-    if (stats.modelCooldowns) {
-      const entries = Object.entries(stats.modelCooldowns);
-      const active = entries.filter(([, entry]) => entry.until > ts);
-      if (active.length !== entries.length) {
-        stats.modelCooldowns = boundedModelCooldowns(active);
-        profileMutated = true;
-      }
-    }
     if (profileMutated) {
       usageStats[profileId] = stats;
       mutated = true;

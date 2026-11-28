@@ -704,6 +704,7 @@ export async function markAuthProfileBlockedUntil(params: {
               blockedReason: "subscription_limit",
               blockedSource: source,
               lastAccountQuotaAt: observedAt,
+              lastRateLimitAt: now,
               blockedModel: undefined,
               blockedScope: undefined,
               ...(existing.cooldownReason === "rate_limit"
@@ -711,7 +712,6 @@ export async function markAuthProfileBlockedUntil(params: {
                 : {}),
             }),
         lastFailureAt: now,
-        lastRateLimitAt: now,
       };
       freshStore.usageStats ??= {};
       freshStore.usageStats[profileId] = nextStats;

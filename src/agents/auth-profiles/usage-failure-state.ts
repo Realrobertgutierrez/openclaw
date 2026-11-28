@@ -70,16 +70,9 @@ function computeRateLimitUsageStats(params: {
   const { existing, now, modelId } = params;
   const observedAt = params.observedAt ?? now;
   const providerUntil = resolveUsageWindowUntil(observedAt, params.retryAfterMs ?? 0);
-  const next = {
-    ...existing,
-    lastRateLimitAt: Math.max(existing.lastRateLimitAt ?? 0, observedAt),
-  };
-  if (providerUntil <= now) {
-    return next;
-  }
-  if (modelId) {
+  if (modelId && providerUntil > now) {
     return {
-      ...next,
+      ...existing,
       modelCooldowns: writeModelCooldown(
         existing,
         modelId,
@@ -87,6 +80,13 @@ function computeRateLimitUsageStats(params: {
         now,
       ),
     };
+  }
+  const next = {
+    ...existing,
+    lastRateLimitAt: Math.max(existing.lastRateLimitAt ?? 0, observedAt),
+  };
+  if (providerUntil <= now) {
+    return next;
   }
   // A signal without a model may be profile-wide, but cannot replace an active
   // auth failure or inherit timing from any model window.

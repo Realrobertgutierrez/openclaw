@@ -211,7 +211,6 @@ it("publishes a same-model Retry-After cooldown before waiting so another run se
     vi.spyOn(Date, "now").mockReturnValue(observedAt);
     const readDuringWait = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async () => {
       const stats = loadPersistedAuthProfileStore(f.ownerDir)?.usageStats?.[f.profileId];
-      expect(stats?.lastRateLimitAt).toBe(observedAt);
       expect(stats?.modelCooldowns).toEqual({
         "synthetic-model": { reason: "rate_limit", until: observedAt + retryAfterMs, observedAt },
       });

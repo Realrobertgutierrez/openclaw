@@ -633,10 +633,10 @@ it.each([
         ]);
         expect(expectResult(outcome).result.payloads?.[0]?.text).toBe("backup ok");
         const failed = usageStats["openai:p1"];
-        expect(failed?.lastRateLimitAt).toEqual(expect.any(Number));
         expect(failed?.failureCounts).toBeUndefined();
         expect(failed?.cooldownUntil).toBeUndefined();
         if (retryAfterMs === undefined) {
+          expect(failed?.lastRateLimitAt).toEqual(expect.any(Number));
           expect(failed?.modelCooldowns).toBeUndefined();
           return;
         }

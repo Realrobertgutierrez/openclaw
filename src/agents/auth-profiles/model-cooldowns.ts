@@ -51,9 +51,7 @@ export function writeModelCooldown(
   if (!key) {
     return stats.modelCooldowns;
   }
-  const entries = Object.entries(stats.modelCooldowns ?? {}).filter(
-    ([id, entry]) => id !== key && entry.until > now,
-  );
+  const entries = Object.entries(stats.modelCooldowns ?? {}).filter(([id]) => id !== key);
   const previous = readModelCooldown(stats, key);
   // A retry hint cannot replace an active model quota.
   const keepPrevious =

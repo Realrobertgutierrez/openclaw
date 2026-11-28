@@ -405,7 +405,7 @@ A successful authenticated ChatGPT quota check replaces the saved subscription r
   <Accordion title="Model-scoped cooldowns">
     Rate limits and subscription limits can be scoped to one model:
 
-    - When the failing model id is known, OpenClaw records the provider's window under that model in `modelCooldowns`. Each model keeps its own window and expires on its own, so two rate-limited models on one profile leave a third sibling model eligible.
+    - When the failing model id is known, OpenClaw records the provider's window under that model in `modelCooldowns`. Each model keeps its own window and expires on its own, so two rate-limited models on one profile leave a third sibling model eligible. After expiry, an automatically switched session can retry its explicitly preferred credential for that model even if a sibling has already succeeded.
     - A sibling model on the same provider can still be tried while another model's window is active. Status, retry copy, and skip-or-check decisions for a model report only that model's windows plus the profile-wide ones.
     - Profile-wide windows, such as authentication, billing, disabled, and account-wide subscription limits, still block every model on the profile.
 

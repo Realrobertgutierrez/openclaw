@@ -203,8 +203,10 @@ describe("persisted auth profile boundary", () => {
     const reloaded = makeStore(profiles, buildPersistedAuthProfileState(store) ?? {});
     expect(resolveAuthStoreReadOnlyValidUntil(reloaded, now)).toBe(now + 200);
     expect(runtimeAuthMetadataState(reloaded)).toEqual(runtimeAuthMetadataState(store));
-    expect(clearExpiredCooldowns(reloaded, now + 200)).toBe(true);
-    expect(runtimeAuthMetadataState(reloaded)).not.toEqual(runtimeAuthMetadataState(store));
+    expect(isProfileInCooldown(reloaded, id, now + 199, "short")).toBe(true);
+    // The deadline invalidates the cached answer, even without a state revision.
+    expect(clearExpiredCooldowns(reloaded, now + 200)).toBe(false);
+    expect(runtimeAuthMetadataState(reloaded)).toEqual(runtimeAuthMetadataState(store));
     expect(resolveAuthStoreReadOnlyValidUntil(reloaded, now + 200)).toBe(now + 400);
     expect(
       ["short", "reader@variant", "quota", "retired", "invalid", "reader"].map((model) =>

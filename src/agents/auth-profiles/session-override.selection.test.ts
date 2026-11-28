@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   loadSessionEntryReadOnly,
   replaceSessionEntry,
@@ -20,6 +20,8 @@ import {
   TEST_SECONDARY_PROFILE_ID as SECONDARY,
   withAuthState,
 } from "./session-override.test-support.js";
+import { computeNextProfileUsageStats } from "./usage-failure-state.js";
+import { resetAuthProfileFailureState } from "./usage-state.js";
 
 const OAUTH_PROFILE_ID = "openai:subscription";
 
@@ -122,6 +124,64 @@ it.each(["openai:removed", "amazon-bedrock:default"])(
       );
     }),
 );
+
+it("retries the explicitly preferred credential only for the recovering model", () =>
+  withProfiles(async (state) => {
+    const now = Date.now();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const store = authStoreMocks.state.store;
+    const modelId = "reader@variant";
+    const siblingId = "reader";
+    const session = automatic({ authProfileOverride: PRIMARY });
+    const sibling = automatic({ authProfileOverride: SECONDARY });
+    store.usageStats = {
+      [PRIMARY]: computeNextProfileUsageStats({
+        existing: {},
+        now,
+        reason: "rate_limit",
+        modelId,
+        retryAfterMs: 20_000,
+      }),
+    };
+
+    const affected = { sessionEntry: session, modelId };
+    await expect(select(state, affected)).resolves.toMatchObject({ profileId: SECONDARY });
+    expect(session.authProfileOverride).toBe(SECONDARY);
+    await expect(
+      select(state, { sessionEntry: sibling, modelId: siblingId }),
+    ).resolves.toMatchObject({
+      profileId: SECONDARY,
+    });
+
+    const settledAt = now + 20_000;
+    clock.mockReturnValue(settledAt);
+    const siblingTurn = {
+      modelId: siblingId,
+      sessionEntry: automatic({ authProfileOverride: PRIMARY }),
+    };
+    await expect(select(state, siblingTurn)).resolves.toMatchObject({ profileId: PRIMARY });
+    store.usageStats[PRIMARY] = resetAuthProfileFailureState(
+      store.usageStats[PRIMARY]!,
+      { lastSuccessAt: settledAt },
+      siblingId,
+    );
+
+    await expect(select(state, affected)).resolves.toMatchObject({ profileId: PRIMARY });
+    await expect(
+      select(state, { sessionEntry: sibling, modelId: siblingId }),
+    ).resolves.toMatchObject({
+      profileId: SECONDARY,
+    });
+
+    store.usageStats[PRIMARY] = resetAuthProfileFailureState(
+      store.usageStats[PRIMARY]!,
+      { lastSuccessAt: settledAt },
+      modelId,
+    );
+    await expect(
+      select(state, { ...affected, sessionEntry: automatic({ authProfileOverride: SECONDARY }) }),
+    ).resolves.toMatchObject({ profileId: SECONDARY });
+  }));
 
 it("still rotates a legacy source-less automatic pin on a new session", () =>
   withProfiles(async (state) => {

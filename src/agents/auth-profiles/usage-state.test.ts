@@ -34,7 +34,7 @@ it("preserves a sibling model cooldown until that model succeeds", () => {
   });
 });
 
-it("keeps newer success evidence and drops sibling waits expired at settlement", () => {
+it("keeps newer success evidence without renewing an expired sibling window", () => {
   const stats = resetAuthProfileFailureState(
     {
       lastSuccessAt: 12_000,
@@ -50,7 +50,10 @@ it("keeps newer success evidence and drops sibling waits expired at settlement",
   );
   expect(stats.lastSuccessAt).toBe(12_000);
   expect(stats.lastSuccessByModel).toEqual({ primary: 11_000, sibling: 12_000 });
-  expect(stats.modelCooldowns).toEqual({ sibling: { until: 16_000, reason: "rate_limit" } });
+  expect(stats.modelCooldowns).toEqual({
+    expired: { until: 13_000, reason: "rate_limit" },
+    sibling: { until: 16_000, reason: "rate_limit" },
+  });
 });
 
 const now = 1_700_000_000_000;

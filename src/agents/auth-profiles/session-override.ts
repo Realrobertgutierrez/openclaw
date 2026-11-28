@@ -28,6 +28,7 @@ import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js"
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { authProfilesLog } from "./constants.js";
+import { readModelCooldown } from "./model-cooldowns.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
 import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./source-check.js";
@@ -36,6 +37,7 @@ import {
   loadAuthProfileStoreForRuntimeAsync,
 } from "./store-runtime.js";
 import type { AuthProfileStore } from "./types.js";
+import { readAuthProfileUsageStats } from "./usage-state.js";
 
 // Read-only auth resolution must not import session persistence.
 const sessionAccessorLoader = createLazyImportLoader(
@@ -475,11 +477,15 @@ async function resolveSessionAuthProfileOverride(
             const currentOrderIndex = resolution.profileIds.indexOf(current);
             return currentOrderIndex > 0 ? resolution.profileIds.slice(0, currentOrderIndex) : [];
           })
-          .find(
-            (profileId) =>
-              store.usageStats?.[profileId]?.lastRateLimitAt !== undefined &&
-              !isProfileUnavailableForSessionModel(profileId),
-          )
+          .find((profileId) => {
+            const usage = readAuthProfileUsageStats(store, profileId);
+            return (
+              usage &&
+              (usage.lastRateLimitAt !== undefined ||
+                (params.modelId && readModelCooldown(usage, params.modelId))) &&
+              !isProfileUnavailableForSessionModel(profileId)
+            );
+          })
       : undefined;
   const shouldRotateCurrent =
     Boolean(current) &&
