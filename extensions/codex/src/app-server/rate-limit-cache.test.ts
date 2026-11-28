@@ -397,35 +397,42 @@ it.each([
   );
 });
 
-it("reads the account when an earlier timed notice covers only the primary", async () => {
-  const now = 1_900_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  const primary = { usedPercent: 100, resetsAt: now / 1_000 + 40 };
-  const reply = {
-    rateLimits: {
-      limitId: "codex",
-      primary,
-      secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
-    },
-  };
-  const client = Object.assign(clientIdentity(), { request: vi.fn().mockResolvedValue(reply) });
-  const checkpoint = captureCodexRateLimitCheckpoint();
-  clock.mockReturnValue(now + 1);
-  mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "codex", primary } });
-  const error = new CodexAppServerRpcError(
-    { code: -32603, message: "Quota exhausted", data: { codexErrorInfo: "usageLimitExceeded" } },
-    "turn/start",
-  );
-  const result = await resolveCodexTurnStartError({
-    client,
-    error,
-    model: "chat",
-    rateLimitsBeforeTurnStart: checkpoint,
-  });
-  expect(client.request).toHaveBeenCalledOnce();
-  expect(result?.message).toContain("Next reset in 2 minutes");
-  expect(result?.rateLimitsForProfile?.value).toEqual(reply);
-});
+it.each([true, false])(
+  "uses a complete account read or keeps the timed notice when partial (complete: %s)",
+  async (complete) => {
+    const now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const primary = { usedPercent: 100, resetsAt: now / 1_000 + 300 };
+    const notice = { rateLimits: { limitId: "codex", primary } };
+    const reply = {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 20 },
+        ...(complete ? { secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 } } : {}),
+      },
+    };
+    const client = Object.assign(clientIdentity(), { request: vi.fn().mockResolvedValue(reply) });
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    clock.mockReturnValue(now + 1);
+    mergeCodexRateLimitsUpdate(client, notice);
+    const error = new CodexAppServerRpcError(
+      { code: -32603, message: "Quota exhausted", data: { codexErrorInfo: "usageLimitExceeded" } },
+      "turn/start",
+    );
+    const result = await resolveCodexTurnStartError({
+      client,
+      error,
+      model: "chat",
+      rateLimitsBeforeTurnStart: checkpoint,
+    });
+    expect(client.request).toHaveBeenCalledOnce();
+    expect(result?.message).toContain(
+      complete ? "Next reset in 2 minutes" : "Next reset in 5 minutes",
+    );
+    expect(result?.rateLimitsForProfile?.value).toEqual(complete ? reply : notice);
+    expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+  },
+);
 
 it("does not reclassify a streamed Reserve refusal after reading an account billing cause", async () => {
   const now = 1_900_000_000_000;

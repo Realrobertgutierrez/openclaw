@@ -250,13 +250,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   }
   const settledReset = resolveObservedAccountReset(params.observation);
   const blockedUntil =
-    settledReset ??
-    resolveCodexAccountUsageLimitResetAtMs(
-      params.observation.value,
-      undefined,
-      params.observation.spendControlReached,
-      "lower-bound",
-    );
+    settledReset ?? resolveObservedAccountReset(params.observation, "lower-bound");
   if (blockedUntil === undefined && !params.observation.confirmedAccountCapacity) {
     return;
   }
@@ -272,8 +266,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       accountLimitError: blockedUntil === undefined ? undefined : params.promptError,
       partialAccountQuota:
         (blockedUntil !== undefined && settledReset === undefined) ||
-        (!params.observation.completeAccountCoverage &&
-          !coversCodexAccountRateLimitWindows(params.observation.value)),
+        !hasCompleteAccountCoverage(params.observation),
     });
   } catch (error) {
     embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {
@@ -291,11 +284,22 @@ function resolveObservedSpendingState(
   return newer?.reportedSpendControlReached ?? prior ?? newer?.spendControlReached;
 }
 
-function resolveObservedAccountReset(observation: CodexRateLimitObservation | undefined) {
+function hasCompleteAccountCoverage(observation: CodexRateLimitObservation): boolean {
+  return (
+    observation.completeAccountCoverage === true ||
+    coversCodexAccountRateLimitWindows(observation.value)
+  );
+}
+
+function resolveObservedAccountReset(
+  observation: CodexRateLimitObservation | undefined,
+  authority?: "lower-bound",
+) {
   return resolveCodexAccountUsageLimitResetAtMs(
     observation?.value,
     undefined,
     observation?.spendControlReached,
+    authority,
   );
 }
 
@@ -378,15 +382,28 @@ async function refreshCodexUsageLimitError(params: {
   const refreshed =
     initialObservation &&
     resolveObservedAccountReset(initialObservation) !== undefined &&
-    coversCodexAccountRateLimitWindows(initialObservation.value)
+    hasCompleteAccountCoverage(initialObservation)
       ? undefined
       : await readCodexRateLimitsFromAppServerForUsageLimitError(params);
-  const rateLimits = refreshed?.value;
   const knownSpendControlReached = resolveObservedSpendingState(
     refreshed,
     priorSpendControlReached,
   );
-  const settledObservation = refreshed ?? initialObservation;
+  const confirmedCapacity =
+    refreshed?.fromAccountRead &&
+    hasCompleteAccountCoverage(refreshed) &&
+    confirmsCodexAccountCapacity(refreshed.value, knownSpendControlReached);
+  const refreshSettles =
+    refreshed &&
+    hasCompleteAccountCoverage(refreshed) &&
+    (confirmedCapacity || resolveObservedAccountReset(refreshed) !== undefined);
+  // Incomplete refreshes cannot supersede a longer measured bound from this turn.
+  const keepInitial =
+    !refreshSettles &&
+    knownSpendControlReached !== true &&
+    (resolveObservedAccountReset(initialObservation, "lower-bound") ?? 0) >
+      (resolveObservedAccountReset(refreshed, "lower-bound") ?? 0);
+  const settledObservation = keepInitial ? initialObservation : (refreshed ?? initialObservation);
   const reserve = readRecentCodexRateLimitState(params.client)?.reserveNotification;
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
@@ -399,7 +416,7 @@ async function refreshCodexUsageLimitError(params: {
       params.source.rateLimits,
     ],
     knownSpendControlReached,
-    rateLimitsAuthoritative: rateLimits !== undefined,
+    rateLimitsAuthoritative: refreshed !== undefined && settledObservation === refreshed,
   });
   if (!message) {
     return undefined;
@@ -415,8 +432,7 @@ async function refreshCodexUsageLimitError(params: {
       ? {
           ...settledObservation,
           spendControlReached: knownSpendControlReached,
-          ...(refreshed?.fromAccountRead &&
-          confirmsCodexAccountCapacity(refreshed.value, knownSpendControlReached)
+          ...(settledObservation === refreshed && confirmedCapacity
             ? { confirmedAccountCapacity: true }
             : {}),
         }

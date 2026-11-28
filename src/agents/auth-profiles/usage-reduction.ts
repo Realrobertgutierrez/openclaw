@@ -289,15 +289,20 @@ export function reduceAuthProfileQuota(params: {
   const latest = key
     ? readModelSuccessAt(existing, key)
     : Math.max(existing.lastSuccessAt ?? 0, existing.lastAccountQuotaAt ?? 0);
-  if (
-    latest > observedAt ||
-    (!key &&
-      params.partialAccountQuota &&
-      (blockedUntil === null ||
-        (isBlockedWindowActiveForModel(existing, now, null) &&
-          blockedUntil <= (existing.blockedUntil ?? 0))))
-  ) {
+  if (latest > observedAt || (!key && params.partialAccountQuota && blockedUntil === null)) {
     return undefined;
+  }
+  if (
+    !key &&
+    params.partialAccountQuota &&
+    blockedUntil !== null &&
+    isBlockedWindowActiveForModel(existing, now, null) &&
+    blockedUntil <= (existing.blockedUntil ?? 0)
+  ) {
+    // The deadline stays put, but an older capacity reply must not clear fresher exhaustion.
+    return reportedAt !== undefined && observedAt > (existing.lastAccountQuotaAt ?? 0)
+      ? { ...existing, lastAccountQuotaAt: observedAt }
+      : undefined;
   }
   if (blockedUntil === null) {
     return reconcileAccountQuota(existing, { available: true }, now, observedAt);
