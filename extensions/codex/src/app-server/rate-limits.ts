@@ -102,7 +102,6 @@ export function formatCodexUsageLimitErrorMessage(params: {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  priorRateLimits?: readonly (JsonValue | undefined)[];
   knownSpendControlReached?: boolean;
   rateLimitsAuthoritative?: boolean;
   nowMs?: number;
@@ -114,24 +113,8 @@ export function formatCodexUsageLimitErrorMessage(params: {
   const nowMs = params.nowMs ?? Date.now();
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
-  const priorSnapshots = params.priorRateLimits?.flatMap(collectCodexRateLimitSnapshots) ?? [];
-  // An account read may omit a feature meter reported by the failed request.
-  // Retain exhausted supplemental timing only when the read did not replace it.
-  for (const prior of priorSnapshots) {
-    if (
-      !isCodexLimitSnapshot(prior) &&
-      snapshotHasLimitBlock(prior) &&
-      selectSnapshotBlockingReset(prior, nowMs) &&
-      !allSnapshots.some(
-        (snapshot) => resolveCodexRateLimitId(snapshot) === resolveCodexRateLimitId(prior),
-      )
-    ) {
-      allSnapshots.push(prior);
-    }
-  }
   const spendControlReached = isCodexSpendControlReached(
     allSnapshots,
-    priorSnapshots,
     params.knownSpendControlReached,
   );
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
@@ -247,17 +230,10 @@ export function resolveCodexAccountUsageLimitResetAtMs(
 /** An ordinary usage result must affirm capacity, not just omit a reset. */
 export function confirmsCodexAccountCapacity(
   value: JsonValue,
-  prior?: readonly (JsonValue | undefined)[],
   knownSpendControlReached?: boolean,
 ): boolean {
   const snapshots = collectCodexRateLimitSnapshots(value);
-  if (
-    isCodexSpendControlReached(
-      snapshots,
-      prior?.flatMap(collectCodexRateLimitSnapshots) ?? [],
-      knownSpendControlReached,
-    )
-  ) {
+  if (isCodexSpendControlReached(snapshots, knownSpendControlReached)) {
     return false;
   }
   const allowed = readOrdinaryUsageAllowed(value);
@@ -446,19 +422,9 @@ export function readCodexAccountSpendControlReached(
   return collectCodexRateLimitSnapshots(value).find(isCodexLimitSnapshot)?.spendControlReached;
 }
 
-function isCodexSpendControlReached(
-  snapshots: RateLimitSnapshot[],
-  prior: RateLimitSnapshot[],
-  known?: boolean,
-): boolean {
+function isCodexSpendControlReached(snapshots: RateLimitSnapshot[], known?: boolean): boolean {
   // An unavailable field is not evidence that a known spending cap recovered.
-  return (
-    (known ??
-      snapshots.find(isCodexLimitSnapshot)?.spendControlReached ??
-      prior.find(
-        (snapshot) => isCodexLimitSnapshot(snapshot) && snapshot.spendControlReached !== undefined,
-      )?.spendControlReached) === true
-  );
+  return (known ?? snapshots.find(isCodexLimitSnapshot)?.spendControlReached) === true;
 }
 
 function readOrdinaryUsageAllowed(value: JsonValue | undefined): boolean | null | undefined {

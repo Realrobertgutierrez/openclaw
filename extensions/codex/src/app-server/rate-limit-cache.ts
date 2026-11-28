@@ -95,32 +95,26 @@ export function rememberCodexRateLimitsRead(
       ? currentState?.spendControlReached
       : undefined;
   const replySpendControl = readCodexAccountSpendControlReached(value);
-  const reportedSpendControlReached =
-    newerSpendControl ?? newerObservation?.reportedSpendControlReached ?? replySpendControl;
   if (newerObservation && currentState) {
     // Newer windows can win without carrying a newer spending decision.
-    if (
-      newerSpendControl === undefined &&
-      newerObservation.reportedSpendControlReached === undefined &&
-      replySpendControl !== undefined
-    ) {
-      rateLimitsByClient.set(client, {
-        ...currentState,
-        spendControlReached: replySpendControl,
-        spendControlOrder: checkpoint.order,
-      });
+    if (newerSpendControl !== undefined || replySpendControl === undefined) {
+      return newerObservation;
     }
-    return reportedSpendControlReached === undefined
-      ? newerObservation
-      : {
-          ...newerObservation,
-          spendControlReached: reportedSpendControlReached,
-          reportedSpendControlReached,
-        };
+    rateLimitsByClient.set(client, {
+      ...currentState,
+      spendControlReached: replySpendControl,
+      spendControlOrder: checkpoint.order,
+    });
+    return {
+      ...newerObservation,
+      spendControlReached: replySpendControl,
+      reportedSpendControlReached: replySpendControl,
+    };
   }
   if (value === undefined) {
     return undefined;
   }
+  const reportedSpendControlReached = newerSpendControl ?? replySpendControl;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   const observation = {
     value,
@@ -180,7 +174,12 @@ export function mergeCodexRateLimitsUpdate(
       reportedSpendControlReached === undefined ? currentState?.spendControlOrder : order,
     // Metadata, reached type, spending status and supplemental meters do not settle timing.
     accountObservation: ordinaryObservation
-      ? { value: valueNow, observedAt: now, spendControlReached, reportedSpendControlReached }
+      ? {
+          value: { rateLimits: { ...update, limitId } },
+          observedAt: now,
+          spendControlReached,
+          reportedSpendControlReached,
+        }
       : currentState?.accountObservation,
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
   });
@@ -227,14 +226,6 @@ function mergeRateLimitUpdate(
     const previous = currentForLimit?.[key] ?? currentPrimary?.[key];
     if (merged[key] == null && previous != null) {
       merged[key] = previous;
-    }
-  }
-  if (limitId === "codex" && !ordinaryObservation) {
-    for (const key of ["primary", "secondary"] as const) {
-      const previous = currentForLimit?.[key];
-      if (previous !== undefined) {
-        merged[key] = previous;
-      }
     }
   }
   const nextPrimary =

@@ -6,6 +6,7 @@ import {
   readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
+  selectCodexTurnAccountObservation,
 } from "./rate-limit-cache.js";
 import { resolveCodexAccountUsageLimitResetAtMs } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
@@ -220,7 +221,10 @@ it.each([
     const checkpoint = captureCodexRateLimitCheckpoint();
     clock.mockReturnValue(now + Number(kind !== "same-tick spending-only"));
     mergeCodexRateLimitsUpdate(client, { rateLimits: notification });
-    expect(readRecentCodexRateLimits(client)).toHaveProperty("rateLimits.primary.usedPercent", 45);
+    expect(readRecentCodexRateLimitState(client)?.accountObservation?.value).toHaveProperty(
+      "rateLimits.primary.usedPercent",
+      45,
+    );
     const resetsAt = now / 1_000 + 120;
     const read = rememberCodexRateLimitsRead(
       client,
@@ -362,6 +366,51 @@ it("does not reclassify a streamed Reserve refusal after reading an account bill
   expect(settled?.promptError).toMatchObject({ status: 429, code: undefined });
 });
 
+it("does not treat the raw cache as streamed retry guidance", async () => {
+  const now = 1_900_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = Object.assign(clientIdentity(), {
+    request: vi.fn().mockResolvedValue({
+      ordinaryUsageAllowed: true,
+      rateLimits: { limitId: "codex", primary: { usedPercent: 45 } },
+    }),
+  });
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: {
+      limitId: "gpt-reserve",
+      primary: { usedPercent: 100, resetsAt: now / 1_000 + 600 },
+    },
+  });
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  const native = resolveCodexPromptError(
+    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+    { model: "chat" },
+  );
+  const available = await refreshCodexUsageLimitPromptError({ client, promptError: native });
+  expect(available?.message).toContain("current account usage does not report an exhausted limit");
+  const reset = now + 120_000;
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: reset / 1_000 } },
+  });
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
+  });
+  const rateLimitsForProfile = selectCodexTurnAccountObservation(
+    readRecentCodexRateLimitState(client),
+    checkpoint,
+  );
+  const exhausted = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: native,
+    rateLimitsForProfile,
+  });
+  expect(exhausted?.message).toContain("Next reset in 2 minutes");
+  expect(resolveCodexAccountUsageLimitResetAtMs(exhausted?.rateLimitsForProfile?.value, now)).toBe(
+    reset,
+  );
+  expect(exhausted?.promptError).toMatchObject({ code: undefined });
+});
+
 it("keeps read availability across supplemental updates, but not a newer ordinary observation", () => {
   const client = clientIdentity();
   const now = 1_900_000_000_000;
@@ -378,6 +427,26 @@ it("keeps read availability across supplemental updates, but not a newer ordinar
   expect(resolveCodexAccountUsageLimitResetAtMs(readRecentCodexRateLimits(client), now)).toBe(
     resetsAt * 1_000,
   );
+});
+
+it("does not copy a name-only Reserve window into a sparse ordinary update", () => {
+  const client = clientIdentity();
+  const now = 1_900_000_000_000;
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 45 } },
+    rateLimitsByLimitId: {
+      codex: {
+        limitName: "gpt-reserve",
+        primary: { usedPercent: 100, resetsAt: now / 1000 + 120 },
+      },
+    },
+  });
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", spendControlReached: false },
+  });
+  expect(
+    resolveCodexAccountUsageLimitResetAtMs(readRecentCodexRateLimits(client), now),
+  ).toBeUndefined();
 });
 
 it("keeps ordinary exhaustion when a sparse Reserve notification follows it", () => {

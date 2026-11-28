@@ -316,7 +316,7 @@ export function registerCodexUsageLimitTests() {
             blockedSource: "codex_rate_limits",
           });
         } else {
-          expect(expectUsageLimitPromptError(result).message).toContain("Next reset in");
+          expect(expectUsageLimitPromptError(result).message).not.toContain("Next reset in");
           expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
         }
       },
@@ -385,7 +385,7 @@ export function registerCodexUsageLimitTests() {
       expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
     });
 
-    it("keeps inline Reserve timing after newer ordinary updates and a capacity refresh", async () => {
+    it("does not turn inline Reserve exhaustion into an account reset after a capacity refresh", async () => {
       const now = Math.floor(Date.now() / 1000);
       const ordinary = {
         limitId: "codex",
@@ -405,8 +405,8 @@ export function registerCodexUsageLimitTests() {
         return undefined;
       });
       const params = createUsageParams("startup-inline-reserve");
-      const error = expectResetError(await runCodexAppServerAttempt(params));
-      expect(error.message).toContain("Next reset in 12 minutes");
+      const error = expectUsageLimitPromptError(await runCodexAppServerAttempt(params));
+      expect(error.message).not.toContain("Next reset in");
       expect(error.message).toContain(usageError.message);
       expectRateRead(harness, true);
       expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
@@ -484,12 +484,8 @@ export function registerCodexUsageLimitTests() {
         await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: usageError }));
         const { message } = expectUsageLimitPromptError(await run);
         expectRateRead(harness, true);
-        if (reserve) {
-          expect(message).toContain("Next reset in 2 minutes");
-        } else {
-          expect(message).toContain("current account usage does not report an exhausted limit");
-          expect(message).not.toContain("Next reset in");
-        }
+        expect(message).toContain("current account usage does not report an exhausted limit");
+        expect(message).not.toContain("Next reset in");
         const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
         expect(persisted.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
       },
