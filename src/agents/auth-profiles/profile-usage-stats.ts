@@ -134,10 +134,12 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
       entries.set(id, { ...window, reason: value.reason });
     } else if (value.reason === "subscription_limit") {
       const source = normalizeEnumValue(value.source, AUTH_BLOCKED_SOURCES);
+      const lastProbeAt = asDateTimestampMs(value.lastProbeAt);
       entries.set(id, {
         ...window,
         reason: value.reason,
         ...(source ? { source } : {}),
+        ...(lastProbeAt === undefined ? {} : { lastProbeAt }),
       });
     }
   }

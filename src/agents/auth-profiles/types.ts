@@ -113,6 +113,8 @@ export type ModelCooldown = { until: number; observedAt?: number } & (
   | {
       reason: "subscription_limit";
       source?: AuthProfileBlockedSource;
+      /** Latest probe attempt for this model, independent of the account probe. */
+      lastProbeAt?: number;
     }
 );
 

@@ -23,6 +23,7 @@ import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
+import { readModelCooldown } from "./model-cooldowns.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
@@ -48,16 +49,14 @@ import { runAuthProfileUsage } from "./usage-lifecycle.js";
 import {
   isSameQuotaCredential,
   isSameWhamCredential,
+  isWhamReprobeTargetDue,
   reduceAuthProfileQuota,
   reduceWhamReprobe,
   resolveWhamReprobeTarget,
   type WhamCooldownProbeResult,
 } from "./usage-reduction.js";
 import {
-  isActiveUnusableWindow,
   isAuthCooldownBypassedForProvider,
-  isBlockedWindowActiveForModel,
-  isCooldownScopedToDifferentModel,
   isRetiredLocalCooldownReason,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
@@ -119,7 +118,6 @@ const WHAM_PROBE_FAILURE_COOLDOWN_MS = 30_000;
 const WHAM_HTTP_ERROR_COOLDOWN_MS = 5 * 60 * 1000;
 const WHAM_TOKEN_EXPIRED_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 const WHAM_DEAD_ACCOUNT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-const WHAM_HALF_OPEN_REPROBE_INTERVAL_MS = 5 * 60 * 1000;
 type WhamReprobeResult = { requiresAuthPreparation: true } | undefined;
 
 const whamReprobesInFlight = new Map<string, Promise<WhamReprobeResult>>();
@@ -321,25 +319,14 @@ function shouldHalfOpenProbeWhamBlock(params: {
   profileId: string;
   forModel?: string;
   now: number;
+  target: string | null;
 }): boolean {
-  const profile = params.store.profiles[params.profileId];
   const stats = params.store.usageStats?.[params.profileId];
-  if (
-    !stats ||
-    resolveWhamReprobeTarget(stats, params.now, params.forModel) === undefined ||
-    (isActiveUnusableWindow(stats.cooldownUntil, params.now) &&
-      !isCooldownScopedToDifferentModel(stats, params.forModel) &&
-      !(
-        stats.cooldownReason === "rate_limit" &&
-        isBlockedWindowActiveForModel(stats, params.now, stats.cooldownModel ?? null)
-      )) ||
-    isActiveUnusableWindow(stats.disabledUntil, params.now) ||
-    !isWhamOAuthProfile(profile)
-  ) {
-    return false;
-  }
-  const sinceLastProbeMs = params.now - (stats.lastProbeAt ?? 0);
-  return sinceLastProbeMs >= WHAM_HALF_OPEN_REPROBE_INTERVAL_MS;
+  return (
+    isWhamOAuthProfile(params.store.profiles[params.profileId]) &&
+    stats !== undefined &&
+    isWhamReprobeTargetDue(stats, params.now, params.target, params.forModel)
+  );
 }
 
 async function runWhamHalfOpenReprobe(params: {
@@ -350,6 +337,7 @@ async function runWhamHalfOpenReprobe(params: {
   forModel?: string;
   expectedProfile: OAuthCredential;
   startedAt: number;
+  target: string | null;
 }): Promise<WhamReprobeResult> {
   let expectedProfile = params.expectedProfile;
   if (!isFutureDateTimestampMs(expectedProfile.expires)) {
@@ -382,11 +370,23 @@ async function runWhamHalfOpenReprobe(params: {
           profileId: params.profileId,
           forModel: params.forModel,
           now: params.startedAt,
+          target: params.target,
         })
       ) {
         return false;
       }
-      currentStats.lastProbeAt = params.startedAt;
+      if (params.target === null) {
+        currentStats.lastProbeAt = params.startedAt;
+      } else {
+        const window = readModelCooldown(currentStats, params.target);
+        if (window?.reason !== "subscription_limit") {
+          return false;
+        }
+        currentStats.modelCooldowns = {
+          ...currentStats.modelCooldowns,
+          [params.target]: { ...window, lastProbeAt: params.startedAt },
+        };
+      }
       didClaim = true;
       return true;
     },
@@ -394,10 +394,7 @@ async function runWhamHalfOpenReprobe(params: {
   if (claimed === null) {
     logDroppedAuthProfileBookkeeping("wham_half_open_claim", params.profileId);
   }
-  const claimedStats = claimed?.usageStats?.[params.profileId];
-  const target =
-    claimedStats && resolveWhamReprobeTarget(claimedStats, params.startedAt, params.forModel);
-  if (!didClaim || target === undefined) {
+  if (!didClaim || !claimed) {
     return undefined;
   }
   // The claim schedules probes; only the request can start observing quota.
@@ -416,7 +413,7 @@ async function runWhamHalfOpenReprobe(params: {
       }
       const next = reduceWhamReprobe(
         currentStats,
-        target,
+        params.target,
         result,
         params.startedAt,
         observedAt,
@@ -447,7 +444,12 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
   const now = params.now ?? Date.now();
   const results = await Promise.allSettled(
     params.profileIds.map(async (profileId) => {
-      const shouldProbe = shouldHalfOpenProbeWhamBlock({ ...params, profileId, now });
+      const stats = params.store.usageStats?.[profileId];
+      const target = stats && resolveWhamReprobeTarget(stats, now, params.forModel);
+      if (target === undefined) {
+        return undefined;
+      }
+      const shouldProbe = shouldHalfOpenProbeWhamBlock({ ...params, profileId, now, target });
       if (!shouldProbe && whamReprobesInFlight.size === 0) {
         return undefined;
       }
@@ -462,7 +464,7 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
       const ownerPath = ownerAgentDir
         ? resolveAuthProfileDatabasePath(ownerAgentDir)
         : resolveSharedAuthStorePath();
-      const probeKey = `${ownerPath}\u0000${profileId}`;
+      const probeKey = JSON.stringify([ownerPath, profileId, target]);
       let task = whamReprobesInFlight.get(probeKey);
       if (!task) {
         if (!shouldProbe) {
@@ -473,6 +475,7 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
           profileId,
           expectedProfile: profile,
           startedAt: now,
+          target,
         })
           .catch((error: unknown) => {
             const code = sqlitePrimaryResultCode(error);

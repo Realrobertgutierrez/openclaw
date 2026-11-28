@@ -4,6 +4,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
   confirmsCodexAccountCapacity,
+  coversCodexAccountRateLimitWindows,
   hasCompleteCodexRateLimitWindows,
   readCodexAccountSpendControlReached,
   resolveCodexAccountUsageLimitResetAtMs,
@@ -69,6 +70,7 @@ export function rememberCodexInlineSpendControl(
 export function selectCodexTurnAccountObservation(
   state: CodexRateLimitCacheState | undefined,
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
+  reference?: JsonValue,
 ): CodexRateLimitObservation | undefined {
   const observation = state?.accountObservation;
   if (
@@ -76,6 +78,13 @@ export function selectCodexTurnAccountObservation(
     !checkpoint ||
     !observation ||
     (state.accountObservationOrder ?? 0) <= checkpoint.order
+  ) {
+    return undefined;
+  }
+  if (
+    reference !== undefined &&
+    hasConclusiveCodexAccountWindows(reference, Date.now()) &&
+    !coversCodexAccountRateLimitWindows(observation.value, reference)
   ) {
     return undefined;
   }
@@ -96,7 +105,7 @@ export function rememberCodexRateLimitsRead(
   checkpoint = captureCodexRateLimitCheckpoint(),
 ): CodexRateLimitObservation | undefined {
   const currentState = rateLimitsByClient.get(client);
-  const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint);
+  const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint, value);
   const newerSpendControl =
     (currentState?.spendControlOrder ?? 0) > checkpoint.order
       ? currentState?.spendControlReached
@@ -104,19 +113,25 @@ export function rememberCodexRateLimitsRead(
   const replySpendControl = readCodexAccountSpendControlReached(value);
   if (newerObservation && currentState) {
     // Newer windows can win without carrying a newer spending decision.
-    if (newerSpendControl !== undefined || replySpendControl === undefined) {
-      return newerObservation;
+    let settled = newerObservation;
+    if (newerSpendControl === undefined && replySpendControl !== undefined) {
+      rateLimitsByClient.set(client, {
+        ...currentState,
+        spendControlReached: replySpendControl,
+        spendControlOrder: checkpoint.order,
+      });
+      settled = {
+        ...newerObservation,
+        spendControlReached: replySpendControl,
+        reportedSpendControlReached: replySpendControl,
+      };
     }
-    rateLimitsByClient.set(client, {
-      ...currentState,
-      spendControlReached: replySpendControl,
-      spendControlOrder: checkpoint.order,
-    });
-    return {
-      ...newerObservation,
-      spendControlReached: replySpendControl,
-      reportedSpendControlReached: replySpendControl,
-    };
+    // Only a successful reply can authorize clearing the hold; do not promote the cached notice.
+    return value !== undefined &&
+      confirmsCodexAccountCapacity(value, settled.spendControlReached) &&
+      confirmsCodexAccountCapacity(settled.value, settled.spendControlReached)
+      ? { ...settled, fromAccountRead: true }
+      : settled;
   }
   if (value === undefined) {
     return undefined;

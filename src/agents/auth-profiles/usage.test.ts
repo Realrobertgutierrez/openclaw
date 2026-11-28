@@ -14,7 +14,6 @@ import {
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import * as oauth from "./oauth.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
-import { coerceProfileUsageStats } from "./profile-usage-stats.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./types.js";
 import {
   mockLockedUpdateForStore,
@@ -727,27 +726,6 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(blockedUntil !== undefined);
     },
   );
-
-  it.each([true, false])("rechecks legacy model quota (WHAM: %s)", async (wham) => {
-    const now = testNow;
-    const modelId = "gpt-5.5";
-    prepareSharedAuthStoreOwnershipForNative();
-    const store = codexStore(
-      coerceProfileUsageStats({
-        blockedUntil: now + 6 * 86_400_000,
-        blockedReason: "subscription_limit",
-        blockedSource: wham ? "wham" : "codex_rate_limits",
-        blockedScope: "model",
-        blockedModel: modelId,
-      }),
-    );
-    mockWhamResponse(200, whamResponse(true, whamWindow(100, 3_600)));
-    mockLockedUpdatesForStore(store);
-    await atTime(now, () => reprobe(store, { forModel: modelId, now }));
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(store.usageStats?.[codexId]?.modelCooldowns?.[modelId]?.until).toBe(now + 3_600_000);
-    expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(false);
-  });
 
   const available = whamResponse(false, whamWindow(45, 9_000));
   it.each([

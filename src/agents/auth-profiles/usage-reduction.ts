@@ -16,6 +16,7 @@ import { computeNextProfileUsageStats, resolveUsageWindowUntil } from "./usage-f
 import {
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
+  isCooldownScopedToDifferentModel,
   isRetiredLocalCooldownReason,
   readModelSuccessAt,
   withoutProviderManagedCooldowns,
@@ -55,6 +56,29 @@ export function resolveWhamReprobeTarget(stats: ProfileUsageStats, now: number, 
   return forModel && readWhamModelBlock(stats, forModel, now)
     ? modelCooldownKey(forModel)
     : undefined;
+}
+
+export function isWhamReprobeTargetDue(
+  stats: ProfileUsageStats,
+  now: number,
+  target: string | null,
+  forModel?: string,
+): boolean {
+  if (
+    resolveWhamReprobeTarget(stats, now, forModel) !== target ||
+    isActiveUnusableWindow(stats.disabledUntil, now) ||
+    (isActiveUnusableWindow(stats.cooldownUntil, now) &&
+      !isCooldownScopedToDifferentModel(stats, forModel) &&
+      !(
+        stats.cooldownReason === "rate_limit" &&
+        isBlockedWindowActiveForModel(stats, now, stats.cooldownModel ?? null)
+      ))
+  ) {
+    return false;
+  }
+  const window = target === null ? undefined : readWhamModelBlock(stats, target, now);
+  const lastProbeAt = target === null ? stats.lastProbeAt : window?.lastProbeAt;
+  return now - (lastProbeAt ?? 0) >= 5 * 60_000;
 }
 
 export function reduceWhamReprobe(

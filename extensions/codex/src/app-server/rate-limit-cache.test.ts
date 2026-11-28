@@ -275,6 +275,12 @@ it.each([
     { primary: { usedPercent: 20 }, secondary: { resetsAt: 1_900_003_600 } },
   ],
   ["untimed exhaustion", "notice", { secondary: { usedPercent: 100 } }],
+  ["omitted secondary", "notice", { primary: { usedPercent: 100, resetsAt: 1_900_000_040 } }],
+  [
+    "null secondary",
+    "notice",
+    { primary: { usedPercent: 100, resetsAt: 1_900_000_040 }, secondary: null },
+  ],
   [
     "partly timed exhaustion",
     "notice",
@@ -419,6 +425,24 @@ it("does not reclassify a streamed Reserve refusal after reading an account bill
     "workspace_owner_credits_depleted",
   );
   expect(settled?.promptError).toMatchObject({ status: 429, code: undefined });
+});
+
+it("keeps read-backed capacity when a newer notice agrees", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  const client = clientIdentity();
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  clock.mockReturnValue(200);
+  const notice = { rateLimits: snapshot("codex", 20) };
+  mergeCodexRateLimitsUpdate(client, notice);
+  const reply = { rateLimits: snapshot("codex", 40) };
+  expect(rememberCodexRateLimitsRead(client, reply, checkpoint)).toMatchObject({
+    value: notice,
+    observedAt: 200,
+    fromAccountRead: true,
+  });
+  expect(
+    rememberCodexRateLimitsRead(client, undefined, checkpoint)?.fromAccountRead,
+  ).toBeUndefined();
 });
 
 it("keeps current-turn Reserve timing when sparse metadata arrives during the account read", async () => {

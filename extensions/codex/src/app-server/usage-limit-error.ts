@@ -459,7 +459,11 @@ function readCodexTurnStartUsageLimitErrorSource(
       : errorPayload;
   // The inline quota can have been sampled when startup began. An ordinary
   // observation from after that checkpoint supplies timing, not the error cause.
-  const newerAccount = selectCodexTurnAccountObservation(cached, beforeTurnStart);
+  const newerAccount = selectCodexTurnAccountObservation(
+    cached,
+    beforeTurnStart,
+    errorPayload.rateLimits,
+  );
   const inlineSpendControlReached = readCodexAccountSpendControlReached(errorPayload.rateLimits);
   const settledSpendControlReached =
     source.codexErrorInfo === "usageLimitExceeded" &&

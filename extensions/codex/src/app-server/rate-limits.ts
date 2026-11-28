@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
+  extractCodexRetryHint,
   formatCalendarResetTime,
   formatRelativeDuration,
   formatResetDuration,
@@ -266,6 +267,17 @@ export function hasCompleteCodexRateLimitWindows(value: JsonValue, limitId: stri
   const isSettled = ({ usedPercent, resetsAtMs }: RateLimitReset) =>
     usedPercent !== undefined && (usedPercent < 100 || resetsAtMs > nowMs);
   return windows.length > 0 && windows.every(({ window }) => isSettled(window));
+}
+
+export function coversCodexAccountRateLimitWindows(newer: JsonValue, reference: JsonValue) {
+  if (readOrdinaryUsageAllowed(newer) === true) {
+    return true;
+  }
+  const selected = collectCodexRateLimitSnapshots(newer).find(isCodexLimitSnapshot);
+  const known = collectCodexRateLimitSnapshots(reference).find(isCodexLimitSnapshot);
+  return LIMIT_WINDOW_KEYS.every(
+    (key) => known?.[key] === undefined || selected?.[key] !== undefined,
+  );
 }
 
 function hasCodexAccountCapacity(
@@ -739,18 +751,4 @@ function hasWeeklySecondaryResetCadence(
     entry.window.resetsAtMs > 0 &&
     entry.window.resetsAtMs - primaryResetMs >= WEEKLY_RESET_GAP_MS
   );
-}
-
-function extractCodexRetryHint(message: string | undefined): string | undefined {
-  if (!message) {
-    return undefined;
-  }
-  const tryAgainAt = /\btry again\s+(at\s+[^.!?\n]+)(?:[.!?]|$)/iu.exec(message);
-  if (tryAgainAt?.[1]) {
-    return tryAgainAt[1].trim();
-  }
-  const tryAgainRelative = /\btry again\s+((?:tomorrow|in\s+[^.!?\n]+)[^.!?\n]*)(?:[.!?]|$)/iu.exec(
-    message,
-  );
-  return tryAgainRelative?.[1]?.trim();
 }
