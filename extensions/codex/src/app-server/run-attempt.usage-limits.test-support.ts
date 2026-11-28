@@ -463,11 +463,10 @@ export function registerCodexUsageLimitTests() {
         const now = Date.now();
         const resetsAt = Math.ceil(now / 1000) + 120;
         const settleOldRead = () =>
-          rememberCodexRateLimitsRead(
-            harness.client,
-            rateLimitsUpdated(resetsAt).params,
-            now - 5_000,
-          );
+          rememberCodexRateLimitsRead(harness.client, rateLimitsUpdated(resetsAt).params, {
+            revision: 0,
+            requestedAt: now - 5_000,
+          });
         const harness: Harness = createStartedThreadHarness(async (method) => {
           if (method === "turn/start" && phase === "startup") {
             settleOldRead();

@@ -12,6 +12,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
+  readCodexRateLimitsRevision,
   readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
@@ -352,7 +353,8 @@ async function refreshCodexUsageLimitError(params: {
     rateLimitsForProfile: refreshed
       ? {
           ...refreshed,
-          ...(confirmsCodexAccountCapacity(
+          ...(refreshed.fromAccountRead &&
+          confirmsCodexAccountCapacity(
             refreshed.value,
             params.source.rateLimits,
             knownSpendControlReached,
@@ -372,20 +374,24 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   if (params.signal?.aborted) {
     return undefined;
   }
+  // The backend can sample quota before the app-server's read reply arrives.
+  const checkpoint = {
+    revision: readCodexRateLimitsRevision(params.client),
+    requestedAt: Date.now(),
+  };
   try {
-    // The backend can sample quota before the app-server's read reply arrives.
-    const observedAt = Date.now();
     const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
       timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
       signal: params.signal,
     });
-    rememberCodexRateLimitsRead(params.client, rateLimits, observedAt);
-    return rateLimits === undefined ? undefined : { value: rateLimits, observedAt };
+    return rememberCodexRateLimitsRead(params.client, rateLimits, checkpoint);
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {
       error: formatErrorMessage(error),
     });
-    return undefined;
+    return params.signal?.aborted
+      ? undefined
+      : rememberCodexRateLimitsRead(params.client, undefined, checkpoint);
   }
 }
 

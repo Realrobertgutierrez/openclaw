@@ -10,6 +10,7 @@ const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] 
 export type CodexRateLimitObservation = {
   value: JsonValue;
   observedAt: number;
+  fromAccountRead?: true;
   confirmedAccountCapacity?: true;
 };
 export type CodexTurnRateLimitCheckpoint = { revision: number; requestedAt: number };
@@ -47,23 +48,27 @@ export function selectCodexTurnAccountObservation(
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
-  observedAt = Date.now(),
-): void {
-  if (value !== undefined) {
-    const currentState = rateLimitsByClient.get(client);
-    if ((currentState?.accountObservation?.observedAt ?? 0) > observedAt) {
-      return;
-    }
-    const hasAccount = hasCodexRateLimit(value);
-    rateLimitsByClient.set(client, {
-      value,
-      updatedAtMs: Date.now(),
-      revision: (currentState?.revision ?? 0) + Number(hasAccount),
-      accountObservation: hasAccount ? { value, observedAt } : undefined,
-      spendControlReached:
-        readCodexAccountSpendControlReached(value) ?? currentState?.spendControlReached,
-    });
+  checkpoint: CodexTurnRateLimitCheckpoint = {
+    revision: readCodexRateLimitsRevision(client),
+    requestedAt: Date.now(),
+  },
+): CodexRateLimitObservation | undefined {
+  const currentState = rateLimitsByClient.get(client);
+  const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint);
+  if (newerObservation || value === undefined) {
+    return newerObservation;
   }
+  const observation = { value, observedAt: checkpoint.requestedAt, fromAccountRead: true } as const;
+  const hasAccount = hasCodexRateLimit(value);
+  rateLimitsByClient.set(client, {
+    value,
+    updatedAtMs: Date.now(),
+    revision: (currentState?.revision ?? 0) + Number(hasAccount),
+    accountObservation: hasAccount ? observation : undefined,
+    spendControlReached:
+      readCodexAccountSpendControlReached(value) ?? currentState?.spendControlReached,
+  });
+  return observation;
 }
 
 /** Merges a sparse rolling notification into one physical client's latest read response. */

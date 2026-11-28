@@ -613,7 +613,10 @@ function selectSnapshotBlockingReset(
   snapshot: RateLimitSnapshot,
   nowMs: number,
 ): RateLimitReset | undefined {
-  const window = selectRateLimitWindowEntry(readWindowEntries(snapshot), nowMs)?.window;
+  const entries = readWindowEntries(snapshot);
+  const exhausted = entries.filter(({ window }) => (window.usedPercent ?? 0) >= 100);
+  // Once the provider identifies an exhausted window, its healthy sibling cannot supply a reset.
+  const window = selectRateLimitWindowEntry(exhausted.length ? exhausted : entries, nowMs)?.window;
   return window && window.resetsAtMs > nowMs ? window : undefined;
 }
 

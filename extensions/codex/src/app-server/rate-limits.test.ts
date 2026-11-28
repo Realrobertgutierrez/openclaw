@@ -34,6 +34,17 @@ const usageError = (params: Parameters<typeof formatCodexUsageLimitErrorMessage>
   });
 
 describe("formatCodexUsageLimitErrorMessage", () => {
+  it("does not borrow a healthy weekly reset after the exhausted short window elapsed", () => {
+    const rateLimits = {
+      rateLimits: bucket({
+        primary: window(100, nowSeconds - 10),
+        secondary: window(45, nowSeconds + 86_400, 10_080),
+      }),
+    };
+    expect(resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs)).toBeUndefined();
+    expect(usageError({ rateLimits, nowMs })).not.toContain("Next reset");
+  });
+
   it("does not infer a Codex usage limit from unrelated prose", () => {
     expect(formatCodexUsageLimitErrorMessage({ message: "Workspace usage limit" })).toBeUndefined();
   });

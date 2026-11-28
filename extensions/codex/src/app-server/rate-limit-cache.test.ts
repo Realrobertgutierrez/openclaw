@@ -122,7 +122,14 @@ it("does not replace a newer ordinary update with an older account read", () => 
   const fresh = { rateLimits: snapshot("codex", 45) };
   mergeCodexRateLimitsUpdate(client, fresh);
   now.mockReturnValue(300);
-  rememberCodexRateLimitsRead(client, { rateLimits: snapshot("codex", 100) }, 100);
+  const checkpoint = { revision: 0, requestedAt: 100 };
+  const accepted = rememberCodexRateLimitsRead(
+    client,
+    { rateLimits: snapshot("codex", 100) },
+    checkpoint,
+  );
+  expect(accepted).toEqual({ value: fresh, observedAt: 200 });
+  expect(rememberCodexRateLimitsRead(client, undefined, checkpoint)).toEqual(accepted);
   expect(readRecentCodexRateLimitState(client)?.accountObservation).toEqual({
     value: fresh,
     observedAt: 200,
