@@ -258,6 +258,16 @@ export function confirmsCodexAccountCapacity(
   );
 }
 
+export function hasCompleteCodexRateLimitWindows(value: JsonValue, limitId: string, nowMs: number) {
+  const snapshot = collectCodexRateLimitSnapshots(value).find(
+    (entry) => resolveCodexRateLimitId(entry) === limitId,
+  );
+  const windows = snapshot ? readWindowEntries(snapshot) : [];
+  const isSettled = ({ usedPercent, resetsAtMs }: RateLimitReset) =>
+    usedPercent !== undefined && (usedPercent < 100 || resetsAtMs > nowMs);
+  return windows.length > 0 && windows.every(({ window }) => isSettled(window));
+}
+
 function hasCodexAccountCapacity(
   ordinary: RateLimitSnapshot | undefined,
   allowed: boolean | null | undefined,

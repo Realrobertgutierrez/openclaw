@@ -275,6 +275,11 @@ it.each([
     { primary: { usedPercent: 20 }, secondary: { resetsAt: 1_900_003_600 } },
   ],
   ["untimed exhaustion", "notice", { secondary: { usedPercent: 100 } }],
+  [
+    "partly timed exhaustion",
+    "notice",
+    { primary: { usedPercent: 100, resetsAt: 1_900_000_040 }, secondary: { usedPercent: 100 } },
+  ],
   ["expired exhaustion", "notice", { secondary: { usedPercent: 100, resetsAt: 1_899_999_999 } }],
   [
     "untimed typed refusal",
@@ -414,6 +419,43 @@ it("does not reclassify a streamed Reserve refusal after reading an account bill
     "workspace_owner_credits_depleted",
   );
   expect(settled?.promptError).toMatchObject({ status: 429, code: undefined });
+});
+
+it("keeps current-turn Reserve timing when sparse metadata arrives during the account read", async () => {
+  const now = 1_900_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const identity = clientIdentity();
+  const client = Object.assign(identity, {
+    request: vi.fn(async () => {
+      mergeCodexRateLimitsUpdate(identity, {
+        rateLimits: { limitId: "gpt-reserve", planType: "pro" },
+      });
+      return {
+        ordinaryUsageAllowed: true,
+        rateLimits: { limitId: "codex", primary: { usedPercent: 45 } },
+      };
+    }),
+  });
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      limitId: "gpt-reserve",
+      primary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+    },
+  });
+  const native = resolveCodexPromptError(
+    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+    { model: "chat" },
+  );
+  const failure = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: native,
+    checkpoint,
+  });
+  expect(failure?.message).toContain("Next reset in 2 minutes");
+  expect(
+    resolveCodexAccountUsageLimitResetAtMs(failure?.rateLimitsForProfile?.value, now),
+  ).toBeUndefined();
 });
 
 it("does not treat the raw cache as streamed retry guidance", async () => {

@@ -4,6 +4,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
   confirmsCodexAccountCapacity,
+  hasCompleteCodexRateLimitWindows,
   readCodexAccountSpendControlReached,
   resolveCodexAccountUsageLimitResetAtMs,
   resolveCodexRateLimitId,
@@ -184,7 +185,9 @@ export function mergeCodexRateLimitsUpdate(
       : currentState?.accountObservation,
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
     reserveNotification:
-      limitId === "gpt-reserve" ? { value: update, order } : currentState?.reserveNotification,
+      limitId === "gpt-reserve" && hasCompleteCodexRateLimitWindows(update, limitId, now)
+        ? { value: update, order }
+        : currentState?.reserveNotification,
   });
 }
 
@@ -262,6 +265,7 @@ function hasConclusiveCodexAccountWindows(value: JsonValue, nowMs: number): bool
   // Spending status is ordered independently; require usable evidence about the windows.
   return (
     confirmsCodexAccountCapacity(value, false) ||
-    resolveCodexAccountUsageLimitResetAtMs(value, nowMs, false) !== undefined
+    (resolveCodexAccountUsageLimitResetAtMs(value, nowMs, false) !== undefined &&
+      hasCompleteCodexRateLimitWindows(value, "codex", nowMs))
   );
 }
