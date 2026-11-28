@@ -660,8 +660,9 @@ export async function markAuthProfileBlockedUntil(params: {
 }): Promise<void> {
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
+  const observedProfile = store.profiles[profileId];
   if (
-    !store.profiles[profileId] ||
+    !observedProfile ||
     observedAt === undefined ||
     (blockedUntil === null
       ? params.observedAt === undefined || modelId
@@ -674,7 +675,10 @@ export async function markAuthProfileBlockedUntil(params: {
     agentDir,
     updater: (freshStore) => {
       const profileLocal = freshStore.profiles[profileId];
-      if (!profileLocal) {
+      if (
+        !profileLocal ||
+        (blockedUntil === null && !isSameWhamCredential(observedProfile, profileLocal))
+      ) {
         return false;
       }
       const now = asDateTimestampMs(Date.now());

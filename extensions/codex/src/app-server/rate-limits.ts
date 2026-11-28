@@ -66,11 +66,13 @@ const rateLimitSnapshotSchema = z
     primary: rateLimitWindowSchema,
     secondary: rateLimitWindowSchema,
     credits: creditsSchema,
+    spendControlReached: optionalBoolean,
   })
   .transform((snapshot) => ({
     primary: snapshot.primary,
     secondary: snapshot.secondary,
     credits: snapshot.credits,
+    spendControlReached: snapshot.spendControlReached,
     limitId: normalizeOptionalString(snapshot.limitId),
     limitName: normalizeOptionalString(snapshot.limitName),
     planType: normalizeOptionalString(snapshot.planType),
@@ -125,6 +127,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
       allSnapshots.push(prior);
     }
   }
+  const spendControlReached = allSnapshots.find(isCodexLimitSnapshot)?.spendControlReached === true;
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
   const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
@@ -133,6 +136,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
     : undefined;
   if (
     params.rateLimitsAuthoritative &&
+    !spendControlReached &&
     ((ordinaryUsageAllowed === true && !blockingSnapshot) ||
       (ordinaryUsageAllowed === undefined && usageSummary?.blocked === false))
   ) {
@@ -147,7 +151,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
     : undefined;
   const nextReset =
     blockingReset ??
-    (ordinaryUsageAllowed === undefined && !usageSummary?.blocked
+    (!spendControlReached && ordinaryUsageAllowed === undefined && !usageSummary?.blocked
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
   const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX, ...(message ? [message] : [])];
@@ -233,11 +237,14 @@ export function resolveCodexAccountUsageLimitResetAtMs(
 
 /** An ordinary usage result must affirm capacity, not just omit a reset. */
 export function confirmsCodexAccountCapacity(value: JsonValue): boolean {
+  const ordinary = collectCodexRateLimitSnapshots(value).find(isCodexLimitSnapshot);
+  if (ordinary?.spendControlReached === true) {
+    return false;
+  }
   const allowed = readOrdinaryUsageAllowed(value);
   if (allowed !== undefined) {
     return allowed === true;
   }
-  const ordinary = collectCodexRateLimitSnapshots(value).find(isCodexLimitSnapshot);
   return (
     ordinary !== undefined &&
     !snapshotHasLimitBlock(ordinary) &&
@@ -435,6 +442,7 @@ function isRateLimitSnapshot(value: JsonObject): boolean {
     isJsonObject(value.primary) ||
     isJsonObject(value.secondary) ||
     value.rateLimitReachedType !== undefined ||
+    value.spendControlReached === true ||
     value.limitId !== undefined ||
     value.limitName !== undefined
   );

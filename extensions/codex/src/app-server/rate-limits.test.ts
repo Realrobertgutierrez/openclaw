@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { JsonObject } from "./protocol.js";
 import {
   buildCodexAppServerUsageSnapshot,
+  confirmsCodexAccountCapacity,
   formatCodexUsageLimitErrorMessage,
   resolveCodexAccountUsageLimitResetAtMs,
   summarizeCodexAccountRateLimits,
@@ -186,6 +187,21 @@ describe("summarizeCodexRateLimits", () => {
       expect(errorMessage).toContain("Next reset in 1 hour");
       expect(errorMessage).not.toContain(
         "current account usage does not report an exhausted limit",
+      );
+    },
+  );
+
+  it.each([undefined, true])(
+    "does not claim account recovery when spend control is reached (allowed=%s)",
+    (ordinaryUsageAllowed) => {
+      const rateLimits: JsonObject = {
+        ...(ordinaryUsageAllowed === undefined ? {} : { ordinaryUsageAllowed }),
+        rateLimits: bucket({ primary: window(45, nowSeconds + 3600), spendControlReached: true }),
+      };
+      expect(confirmsCodexAccountCapacity(rateLimits)).toBe(false);
+      expect(resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs)).toBeUndefined();
+      expect(usageError({ rateLimits, rateLimitsAuthoritative: true, nowMs })).not.toMatch(
+        /does not report an exhausted limit|Next reset/,
       );
     },
   );
