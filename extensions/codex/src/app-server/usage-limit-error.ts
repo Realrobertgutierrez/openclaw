@@ -23,6 +23,7 @@ import {
 import {
   confirmsCodexAccountCapacity,
   formatCodexUsageLimitErrorMessage,
+  readCodexAccountSpendControlReached,
   readCodexRateLimitReachedType,
   resolveCodexAccountUsageLimitResetAtMs,
 } from "./rate-limits.js";
@@ -81,6 +82,7 @@ type CodexUsageLimitErrorSource = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
+  priorRateLimits?: readonly JsonValue[];
   nativeRateLimitReachedType?: string;
   rateLimitsForProfile?: CodexRateLimitObservation;
 };
@@ -243,7 +245,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   if (!authProfileId || !params.params.authProfileStore || !params.observation) {
     return;
   }
-  const blockedUntil = resolveCodexAccountUsageLimitResetAtMs(params.observation.value);
+  const blockedUntil = resolveObservedAccountReset(params.observation);
   if (blockedUntil === undefined && !params.observation.confirmedAccountCapacity) {
     return;
   }
@@ -263,6 +265,12 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       error: formatErrorMessage(error),
     });
   }
+}
+
+function resolveObservedAccountReset(observation: CodexRateLimitObservation | undefined) {
+  return observation?.spendControlReached === true
+    ? undefined
+    : resolveCodexAccountUsageLimitResetAtMs(observation?.value);
 }
 
 export async function resolveCodexTurnStartError(params: {
@@ -321,24 +329,29 @@ async function refreshCodexUsageLimitError(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
-  const initialMessage = formatCodexUsageLimitErrorMessage(params.source);
+  const priorSpendControlReached =
+    params.source.rateLimitsForProfile?.spendControlReached ??
+    readRecentCodexRateLimitState(params.client)?.spendControlReached;
+  const initialMessage = formatCodexUsageLimitErrorMessage({
+    ...params.source,
+    knownSpendControlReached: priorSpendControlReached,
+  });
   if (!initialMessage) {
     return undefined;
   }
   // A Reserve reset can explain the failed request without settling account quota.
   const refreshed =
-    resolveCodexAccountUsageLimitResetAtMs(params.source.rateLimitsForProfile?.value) === undefined
+    resolveObservedAccountReset(params.source.rateLimitsForProfile) === undefined
       ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
       : undefined;
   const rateLimits = refreshed?.value;
-  const knownSpendControlReached = readRecentCodexRateLimitState(
-    params.client,
-  )?.spendControlReached;
+  const knownSpendControlReached = refreshed?.spendControlReached ?? priorSpendControlReached;
+  const priorRateLimits = [params.source.rateLimits, ...(params.source.priorRateLimits ?? [])];
   const message = rateLimits
     ? (formatCodexUsageLimitErrorMessage({
         ...params.source,
         rateLimits,
-        priorRateLimits: params.source.rateLimits,
+        priorRateLimits,
         knownSpendControlReached,
         rateLimitsAuthoritative: true,
       }) ?? initialMessage)
@@ -356,11 +369,7 @@ async function refreshCodexUsageLimitError(params: {
       ? {
           ...refreshed,
           ...(refreshed.fromAccountRead &&
-          confirmsCodexAccountCapacity(
-            refreshed.value,
-            params.source.rateLimits,
-            knownSpendControlReached,
-          )
+          confirmsCodexAccountCapacity(refreshed.value, priorRateLimits, knownSpendControlReached)
             ? { confirmedAccountCapacity: true }
             : {}),
         }
@@ -429,10 +438,18 @@ function readCodexTurnStartUsageLimitErrorSource(
     codexErrorInfo: source.codexErrorInfo,
     nativeRateLimitReachedType: readCodexRateLimitReachedType(errorPayload.rateLimits),
     rateLimits: newerAccount ? cached?.value : (errorPayload.rateLimits ?? cached?.value),
+    priorRateLimits:
+      newerAccount && errorPayload.rateLimits !== undefined ? [errorPayload.rateLimits] : undefined,
     rateLimitsForProfile:
       newerAccount ??
       (errorPayload.rateLimits !== undefined && beforeTurnStart
-        ? { value: errorPayload.rateLimits, observedAt: beforeTurnStart.requestedAt }
+        ? {
+            value: errorPayload.rateLimits,
+            observedAt: beforeTurnStart.requestedAt,
+            spendControlReached:
+              readCodexAccountSpendControlReached(errorPayload.rateLimits) ??
+              cached?.spendControlReached,
+          }
         : undefined),
   };
 }

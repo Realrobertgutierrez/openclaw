@@ -11,6 +11,7 @@ export type CodexRateLimitObservation = {
   value: JsonValue;
   observedAt: number;
   fromAccountRead?: true;
+  spendControlReached?: boolean;
   confirmedAccountCapacity?: true;
 };
 export type CodexTurnRateLimitCheckpoint = { revision: number; requestedAt: number };
@@ -58,15 +59,21 @@ export function rememberCodexRateLimitsRead(
   if (newerObservation || value === undefined) {
     return newerObservation;
   }
-  const observation = { value, observedAt: checkpoint.requestedAt, fromAccountRead: true } as const;
+  const spendControlReached =
+    readCodexAccountSpendControlReached(value) ?? currentState?.spendControlReached;
+  const observation = {
+    value,
+    observedAt: checkpoint.requestedAt,
+    fromAccountRead: true,
+    spendControlReached,
+  } as const;
   const hasAccount = hasCodexRateLimit(value);
   rateLimitsByClient.set(client, {
     value,
     updatedAtMs: Date.now(),
     revision: (currentState?.revision ?? 0) + Number(hasAccount),
     accountObservation: hasAccount ? observation : undefined,
-    spendControlReached:
-      readCodexAccountSpendControlReached(value) ?? currentState?.spendControlReached,
+    spendControlReached,
   });
   return observation;
 }
@@ -85,18 +92,21 @@ export function mergeCodexRateLimitsUpdate(
   const limitId = resolveCodexRateLimitId(update);
   const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId);
   const now = Date.now();
+  // Sparse notifications and reads omit this field when its state is unavailable.
+  const spendControlReached =
+    limitId === "codex" && typeof update.spendControlReached === "boolean"
+      ? update.spendControlReached
+      : currentState?.spendControlReached;
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
     revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
-    // Sparse notifications and reads omit this field when its state is unavailable.
-    spendControlReached:
-      limitId === "codex" && typeof update.spendControlReached === "boolean"
-        ? update.spendControlReached
-        : currentState?.spendControlReached,
+    spendControlReached,
     // A supplemental meter does not refresh the account observation.
     accountObservation:
-      limitId === "codex" ? { value: valueNow, observedAt: now } : currentState?.accountObservation,
+      limitId === "codex"
+        ? { value: valueNow, observedAt: now, spendControlReached }
+        : currentState?.accountObservation,
   });
 }
 

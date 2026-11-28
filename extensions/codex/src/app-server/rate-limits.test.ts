@@ -240,10 +240,10 @@ describe("summarizeCodexRateLimits", () => {
         rateLimits: bucket({ primary: window(45, nowSeconds + 3600), spendControlReached }),
       };
       const available = spendControlReached === false;
-      expect(confirmsCodexAccountCapacity(rateLimits, priorRateLimits)).toBe(available);
+      expect(confirmsCodexAccountCapacity(rateLimits, [priorRateLimits])).toBe(available);
       const message = usageError({
         rateLimits,
-        priorRateLimits,
+        priorRateLimits: [priorRateLimits],
         rateLimitsAuthoritative: true,
         nowMs,
       });

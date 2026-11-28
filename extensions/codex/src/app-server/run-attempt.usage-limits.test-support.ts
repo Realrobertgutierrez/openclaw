@@ -332,6 +332,45 @@ export function registerCodexUsageLimitTests() {
       },
     );
 
+    it("keeps inline Reserve timing after newer ordinary updates and a capacity refresh", async () => {
+      const now = Math.floor(Date.now() / 1000);
+      const ordinary = {
+        limitId: "codex",
+        primary: { usedPercent: 45, windowDurationMins: 300, resetsAt: now + 180 },
+      };
+      const harness: Harness = createStartedThreadHarness(async (method) => {
+        if (method === "turn/start") {
+          await harness.notify({
+            method: "account/rateLimits/updated",
+            params: { rateLimits: ordinary },
+          });
+          throw new CodexAppServerRpcError(
+            {
+              code: -32603,
+              message: usageError.message,
+              data: {
+                error: {
+                  ...usageError,
+                  rateLimits: { rateLimits: exhaustedLimit(now + 710, "gpt-reserve") },
+                },
+              },
+            },
+            "turn/start",
+          );
+        }
+        if (method === "account/rateLimits/read") {
+          return { ordinaryUsageAllowed: true, rateLimits: ordinary };
+        }
+        return undefined;
+      });
+      const params = createUsageParams("startup-inline-reserve");
+      const error = expectResetError(await runCodexAppServerAttempt(params));
+      expect(error.message).toContain("Next reset in 12 minutes");
+      expect(error.message).toContain(usageError.message);
+      expectRateRead(harness, true);
+      expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
+    });
+
     it.each(["startup", "streamed"] as const)(
       "reads ordinary account quota after a Reserve-only %s failure",
       async (phase) => {
