@@ -45,7 +45,8 @@ it("shares snapshots across module copies while isolating clients and expiring o
   const first = clientIdentity();
   const second = clientIdentity();
   const checkpoint = captureCodexRateLimitCheckpoint();
-  rememberCodexRateLimitsRead(first, { rateLimits: { limitId: "codex" } });
+  const firstSnapshot = { rateLimits: { limitId: "codex", primary: { usedPercent: 40 } } };
+  rememberCodexRateLimitsRead(first, firstSnapshot);
   now.mockReturnValue(200);
   rememberCodexRateLimitsRead(second, { rateLimits: { limitId: "codex_other" } });
   vi.resetModules();
@@ -53,14 +54,14 @@ it("shares snapshots across module copies while isolating clients and expiring o
   expect(
     copy.selectCodexTurnAccountObservation(copy.readRecentCodexRateLimitState(first), checkpoint)
       ?.value,
-  ).toEqual({ rateLimits: { limitId: "codex" } });
+  ).toEqual(firstSnapshot);
   expect(
     copy.selectCodexTurnAccountObservation(copy.readRecentCodexRateLimitState(second), checkpoint),
   ).toBeUndefined();
 
   now.mockReturnValue(600_099);
   expect([first, second].map((client) => readRecentCodexRateLimits(client))).toEqual([
-    { rateLimits: { limitId: "codex" } },
+    firstSnapshot,
     { rateLimits: { limitId: "codex_other" } },
   ]);
   now.mockReturnValue(600_100);
@@ -267,19 +268,41 @@ it("retains an explicit read spending cap when a newer window omits spending sta
   expect(resolveCodexAccountUsageLimitResetAtMs(observation?.value, now)).toBe(resetsAt * 1_000);
 });
 
-it("keeps a measured secondary reset when a newer notice omits its measurement", () => {
+it.each([
+  [
+    "unmeasured secondary",
+    "notice",
+    { primary: { usedPercent: 20 }, secondary: { resetsAt: 1_900_003_600 } },
+  ],
+  ["untimed exhaustion", "notice", { secondary: { usedPercent: 100 } }],
+  ["expired exhaustion", "notice", { secondary: { usedPercent: 100, resetsAt: 1_899_999_999 } }],
+  [
+    "untimed typed refusal",
+    "notice",
+    { primary: { usedPercent: 20 }, rateLimitReachedType: "rate_limit_reached" },
+  ],
+  ["untimed exhaustion", "read", { secondary: { usedPercent: 100 } }],
+] as const)("keeps a measured reset over a newer %s %s", (_scenario, source, incomplete) => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
   const client = clientIdentity();
   const checkpoint = captureCodexRateLimitCheckpoint();
   const resetsAt = now / 1_000 + 120;
-  const primary = { usedPercent: 20 };
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: { limitId: "codex", primary, secondary: { resetsAt: resetsAt + 3_600 } },
-  });
+  const sparse = { rateLimits: { limitId: "codex", ...incomplete } };
+  if (source === "notice") {
+    mergeCodexRateLimitsUpdate(client, sparse);
+  } else {
+    rememberCodexRateLimitsRead(client, sparse);
+  }
   const observation = rememberCodexRateLimitsRead(
     client,
-    { rateLimits: { limitId: "codex", primary, secondary: { usedPercent: 100, resetsAt } } },
+    {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 20 },
+        secondary: { usedPercent: 100, resetsAt },
+      },
+    },
     checkpoint,
   );
   expect(resolveCodexAccountUsageLimitResetAtMs(observation?.value, now)).toBe(resetsAt * 1_000);

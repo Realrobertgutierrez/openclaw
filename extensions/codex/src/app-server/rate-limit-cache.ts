@@ -2,7 +2,12 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
-import { readCodexAccountSpendControlReached, resolveCodexRateLimitId } from "./rate-limits.js";
+import {
+  confirmsCodexAccountCapacity,
+  readCodexAccountSpendControlReached,
+  resolveCodexAccountUsageLimitResetAtMs,
+  resolveCodexRateLimitId,
+} from "./rate-limits.js";
 
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
@@ -124,12 +129,13 @@ export function rememberCodexRateLimitsRead(
     spendControlReached,
     reportedSpendControlReached,
   } as const;
-  const hasAccount = hasCodexRateLimit(value);
+  const receivedAt = Date.now();
+  const hasAccount = hasConclusiveCodexAccountWindows(value, receivedAt);
   rateLimitsByClient.set(client, {
     value,
-    updatedAtMs: Date.now(),
-    accountObservation: hasAccount ? observation : undefined,
-    accountObservationOrder: hasAccount ? checkpoint.order : undefined,
+    updatedAtMs: receivedAt,
+    accountObservation: hasAccount ? observation : currentState?.accountObservation,
+    accountObservationOrder: hasAccount ? checkpoint.order : currentState?.accountObservationOrder,
     reserveNotification: currentState?.reserveNotification,
     spendControlReached,
     spendControlOrder:
@@ -159,11 +165,7 @@ export function mergeCodexRateLimitsUpdate(
       ? update.spendControlReached
       : undefined;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
-  const windows = [update.primary, update.secondary].filter(isJsonObject);
-  const ordinaryObservation =
-    limitId === "codex" &&
-    windows.length > 0 &&
-    windows.every((window) => Number.isFinite(window.usedPercent));
+  const ordinaryObservation = limitId === "codex" && hasConclusiveCodexAccountWindows(update, now);
   const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId, ordinaryObservation);
   rateLimitsByClient.set(client, {
     value: valueNow,
@@ -252,22 +254,14 @@ function mergeRateLimitUpdate(
   return next;
 }
 
-function hasCodexRateLimit(value: JsonValue): boolean {
-  if (!isJsonObject(value)) {
-    return false;
-  }
-  if (isJsonObject(value.rateLimits) && resolveCodexRateLimitId(value.rateLimits) === "codex") {
-    return true;
-  }
-  if (!isJsonObject(value.rateLimitsByLimitId)) {
-    return false;
-  }
-  return Object.entries(value.rateLimitsByLimitId).some(
-    ([key, snapshot]) =>
-      isJsonObject(snapshot) && resolveCodexRateLimitId(snapshot, key) === "codex",
-  );
-}
-
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {
   return value && isJsonObject(value[key]) ? value[key] : undefined;
+}
+
+function hasConclusiveCodexAccountWindows(value: JsonValue, nowMs: number): boolean {
+  // Spending status is ordered independently; require usable evidence about the windows.
+  return (
+    confirmsCodexAccountCapacity(value, false) ||
+    resolveCodexAccountUsageLimitResetAtMs(value, nowMs, false) !== undefined
+  );
 }
