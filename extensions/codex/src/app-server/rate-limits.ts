@@ -437,8 +437,18 @@ function reserveUsageNotice(snapshots: RateLimitSnapshot[]): string | undefined 
   return snapshots.some(isReserveSnapshot) ? CODEX_RESERVE_USAGE_NOTICE : undefined;
 }
 
+export function resolveCodexRateLimitId(
+  snapshot: Pick<RateLimitSnapshot, "limitId" | "limitName"> | JsonObject,
+  fallback = CODEX_LIMIT_ID,
+): string {
+  const id = normalizeOptionalString(snapshot.limitId) ?? fallback;
+  return normalizeOptionalString(snapshot.limitName) === CODEX_RESERVE_ROUTE
+    ? CODEX_RESERVE_ROUTE
+    : id;
+}
+
 function isReserveSnapshot(snapshot: RateLimitSnapshot): boolean {
-  return snapshot.limitName === CODEX_RESERVE_ROUTE || snapshot.limitId === CODEX_RESERVE_ROUTE;
+  return resolveCodexRateLimitId(snapshot) === CODEX_RESERVE_ROUTE;
 }
 
 function formatLimitLabel(snapshot: RateLimitSnapshot): string {
@@ -466,7 +476,7 @@ function snapshotHasLimitBlock(snapshot: RateLimitSnapshot): boolean {
 }
 
 function isCodexLimitSnapshot(snapshot: RateLimitSnapshot): boolean {
-  return !isReserveSnapshot(snapshot) && (!snapshot.limitId || snapshot.limitId === CODEX_LIMIT_ID);
+  return resolveCodexRateLimitId(snapshot) === CODEX_LIMIT_ID;
 }
 
 function readProviderUsageWindow(

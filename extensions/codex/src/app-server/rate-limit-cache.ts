@@ -2,6 +2,7 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
+import { resolveCodexRateLimitId } from "./rate-limits.js";
 
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
@@ -51,8 +52,8 @@ export function mergeCodexRateLimitsUpdate(
     return;
   }
   const currentState = rateLimitsByClient.get(client);
-  const limitId = readLimitId(update);
-  const valueNow = mergeRateLimitUpdate(currentState?.value, update);
+  const limitId = resolveCodexRateLimitId(update);
+  const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId);
   const now = Date.now();
   rateLimitsByClient.set(client, {
     value: valueNow,
@@ -88,12 +89,17 @@ export function readRecentCodexRateLimitState(
   return maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs ? undefined : state;
 }
 
-function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject): JsonObject {
+function mergeRateLimitUpdate(
+  current: JsonValue | undefined,
+  update: JsonObject,
+  limitId: string,
+): JsonObject {
   const currentEnvelope = isJsonObject(current) ? current : undefined;
   const currentPrimary = readObjectField(currentEnvelope, "rateLimits");
   const currentByLimitId = readObjectField(currentEnvelope, "rateLimitsByLimitId");
-  const limitId = readLimitId(update);
-  const currentPrimaryLimitId = currentPrimary ? readLimitId(currentPrimary) : undefined;
+  const currentPrimaryLimitId = currentPrimary
+    ? resolveCodexRateLimitId(currentPrimary)
+    : undefined;
   const currentForLimit =
     readObjectField(currentByLimitId, limitId) ??
     (currentPrimaryLimitId === limitId ? currentPrimary : undefined);
@@ -128,22 +134,16 @@ function hasCodexRateLimit(value: JsonValue): boolean {
   if (!isJsonObject(value)) {
     return false;
   }
-  if (isJsonObject(value.rateLimits) && readLimitId(value.rateLimits) === "codex") {
+  if (isJsonObject(value.rateLimits) && resolveCodexRateLimitId(value.rateLimits) === "codex") {
     return true;
   }
   if (!isJsonObject(value.rateLimitsByLimitId)) {
     return false;
   }
-  return Object.entries(value.rateLimitsByLimitId).some(([key, snapshot]) => {
-    const id =
-      isJsonObject(snapshot) && typeof snapshot.limitId === "string" ? snapshot.limitId.trim() : "";
-    return (id || key) === "codex";
-  });
-}
-
-function readLimitId(snapshot: JsonObject): string {
-  const value = snapshot.limitId;
-  return typeof value === "string" && value.trim() ? value.trim() : "codex";
+  return Object.entries(value.rateLimitsByLimitId).some(
+    ([key, snapshot]) =>
+      isJsonObject(snapshot) && resolveCodexRateLimitId(snapshot, key) === "codex",
+  );
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {

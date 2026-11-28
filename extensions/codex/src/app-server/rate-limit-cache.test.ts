@@ -3,9 +3,11 @@ import type { CodexAppServerClient } from "./client.js";
 import {
   mergeCodexRateLimitsUpdate,
   readCodexRateLimitsRevision,
+  readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
+import { resolveCodexAccountUsageLimitResetAtMs } from "./rate-limits.js";
 
 function clientIdentity(): CodexAppServerClient {
   return {} as unknown as CodexAppServerClient;
@@ -96,4 +98,32 @@ it("merges sparse rolling updates without clearing account metadata", () => {
       codex_other: { ...snapshot("codex_other", 75), ...account },
     },
   });
+});
+
+it("keeps ordinary exhaustion when a sparse Reserve notification follows it", () => {
+  const client = clientIdentity();
+  const now = 1_900_000_000_000;
+  const ordinaryReset = now / 1_000 + 120;
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      ...snapshot("codex", 100),
+      primary: { usedPercent: 100, resetsAt: ordinaryReset },
+    },
+  });
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      ...snapshot(null, 100),
+      limitName: "gpt-reserve",
+      primary: { usedPercent: 100, resetsAt: ordinaryReset + 600 },
+    },
+  });
+  const state = readRecentCodexRateLimitState(client);
+  expect(resolveCodexAccountUsageLimitResetAtMs(state?.accountObservation?.value, now)).toBe(
+    ordinaryReset * 1_000,
+  );
+  expect(readCodexRateLimitsRevision(client)).toBe(1);
+  expect(state?.value).toHaveProperty(
+    ["rateLimitsByLimitId", "gpt-reserve", "primary", "resetsAt"],
+    ordinaryReset + 600,
+  );
 });
