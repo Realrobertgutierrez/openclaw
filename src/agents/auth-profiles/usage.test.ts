@@ -982,12 +982,13 @@ describe("markAuthProfileFailure — per-model cooldowns", () => {
     ).toBeNull();
   });
 
-  it("does not replace an active model quota with a later Retry-After", async () => {
+  it("preserves an active quota alongside a later Retry-After for the same model", async () => {
     const quota = { until: now + 30_000, reason: "subscription_limit" as const };
     const store = copilotStore({ modelCooldowns: { [sonnet]: quota } });
     await failCopilot(store, "rate_limit", sonnet, 90_000);
-    expect(store.usageStats?.[copilotId]?.modelCooldowns).toEqual({ [sonnet]: quota });
-    expect(inCooldown(store, now + 30_000, [sonnet, opus])).toEqual([false, false]);
+    expect(store.usageStats?.[copilotId]?.modelCooldowns?.[sonnet]).toMatchObject(quota);
+    expect(inCooldown(store, now + 30_000, [sonnet, opus])).toEqual([true, false]);
+    expect(inCooldown(store, now + 90_000, [sonnet, opus])).toEqual([false, false]);
   });
 
   it("records recoverable auth failure without shortening a profile-wide Retry-After", async () => {

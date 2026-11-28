@@ -287,7 +287,7 @@ export function registerCodexUsageLimitTests() {
         };
         const harness: Harness = createStartedThreadHarness(async (method) => {
           if (method === "turn/start") {
-            await harness.notify(primary ? rateLimitsUpdated(resetsAt) : unrelated);
+            await harness.notify(primary ? rateLimitsUpdated(resetsAt, 20) : unrelated);
             if (source === "primary before inline quota") {
               throwUsageError({ rateLimits: exhaustedLimit(resetsAt + 5_400) });
             }
@@ -646,7 +646,7 @@ export function registerCodexUsageLimitTests() {
         }
         const harness = createStartedThreadHarness(async (method) => {
           if (method === "turn/start" && startup) {
-            const exhausted = rateLimitsUpdated(resetsAt).params;
+            const exhausted = rateLimitsUpdated(resetsAt, 20).params;
             if (phase === "delayed startup reply") {
               successAt = await commitSiblingSuccess();
             }
@@ -655,7 +655,7 @@ export function registerCodexUsageLimitTests() {
             });
           }
           if (method === "account/rateLimits/read" && phase === "streamed refresh") {
-            const exhausted = rateLimitsUpdated(resetsAt).params;
+            const exhausted = rateLimitsUpdated(resetsAt, 20).params;
             successAt = await commitSiblingSuccess();
             return exhausted;
           }
@@ -666,7 +666,7 @@ export function registerCodexUsageLimitTests() {
           if (!startup) {
             await waitForRequest(harness, run, "turn/start");
             if (phase === "streamed supplemental update") {
-              await harness.notify(rateLimitsUpdated(resetsAt));
+              await harness.notify(rateLimitsUpdated(resetsAt, 20));
               successAt = await commitSiblingSuccess();
               await harness.notify({
                 method: "account/rateLimits/updated",
@@ -710,7 +710,7 @@ export function registerCodexUsageLimitTests() {
 
         const run = runCodexAppServerAttempt(params);
         await waitForRequest(harness, run, "turn/start");
-        await harness.notify(rateLimitsUpdated(resetsAt));
+        await harness.notify(rateLimitsUpdated(resetsAt, 20));
         await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error }));
 
         expect(expectUsageLimitPromptError(await run).message).toContain(

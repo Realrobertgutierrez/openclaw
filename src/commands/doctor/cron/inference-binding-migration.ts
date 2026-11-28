@@ -11,6 +11,7 @@ import {
   AuthProfileAuthorizationError,
 } from "../../../agents/auth-profiles/authorization-contract.js";
 import { captureAuthProfileAuthorization } from "../../../agents/auth-profiles/authorization.js";
+import { filterModelCooldown } from "../../../agents/auth-profiles/model-cooldowns.js";
 import {
   isStoredCredentialCompatibleWithAuthProvider,
   resolveAuthProfileOrderWithMetadata,
@@ -285,8 +286,14 @@ export async function maybeRepairCronInferenceBindings(params: {
                     ...stats
                   },
                 ]) => {
-                  const blockedModels = Object.entries(modelCooldowns ?? {}).filter(
-                    ([, entry]) => entry.reason !== "rate_limit",
+                  const blockedModels = Object.entries(modelCooldowns ?? {}).flatMap(
+                    ([modelId, entry]) => {
+                      const quota = filterModelCooldown(
+                        entry,
+                        (window) => window.reason === "subscription_limit",
+                      );
+                      return quota ? [[modelId, quota] as const] : [];
+                    },
                   );
                   return [
                     profileId,

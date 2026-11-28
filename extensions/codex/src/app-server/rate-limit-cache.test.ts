@@ -397,6 +397,36 @@ it.each([
   );
 });
 
+it("reads the account when an earlier timed notice covers only the primary", async () => {
+  const now = 1_900_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const primary = { usedPercent: 100, resetsAt: now / 1_000 + 40 };
+  const reply = {
+    rateLimits: {
+      limitId: "codex",
+      primary,
+      secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+    },
+  };
+  const client = Object.assign(clientIdentity(), { request: vi.fn().mockResolvedValue(reply) });
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  clock.mockReturnValue(now + 1);
+  mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "codex", primary } });
+  const error = new CodexAppServerRpcError(
+    { code: -32603, message: "Quota exhausted", data: { codexErrorInfo: "usageLimitExceeded" } },
+    "turn/start",
+  );
+  const result = await resolveCodexTurnStartError({
+    client,
+    error,
+    model: "chat",
+    rateLimitsBeforeTurnStart: checkpoint,
+  });
+  expect(client.request).toHaveBeenCalledOnce();
+  expect(result?.message).toContain("Next reset in 2 minutes");
+  expect(result?.rateLimitsForProfile?.value).toEqual(reply);
+});
+
 it("does not reclassify a streamed Reserve refusal after reading an account billing cause", async () => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
@@ -449,6 +479,7 @@ it.each([
   "untimed exhaustion",
   "missing secondary",
   "missing secondary after inline hold",
+  "longer measured primary",
   "measured recovery",
   "explicit allowance",
 ])(
@@ -501,7 +532,9 @@ it.each([
                 }
               : scenario === "measured recovery"
                 ? { secondary: { usedPercent: 35 } }
-                : {}),
+                : scenario === "longer measured primary"
+                  ? { primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 } }
+                  : {}),
           },
         };
       }),
@@ -515,10 +548,14 @@ it.each([
     expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
       recovered ? true : undefined,
     );
+    const extended = scenario === "longer measured primary";
     expect(resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, now)).toBe(
-      undefined,
+      extended ? now + 300_000 : undefined,
     );
-    expect(settled?.message).not.toContain("Next reset in");
+    expect(settled?.message?.includes("Next reset in")).toBe(extended);
+    if (extended) {
+      expect(readRecentCodexRateLimitState(client)?.accountObservation?.value).toEqual(prior);
+    }
     expect(settled?.message?.includes("does not report an exhausted limit")).toBe(recovered);
   },
 );
@@ -588,7 +625,11 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
   expect(available?.message).toContain("current account usage does not report an exhausted limit");
   const reset = now + 120_000;
   mergeCodexRateLimitsUpdate(client, {
-    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: reset / 1_000 } },
+    rateLimits: {
+      limitId: "codex",
+      primary: { usedPercent: 100, resetsAt: reset / 1_000 },
+      secondary: { usedPercent: 20 },
+    },
   });
   mergeCodexRateLimitsUpdate(client, {
     rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },

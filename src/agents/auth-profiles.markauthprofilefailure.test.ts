@@ -95,6 +95,35 @@ it("keeps the account quota and a separate same-model throttle independent", asy
   });
 });
 
+it("retains a provider throttle after an overlapping model quota expires", async () => {
+  const now = Date.now();
+  const auth = fixture();
+  const modelId = "chat";
+  const quota = { ...auth, profileId, modelId, source: "wham" as const };
+  await markFailure({
+    ...auth,
+    profileId,
+    modelId,
+    reason: "rate_limit",
+    observedAt: now,
+    retryAfterMs: 90_000,
+  });
+  await blockUntil({ ...quota, observedAt: now + 1, blockedUntil: now + 40_000 });
+  const reload = () => {
+    clearRuntimeAuthProfileStoreSnapshots();
+    return loadStore(auth.agentDir);
+  };
+  const combined = reload();
+  expect(combined.usageStats?.[profileId]?.modelCooldowns?.[modelId]).toMatchObject({
+    reason: "subscription_limit",
+    until: now + 40_000,
+  });
+  expect(isProfileInCooldown(combined, profileId, now + 40_000, modelId)).toBe(true);
+  expect(isProfileInCooldown(combined, profileId, now, "other-chat")).toBe(false);
+  expect(isProfileInCooldown(combined, profileId, now + 89_999, modelId)).toBe(true);
+  expect(isProfileInCooldown(combined, profileId, now + 90_000, modelId)).toBe(false);
+});
+
 it("only lets complete account evidence relax a hold that arrived after the caller read", async () => {
   const { store, agentDir } = fixture();
   const laterWriter = loadStore(agentDir);
@@ -318,7 +347,7 @@ describe("provider-driven rate-limit cooldowns", () => {
     expect(isProfileInCooldown(persisted, "local:default", now, model)).toBe(false);
   });
 
-  it("retains an authoritative model quota over a later Retry-After", async () => {
+  it("retains an authoritative model quota alongside a later Retry-After", async () => {
     const auth = fixture();
     const observedAt = Date.now();
     const until = observedAt + hour;
@@ -337,6 +366,7 @@ describe("provider-driven rate-limit cooldowns", () => {
         reason: "rate_limit",
         modelId,
         retryAfterMs: 2 * hour,
+        observedAt,
       });
     }
     const store = reload(auth.agentDir);
@@ -345,9 +375,11 @@ describe("provider-driven rate-limit cooldowns", () => {
       source: "wham",
       until,
       observedAt,
+      throttle: { reason: "rate_limit", until: observedAt + 2 * hour, observedAt },
     });
     expect(isProfileInCooldown(store, profileId, until - 1, model)).toBe(true);
-    expect(isProfileInCooldown(store, profileId, until, model)).toBe(false);
+    expect(isProfileInCooldown(store, profileId, until, model)).toBe(true);
+    expect(isProfileInCooldown(store, profileId, observedAt + 2 * hour, model)).toBe(false);
     expect(isProfileInCooldown(store, profileId, until, "sibling")).toBe(true);
   });
 });

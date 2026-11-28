@@ -135,11 +135,23 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
     } else if (value.reason === "subscription_limit") {
       const source = normalizeEnumValue(value.source, AUTH_BLOCKED_SOURCES);
       const lastProbeAt = asDateTimestampMs(value.lastProbeAt);
+      const throttle = isRecord(value.throttle) ? value.throttle : undefined;
+      const throttleUntil = asDateTimestampMs(throttle?.until);
+      const throttleObservedAt = asDateTimestampMs(throttle?.observedAt);
       entries.set(id, {
         ...window,
         reason: value.reason,
         ...(source ? { source } : {}),
         ...(lastProbeAt === undefined ? {} : { lastProbeAt }),
+        ...(throttle?.reason === "rate_limit" && throttleUntil !== undefined
+          ? {
+              throttle: {
+                reason: "rate_limit",
+                until: throttleUntil,
+                observedAt: throttleObservedAt,
+              },
+            }
+          : {}),
       });
     }
   }
@@ -169,6 +181,7 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
         until,
         reason: "subscription_limit",
         ...(stats.blockedSource ? { source: stats.blockedSource } : {}),
+        ...(current?.reason === "rate_limit" ? { throttle: current } : {}),
       });
     }
     delete stats.blockedUntil;

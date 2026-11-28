@@ -1,4 +1,4 @@
-import type { ModelCooldown, ProfileUsageStats } from "./types.js";
+import type { ModelCooldown, ModelThrottle, ProfileUsageStats } from "./types.js";
 
 const MAX_MODEL_COOLDOWNS = 128;
 
@@ -18,10 +18,30 @@ export function readModelCooldown(
     : undefined;
 }
 
+export function readModelThrottle(entry: ModelCooldown | undefined): ModelThrottle | undefined {
+  return entry?.reason === "rate_limit" ? entry : entry?.throttle;
+}
+
+export function modelCooldownUntil(entry: ModelCooldown | undefined): number {
+  return Math.max(entry?.until ?? 0, readModelThrottle(entry)?.until ?? 0);
+}
+
+export function filterModelCooldown(
+  entry: ModelCooldown,
+  keep: (window: ModelCooldown) => boolean,
+): ModelCooldown | undefined {
+  if (entry.reason === "rate_limit") {
+    return keep(entry) ? entry : undefined;
+  }
+  const { throttle, ...quota } = entry;
+  const keptThrottle = throttle && keep(throttle) ? throttle : undefined;
+  return keep(quota) ? (keptThrottle ? { ...quota, throttle: keptThrottle } : quota) : keptThrottle;
+}
+
 export function boundedModelCooldowns(
   entries: [string, ModelCooldown][],
 ): ProfileUsageStats["modelCooldowns"] {
-  return boundedModelEntries(entries, (entry) => entry.until);
+  return boundedModelEntries(entries, modelCooldownUntil);
 }
 
 export function boundedModelEntries<T>(
@@ -53,20 +73,33 @@ export function writeModelCooldown(
   }
   const entries = Object.entries(stats.modelCooldowns ?? {}).filter(([id]) => id !== key);
   const previous = readModelCooldown(stats, key);
-  // A retry hint cannot replace an active model quota.
-  const keepPrevious =
-    previous &&
-    (previous.reason === "subscription_limit" && window.reason === "rate_limit"
-      ? previous.until > now
-      : previous.reason === window.reason && previous.until > window.until);
-  const effective = keepPrevious ? previous : window;
-  // A shorter same-kind response confirms the model was still limited at its
-  // own observation time. Do not shorten the deadline or let a stale success
-  // clear the confirmed wait just because the longest deadline arrived first.
-  const observedAt =
-    previous?.reason === window.reason && previous.until > now
-      ? Math.max(previous.observedAt ?? 0, window.observedAt ?? 0)
-      : effective.observedAt;
-  entries.push([key, observedAt ? { ...effective, observedAt } : effective]);
+  const priorQuota = previous?.reason === "subscription_limit" ? previous : undefined;
+  const priorThrottle = readModelThrottle(previous);
+  const nextQuota =
+    window.reason === "subscription_limit"
+      ? extendWindow(priorQuota, window, now)
+      : priorQuota && priorQuota.until > now
+        ? priorQuota
+        : undefined;
+  const nextThrottle =
+    window.reason === "rate_limit"
+      ? extendWindow(priorThrottle, window, now)
+      : priorThrottle && priorThrottle.until > now
+        ? priorThrottle
+        : undefined;
+  const effective = nextQuota ? { ...nextQuota, throttle: nextThrottle } : nextThrottle;
+  if (effective) {
+    entries.push([key, effective]);
+  }
   return boundedModelCooldowns(entries);
+}
+
+function extendWindow<T extends ModelCooldown>(previous: T | undefined, window: T, now: number): T {
+  if (!previous || previous.until <= now) {
+    return window;
+  }
+  // Same-kind evidence can extend the deadline and advance its observation independently.
+  const effective = previous.until > window.until ? previous : window;
+  const observedAt = Math.max(previous.observedAt ?? 0, window.observedAt ?? 0);
+  return observedAt ? { ...effective, observedAt } : effective;
 }

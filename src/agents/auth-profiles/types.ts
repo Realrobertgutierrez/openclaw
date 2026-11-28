@@ -108,15 +108,18 @@ export type AuthProfileBlockedReason = "subscription_limit";
 export type AuthProfileBlockedSource = "codex_rate_limits" | "wham";
 
 /** A deadline and the newest evidence that confirms this kind of model wait. */
-export type ModelCooldown = { until: number; observedAt?: number } & (
-  | { reason: "rate_limit" }
-  | {
+type ModelCooldownWindow = { until: number; observedAt?: number };
+export type ModelThrottle = ModelCooldownWindow & { reason: "rate_limit" };
+export type ModelCooldown =
+  | ModelThrottle
+  | (ModelCooldownWindow & {
       reason: "subscription_limit";
       source?: AuthProfileBlockedSource;
       /** Latest probe attempt for this model, independent of the account probe. */
       lastProbeAt?: number;
-    }
-);
+      /** Independent Retry-After that survives quota expiry or recheck. */
+      throttle?: ModelThrottle;
+    });
 
 /** Per-profile usage statistics for round-robin and cooldown tracking */
 export type ProfileUsageStats = {

@@ -75,26 +75,42 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([true, false])("rechecks legacy model quota (WHAM: %s)", async (wham) => {
-  const now = testNow;
-  const modelId = "gpt-5.5";
-  prepareSharedAuthStoreOwnershipForNative();
-  const store = codexStore(
-    coerceProfileUsageStats({
-      blockedUntil: now + 6 * 86_400_000,
-      blockedReason: "subscription_limit",
-      blockedSource: wham ? "wham" : "codex_rate_limits",
-      blockedScope: "model",
-      blockedModel: modelId,
-    }),
-  );
-  mockWhamResponse(200, whamResponse(true, whamWindow(100, 3_600)));
-  mockCommittedStore(store);
-  await atTime(now, () => reprobe(store, { forModel: modelId, now }));
-  expect(fetchMock).toHaveBeenCalledOnce();
-  expect(store.usageStats?.[codexId]?.modelCooldowns?.[modelId]?.until).toBe(now + 3_600_000);
-  expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(false);
-});
+it.each([true, false])(
+  "rechecks legacy model quota without clearing its throttle (WHAM: %s)",
+  async (wham) => {
+    const now = testNow;
+    const modelId = "gpt-5.5";
+    prepareSharedAuthStoreOwnershipForNative();
+    const store = codexStore(
+      coerceProfileUsageStats({
+        blockedUntil: now + 6 * 86_400_000,
+        blockedReason: "subscription_limit",
+        blockedSource: wham ? "wham" : "codex_rate_limits",
+        blockedScope: "model",
+        blockedModel: modelId,
+        cooldownModel: modelId,
+        cooldownReason: "rate_limit",
+        cooldownUntil: now + 7_200_000,
+      }),
+    );
+    mockWhamResponse(200, whamResponse(true, whamWindow(100, 3_600)));
+    mockCommittedStore(store);
+    await atTime(now, () => reprobe(store, { forModel: modelId, now }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(store.usageStats?.[codexId]?.modelCooldowns?.[modelId]?.until).toBe(now + 3_600_000);
+    expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(false);
+
+    const next = now + 300_000;
+    mockWhamResponse(200, whamResponse(false));
+    await atTime(next, () => reprobe(store, { forModel: modelId, now: next }));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(store.usageStats?.[codexId]?.modelCooldowns?.[modelId]).toEqual({
+      reason: "rate_limit",
+      until: now + 7_200_000,
+    });
+    expect(isProfileInCooldown(store, codexId, next, modelId)).toBe(true);
+  },
+);
 
 it.each(["account then model", "concurrent models"] as const)(
   "lets separate WHAM targets settle independently: %s",

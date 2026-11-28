@@ -386,9 +386,14 @@ export function runtimeAuthMetadataState(
               cooldownModel: stats.cooldownModel,
               modelCooldowns: stats.modelCooldowns
                 ? Object.fromEntries(
-                    Object.entries(stats.modelCooldowns).map(([model, { until, reason }]) => [
+                    Object.entries(stats.modelCooldowns).map(([model, entry]) => [
                       model,
-                      { until, reason },
+                      {
+                        until: entry.until,
+                        reason: entry.reason,
+                        throttleUntil:
+                          entry.reason === "subscription_limit" ? entry.throttle?.until : undefined,
+                      },
                     ]),
                   )
                 : undefined,

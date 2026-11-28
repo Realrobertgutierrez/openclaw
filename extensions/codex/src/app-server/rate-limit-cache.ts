@@ -187,7 +187,17 @@ export function rememberCodexRateLimitsRead(
         ? currentState?.spendControlOrder
         : checkpoint.order,
   });
-  return coversKnown ? observation : undefined;
+  // An incomplete read cannot replace the cached account snapshot. A longer
+  // measured reset still gives the durable writer a lower bound.
+  const reset = resolveCodexAccountUsageLimitResetAtMs(value, receivedAt, spendControlReached);
+  const previousReset = resolveCodexAccountUsageLimitResetAtMs(
+    currentState?.accountObservation?.value,
+    receivedAt,
+    false,
+  );
+  return coversKnown || (reset !== undefined && reset > (previousReset ?? 0))
+    ? observation
+    : undefined;
 }
 
 /** Merges a sparse rolling notification into one physical client's latest read response. */

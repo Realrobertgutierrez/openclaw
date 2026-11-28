@@ -1,6 +1,6 @@
-# Issue #141257. Net +2650 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +2740 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
 # failures, independent and joined WHAM probes, and CLI/Gateway projection.
-2250
+2340

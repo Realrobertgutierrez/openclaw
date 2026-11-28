@@ -5,8 +5,11 @@ import { isStringOption } from "../../utils/string-readers.js";
 import {
   boundedModelCooldowns,
   boundedModelEntries,
+  filterModelCooldown,
   modelCooldownKey,
+  modelCooldownUntil,
   readModelCooldown,
+  readModelThrottle,
 } from "./model-cooldowns.js";
 import type { AuthProfileFailureReason, AuthProfileStore, ProfileUsageStats } from "./types.js";
 
@@ -63,9 +66,16 @@ export function resetAuthProfileFailureState(
     successfulModel === undefined
       ? undefined
       : boundedModelCooldowns(
-          Object.entries(existing.modelCooldowns ?? {}).filter(
-            ([id, entry]) => id !== key || (entry.observedAt ?? 0) > (succeededAt ?? Infinity),
-          ),
+          Object.entries(existing.modelCooldowns ?? {}).flatMap(([id, entry]) => {
+            const kept =
+              id !== key
+                ? entry
+                : filterModelCooldown(
+                    entry,
+                    (window) => (window.observedAt ?? 0) > (succeededAt ?? Infinity),
+                  );
+            return kept ? [[id, kept]] : [];
+          }),
         );
   return {
     ...existing,
@@ -153,8 +163,7 @@ export function readAuthProfileUsageStats(
 export function withoutProviderManagedCooldowns(stats: ProfileUsageStats): ProfileUsageStats {
   const scalar = isProviderManagedCooldownReason(stats.cooldownReason);
   const entries = Object.entries(stats.modelCooldowns ?? {});
-  const kept = entries.filter(([, entry]) => entry.reason !== "rate_limit");
-  if (!scalar && entries.length === kept.length) {
+  if (!scalar && !entries.some(([, entry]) => readModelThrottle(entry))) {
     return stats;
   }
   return {
@@ -167,7 +176,12 @@ export function withoutProviderManagedCooldowns(stats: ProfileUsageStats): Profi
           cooldownModel: undefined,
         }
       : {}),
-    modelCooldowns: boundedModelCooldowns(kept),
+    modelCooldowns: boundedModelCooldowns(
+      entries.flatMap(([id, entry]) => {
+        const kept = filterModelCooldown(entry, (window) => window.reason === "subscription_limit");
+        return kept ? [[id, kept]] : [];
+      }),
+    ),
   };
 }
 
@@ -200,12 +214,12 @@ export function resolveProfileUnusableUntil(
   const scopedUntil =
     forModel === undefined
       ? Object.values(stats.modelCooldowns ?? {}).reduce(
-          (latest, entry) => Math.max(latest, entry.until),
+          (latest, entry) => Math.max(latest, modelCooldownUntil(entry)),
           0,
         )
       : forModel === null
         ? undefined
-        : readModelCooldown(stats, forModel)?.until;
+        : modelCooldownUntil(readModelCooldown(stats, forModel));
   const values = [blockedUntil, cooldownUntil, stats.disabledUntil, scopedUntil]
     .map((value) => asDateTimestampMs(value))
     .filter((value): value is number => value !== undefined && value > 0);
@@ -314,7 +328,7 @@ export function getSoonestCooldownExpiry(
     }
     const matchingModelScopedCooldown =
       forModel &&
-      (entry?.reason === "rate_limit" ||
+      (readModelThrottle(entry) !== undefined ||
         (stats.cooldownReason === "rate_limit" && stats.cooldownModel === forModel)) &&
       !isBlockedWindowActiveForModel(stats, ts, forModel) &&
       !(
@@ -437,8 +451,9 @@ export function resolveProfilesUnavailableReason(params: {
     }
     const hasModelWindow =
       params.forModel === undefined
-        ? Object.values(stats.modelCooldowns ?? {}).some((entry) => entry.until > now)
-        : params.forModel !== null && (readModelCooldown(stats, params.forModel)?.until ?? 0) > now;
+        ? Object.values(stats.modelCooldowns ?? {}).some((entry) => modelCooldownUntil(entry) > now)
+        : params.forModel !== null &&
+          modelCooldownUntil(readModelCooldown(stats, params.forModel)) > now;
     if (isBlockedWindowActiveForModel(stats, now, params.forModel) || hasModelWindow) {
       addScore("rate_limit", 1_000);
       continue;

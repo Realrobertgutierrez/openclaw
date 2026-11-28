@@ -233,7 +233,10 @@ export function createFakeCodexAppServerClient(
   };
 }
 
-export function rateLimitsUpdated(resetsAt: number): CodexServerNotification {
+export function rateLimitsUpdated(
+  resetsAt: number,
+  secondaryUsedPercent?: number,
+): CodexServerNotification {
   return {
     method: "account/rateLimits/updated",
     params: {
@@ -241,7 +244,8 @@ export function rateLimitsUpdated(resetsAt: number): CodexServerNotification {
         limitId: "codex",
         limitName: "Codex",
         primary: { usedPercent: 100, windowDurationMins: 300, resetsAt },
-        secondary: null,
+        secondary:
+          secondaryUsedPercent === undefined ? null : { usedPercent: secondaryUsedPercent },
         credits: null,
         planType: "plus",
         rateLimitReachedType: "rate_limit_reached",

@@ -50,22 +50,25 @@ export async function modelsAuthListCommand(
     const disabledUntil = isActiveUnusableWindow(usage?.disabledUntil, now)
       ? timestampMsToIsoString(usage?.disabledUntil)
       : undefined;
-    const modelCooldowns = Object.entries(usage?.modelCooldowns ?? {}).flatMap(
-      ([modelId, entry]) => {
-        const until = entry.until > now ? timestampMsToIsoString(entry.until) : undefined;
+    const modelCooldowns = Object.entries(usage?.modelCooldowns ?? {}).flatMap(([modelId, entry]) =>
+      (entry.reason === "subscription_limit" && entry.throttle
+        ? [entry, entry.throttle]
+        : [entry]
+      ).flatMap((window) => {
+        const until = window.until > now ? timestampMsToIsoString(window.until) : undefined;
         return until
           ? [
               {
                 modelId,
-                reason: entry.reason,
+                reason: window.reason,
                 until,
-                ...(entry.reason === "subscription_limit" && entry.source
-                  ? { source: entry.source }
+                ...(window.reason === "subscription_limit" && window.source
+                  ? { source: window.source }
                   : {}),
               },
             ]
           : [];
-      },
+      }),
     );
     // The old JSON shape can describe one scoped subscription block, not a ledger.
     const modelBlocks = modelCooldowns.filter((entry) => entry.reason === "subscription_limit");

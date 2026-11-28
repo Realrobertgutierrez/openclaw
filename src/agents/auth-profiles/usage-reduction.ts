@@ -108,6 +108,8 @@ export function reduceWhamReprobe(
   const modelCooldowns = { ...stats.modelCooldowns };
   if (result.blockedUntil) {
     modelCooldowns[target] = { ...window, until: result.blockedUntil, source: "wham", observedAt };
+  } else if (window.throttle) {
+    modelCooldowns[target] = window.throttle;
   } else {
     delete modelCooldowns[target];
   }

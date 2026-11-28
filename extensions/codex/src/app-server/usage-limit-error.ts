@@ -367,9 +367,11 @@ async function refreshCodexUsageLimitError(params: {
   }
   // A Reserve reset can explain the failed request without settling account quota.
   const refreshed =
-    resolveObservedAccountReset(initialObservation) === undefined
-      ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
-      : undefined;
+    initialObservation &&
+    resolveObservedAccountReset(initialObservation) !== undefined &&
+    coversCodexAccountRateLimitWindows(initialObservation.value)
+      ? undefined
+      : await readCodexRateLimitsFromAppServerForUsageLimitError(params);
   const rateLimits = refreshed?.value;
   const knownSpendControlReached = resolveObservedSpendingState(
     refreshed,
