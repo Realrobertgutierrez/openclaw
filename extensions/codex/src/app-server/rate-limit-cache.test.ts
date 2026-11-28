@@ -111,9 +111,19 @@ it("retains explicit ordinary spending status across sparse reads and notificati
   rememberCodexRateLimitsRead(client, quota(null));
   mergeCodexRateLimitsUpdate(client, quota(false, "gpt-reserve"));
   expect(status()).toBe(true);
-  rememberCodexRateLimitsRead(client, quota(false));
+  const clear = rememberCodexRateLimitsRead(client, quota(false));
+  expect(clear?.reportedSpendControlReached).toBe(false);
   mergeCodexRateLimitsUpdate(client, quota(null));
   expect(status()).toBe(false);
+  expect(readRecentCodexRateLimitState(client)?.accountObservation).toMatchObject({
+    spendControlReached: false,
+    reportedSpendControlReached: undefined,
+  });
+  const sparse = rememberCodexRateLimitsRead(client, quota(null));
+  expect(sparse).toMatchObject({
+    spendControlReached: false,
+    reportedSpendControlReached: undefined,
+  });
 });
 
 it("does not replace a newer ordinary update with an older account read", () => {

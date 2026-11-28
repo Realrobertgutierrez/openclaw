@@ -12,6 +12,7 @@ export type CodexRateLimitObservation = {
   observedAt: number;
   fromAccountRead?: true;
   spendControlReached?: boolean;
+  reportedSpendControlReached?: boolean;
   confirmedAccountCapacity?: true;
 };
 export type CodexTurnRateLimitCheckpoint = { revision: number; requestedAt: number };
@@ -59,13 +60,14 @@ export function rememberCodexRateLimitsRead(
   if (newerObservation || value === undefined) {
     return newerObservation;
   }
-  const spendControlReached =
-    readCodexAccountSpendControlReached(value) ?? currentState?.spendControlReached;
+  const reportedSpendControlReached = readCodexAccountSpendControlReached(value);
+  const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   const observation = {
     value,
     observedAt: checkpoint.requestedAt,
     fromAccountRead: true,
     spendControlReached,
+    reportedSpendControlReached,
   } as const;
   const hasAccount = hasCodexRateLimit(value);
   rateLimitsByClient.set(client, {
@@ -93,10 +95,11 @@ export function mergeCodexRateLimitsUpdate(
   const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId);
   const now = Date.now();
   // Sparse notifications and reads omit this field when its state is unavailable.
-  const spendControlReached =
+  const reportedSpendControlReached =
     limitId === "codex" && typeof update.spendControlReached === "boolean"
       ? update.spendControlReached
-      : currentState?.spendControlReached;
+      : undefined;
+  const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
@@ -105,7 +108,7 @@ export function mergeCodexRateLimitsUpdate(
     // A supplemental meter does not refresh the account observation.
     accountObservation:
       limitId === "codex"
-        ? { value: valueNow, observedAt: now, spendControlReached }
+        ? { value: valueNow, observedAt: now, spendControlReached, reportedSpendControlReached }
         : currentState?.accountObservation,
   });
 }

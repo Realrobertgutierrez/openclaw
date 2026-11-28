@@ -267,6 +267,17 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   }
 }
 
+function resolveObservedSpendingState(
+  newer: CodexRateLimitObservation | undefined,
+  prior: boolean | undefined,
+): boolean | undefined {
+  // A sparse observation can inherit an older clear, but cannot override a reported cap.
+  return (
+    newer?.reportedSpendControlReached ??
+    (prior === true ? true : (newer?.spendControlReached ?? prior))
+  );
+}
+
 function resolveObservedAccountReset(observation: CodexRateLimitObservation | undefined) {
   return observation?.spendControlReached === true
     ? undefined
@@ -356,7 +367,10 @@ async function refreshCodexUsageLimitError(params: {
       ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
       : undefined;
   const rateLimits = refreshed?.value;
-  const knownSpendControlReached = refreshed?.spendControlReached ?? priorSpendControlReached;
+  const knownSpendControlReached = resolveObservedSpendingState(
+    refreshed,
+    priorSpendControlReached,
+  );
   const settledObservation = refreshed ?? initialObservation;
   const message = rateLimits
     ? (formatCodexUsageLimitErrorMessage({
@@ -445,6 +459,7 @@ function readCodexTurnStartUsageLimitErrorSource(
   // The inline quota can have been sampled when startup began. An ordinary
   // observation from after that checkpoint supplies timing, not the error cause.
   const newerAccount = selectCodexTurnAccountObservation(cached, beforeTurnStart);
+  const inlineSpendControlReached = readCodexAccountSpendControlReached(errorPayload.rateLimits);
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
@@ -452,17 +467,22 @@ function readCodexTurnStartUsageLimitErrorSource(
     rateLimits: newerAccount ? cached?.value : (errorPayload.rateLimits ?? cached?.value),
     priorRateLimits:
       newerAccount && errorPayload.rateLimits !== undefined ? [errorPayload.rateLimits] : undefined,
-    rateLimitsForProfile:
-      newerAccount ??
-      (errorPayload.rateLimits !== undefined && beforeTurnStart
+    rateLimitsForProfile: newerAccount
+      ? {
+          ...newerAccount,
+          spendControlReached: resolveObservedSpendingState(
+            newerAccount,
+            inlineSpendControlReached,
+          ),
+        }
+      : errorPayload.rateLimits !== undefined && beforeTurnStart
         ? {
             value: errorPayload.rateLimits,
             observedAt: beforeTurnStart.requestedAt,
-            spendControlReached:
-              readCodexAccountSpendControlReached(errorPayload.rateLimits) ??
-              cached?.spendControlReached,
+            spendControlReached: inlineSpendControlReached ?? cached?.spendControlReached,
+            reportedSpendControlReached: inlineSpendControlReached,
           }
-        : undefined),
+        : undefined,
   };
 }
 
