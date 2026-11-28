@@ -15,6 +15,7 @@ import {
   readCodexRateLimitsRevision,
   readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
+  rememberCodexInlineSpendControl,
   rememberCodexRateLimitsRead,
   selectCodexTurnAccountObservation,
   type CodexRateLimitObservation,
@@ -344,8 +345,8 @@ async function refreshCodexUsageLimitError(params: {
   const priorRateLimits = [params.source.rateLimits, ...(params.source.priorRateLimits ?? [])];
   const priorSpendControlReached =
     sourceObservation?.spendControlReached ??
-    readCodexAccountSpendControlReached(params.source.rateLimits) ??
     readRecentCodexRateLimitState(params.client)?.spendControlReached ??
+    readCodexAccountSpendControlReached(params.source.rateLimits) ??
     params.source.priorRateLimits
       ?.map(readCodexAccountSpendControlReached)
       .find((status) => status !== undefined);
@@ -459,6 +460,12 @@ function readCodexTurnStartUsageLimitErrorSource(
   // observation from after that checkpoint supplies timing, not the error cause.
   const newerAccount = selectCodexTurnAccountObservation(cached, beforeTurnStart);
   const inlineSpendControlReached = readCodexAccountSpendControlReached(errorPayload.rateLimits);
+  const settledSpendControlReached =
+    source.codexErrorInfo === "usageLimitExceeded" &&
+    beforeTurnStart &&
+    inlineSpendControlReached !== undefined
+      ? rememberCodexInlineSpendControl(client, inlineSpendControlReached, beforeTurnStart)
+      : inlineSpendControlReached;
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
@@ -471,14 +478,14 @@ function readCodexTurnStartUsageLimitErrorSource(
           ...newerAccount,
           spendControlReached: resolveObservedSpendingState(
             newerAccount,
-            inlineSpendControlReached,
+            settledSpendControlReached,
           ),
         }
       : errorPayload.rateLimits !== undefined && beforeTurnStart
         ? {
             value: errorPayload.rateLimits,
             observedAt: beforeTurnStart.requestedAt,
-            spendControlReached: inlineSpendControlReached ?? cached?.spendControlReached,
+            spendControlReached: settledSpendControlReached ?? cached?.spendControlReached,
             reportedSpendControlReached: inlineSpendControlReached,
           }
         : undefined,

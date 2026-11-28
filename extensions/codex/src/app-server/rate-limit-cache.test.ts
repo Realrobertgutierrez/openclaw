@@ -8,6 +8,8 @@ import {
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
 import { resolveCodexAccountUsageLimitResetAtMs } from "./rate-limits.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
+import { resolveCodexTurnStartError } from "./usage-limit-error.js";
 
 function clientIdentity(): CodexAppServerClient {
   return {} as unknown as CodexAppServerClient;
@@ -149,6 +151,50 @@ it("does not replace a newer ordinary update with an older account read", () => 
   });
   expect(readRecentCodexRateLimits(client)).toEqual(fresh);
 });
+
+it.each([true, false])(
+  "keeps inline spending status %s across sparse quota replies",
+  async (reached) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const client = Object.assign(clientIdentity(), {
+      request: vi.fn().mockResolvedValue({
+        rateLimits: {
+          limitId: "codex",
+          primary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+        },
+      }),
+    });
+    rememberCodexRateLimitsRead(client, { rateLimits: { spendControlReached: !reached } });
+
+    const message = "You've reached your usage limit.";
+    for (const rateLimits of [{ spendControlReached: reached }, undefined]) {
+      const failure = await resolveCodexTurnStartError({
+        client,
+        model: "chat",
+        error: new CodexAppServerRpcError(
+          {
+            code: -32603,
+            message,
+            data: {
+              message,
+              codexErrorInfo: "usageLimitExceeded",
+              ...(rateLimits ? { rateLimits } : {}),
+            },
+          },
+          "turn/start",
+        ),
+        rateLimitsBeforeTurnStart: {
+          revision: readCodexRateLimitsRevision(client),
+          requestedAt: now,
+        },
+      });
+      expect(failure?.message).toContain(message);
+      expect(failure?.message.includes("Next reset")).toBe(!reached);
+      expect(failure?.rateLimitsForProfile?.spendControlReached).toBe(reached);
+    }
+  },
+);
 
 it("keeps read availability across supplemental updates, but not a newer ordinary observation", () => {
   const client = clientIdentity();

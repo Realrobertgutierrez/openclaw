@@ -451,8 +451,8 @@ function isCodexSpendControlReached(
 ): boolean {
   // An unavailable field is not evidence that a known spending cap recovered.
   return (
-    (snapshots.find(isCodexLimitSnapshot)?.spendControlReached ??
-      known ??
+    (known ??
+      snapshots.find(isCodexLimitSnapshot)?.spendControlReached ??
       prior.find(
         (snapshot) => isCodexLimitSnapshot(snapshot) && snapshot.spendControlReached !== undefined,
       )?.spendControlReached) === true

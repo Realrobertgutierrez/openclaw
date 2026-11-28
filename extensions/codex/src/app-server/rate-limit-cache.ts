@@ -18,11 +18,12 @@ export type CodexRateLimitObservation = {
 export type CodexTurnRateLimitCheckpoint = { revision: number; requestedAt: number };
 
 type CodexRateLimitCacheState = {
-  value: JsonValue;
+  value?: JsonValue;
   updatedAtMs: number;
   revision: number;
   accountObservation?: CodexRateLimitObservation;
   spendControlReached?: boolean;
+  spendControlObservedAt?: number;
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -30,6 +31,31 @@ const rateLimitsByClient = defineCodexBuildState(
   "openclaw.codexAppServerRateLimits",
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
 )();
+
+/** Keep explicit inline spending evidence without promoting its windows to a new account read. */
+export function rememberCodexInlineSpendControl(
+  client: CodexAppServerClient,
+  reached: boolean,
+  checkpoint: CodexTurnRateLimitCheckpoint,
+): boolean | undefined {
+  const current = readRecentCodexRateLimitState(client);
+  if (
+    selectCodexTurnAccountObservation(current, checkpoint)?.reportedSpendControlReached !==
+      undefined ||
+    (current?.spendControlObservedAt ?? -1) > checkpoint.requestedAt
+  ) {
+    return current?.spendControlReached;
+  }
+  rateLimitsByClient.set(client, {
+    value: current?.value,
+    updatedAtMs: current?.updatedAtMs ?? Date.now(),
+    revision: readCodexRateLimitsRevision(client),
+    accountObservation: current?.accountObservation,
+    spendControlReached: reached,
+    spendControlObservedAt: checkpoint.requestedAt,
+  });
+  return reached;
+}
 
 /** Only account evidence gathered at or after this turn's start can settle its quota failure. */
 export function selectCodexTurnAccountObservation(
@@ -76,6 +102,10 @@ export function rememberCodexRateLimitsRead(
     revision: (currentState?.revision ?? 0) + Number(hasAccount),
     accountObservation: hasAccount ? observation : undefined,
     spendControlReached,
+    spendControlObservedAt:
+      reportedSpendControlReached === undefined
+        ? currentState?.spendControlObservedAt
+        : checkpoint.requestedAt,
   });
   return observation;
 }
@@ -105,6 +135,8 @@ export function mergeCodexRateLimitsUpdate(
     updatedAtMs: now,
     revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
     spendControlReached,
+    spendControlObservedAt:
+      reportedSpendControlReached === undefined ? currentState?.spendControlObservedAt : now,
     // A supplemental meter does not refresh the account observation.
     accountObservation:
       limitId === "codex"
