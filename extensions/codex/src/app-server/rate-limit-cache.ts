@@ -372,9 +372,15 @@ function coversHeldAccountWindows(
 ): boolean {
   const known = state?.accountObservation?.value;
   // An omitted meter is not recovery while a previously measured hold is active.
-  return (
-    known === undefined ||
-    resolveCodexAccountUsageLimitResetAtMs(known, now, false) === undefined ||
-    coversCodexAccountRateLimitWindows(value, known)
+  if (
+    known !== undefined &&
+    resolveCodexAccountUsageLimitResetAtMs(known, now, false) !== undefined &&
+    !coversCodexAccountRateLimitWindows(value, known)
+  ) {
+    return false;
+  }
+  return !state?.accountLowerBounds?.some(
+    ({ observation, resetAt }) =>
+      resetAt > now && !coversCodexAccountRateLimitWindows(value, observation.value),
   );
 }
