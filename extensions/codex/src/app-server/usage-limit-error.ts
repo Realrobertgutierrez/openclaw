@@ -279,9 +279,11 @@ function resolveObservedSpendingState(
 }
 
 function resolveObservedAccountReset(observation: CodexRateLimitObservation | undefined) {
-  return observation?.spendControlReached === true
-    ? undefined
-    : resolveCodexAccountUsageLimitResetAtMs(observation?.value);
+  return resolveCodexAccountUsageLimitResetAtMs(
+    observation?.value,
+    undefined,
+    observation?.spendControlReached,
+  );
 }
 
 export async function resolveCodexTurnStartError(params: {

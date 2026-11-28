@@ -152,12 +152,13 @@ export function formatCodexUsageLimitErrorMessage(params: {
       "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
     ].join(" ");
   }
-  const blockingReset =
-    blockingSnapshot && !(spendControlReached && isCodexLimitSnapshot(blockingSnapshot))
-      ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)
-      : undefined;
   const nextReset =
-    blockingReset ??
+    (blockingSnapshot &&
+      selectSnapshotBlockingReset(
+        blockingSnapshot,
+        nowMs,
+        isCodexLimitSnapshot(blockingSnapshot) ? spendControlReached : undefined,
+      )) ??
     (!spendControlReached && ordinaryUsageAllowed === undefined && !usageSummary?.blocked
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
@@ -232,13 +233,14 @@ export function summarizeCodexAccountRateLimits(
 export function resolveCodexAccountUsageLimitResetAtMs(
   value: JsonValue | undefined,
   nowMs = Date.now(),
+  spendControlReached?: boolean,
 ): number | undefined {
   const blockingSnapshot = selectBlockingRateLimitSnapshot(
     collectCodexRateLimitSnapshots(value).filter(isCodexLimitSnapshot),
     readOrdinaryUsageAllowed(value),
   );
   return blockingSnapshot
-    ? selectSnapshotBlockingReset(blockingSnapshot, nowMs)?.resetsAtMs
+    ? selectSnapshotBlockingReset(blockingSnapshot, nowMs, spendControlReached)?.resetsAtMs
     : undefined;
 }
 
@@ -617,12 +619,10 @@ function formatCodexCreditSummary(credits: RateLimitSnapshot["credits"]): string
 function selectSnapshotBlockingReset(
   snapshot: RateLimitSnapshot,
   nowMs: number,
+  spendControlReached = snapshot.spendControlReached,
 ): RateLimitReset | undefined {
-  // Workspace caps and depleted credits are not timed by the included usage windows.
-  if (
-    snapshot.spendControlReached ||
-    (snapshot.rateLimitReachedType && snapshot.rateLimitReachedType !== "rate_limit_reached")
-  ) {
+  const { rateLimitReachedType: cause } = snapshot; // Caps and credit depletion are untimed.
+  if (spendControlReached || (cause && cause !== "rate_limit_reached")) {
     return undefined;
   }
   return selectRateLimitWindowEntry(

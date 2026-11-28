@@ -232,6 +232,24 @@ describe("summarizeCodexRateLimits", () => {
     },
   );
 
+  it.each([true, false])(
+    "uses the settled spending status %s for both guidance and reset",
+    (reached) => {
+      const reset = nowSeconds + 120;
+      const rateLimits = {
+        rateLimits: bucket({ primary: window(100, reset), spendControlReached: !reached }),
+      };
+      expect(resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs, reached)).toBe(
+        reached ? undefined : reset * 1_000,
+      );
+      expect(
+        usageError({ rateLimits, knownSpendControlReached: reached, nowMs })?.includes(
+          "Next reset in",
+        ),
+      ).toBe(!reached);
+    },
+  );
+
   it.each([null, false])(
     "retains a known spend cap unless the refresh clears it (reached=%s)",
     (spendControlReached) => {
