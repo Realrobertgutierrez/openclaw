@@ -24,6 +24,7 @@ import {
 import {
   confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
+  hasUntimedCodexAccountExhaustion,
   formatCodexUsageLimitErrorMessage,
   readCodexAccountSpendControlReached,
   readCodexRateLimitReachedType,
@@ -407,11 +408,17 @@ async function refreshCodexUsageLimitError(params: {
     knownSpendControlReached !== true &&
     (resolveObservedAccountReset(initialObservation, "lower-bound", knownSpendControlReached) ??
       0) > (resolveObservedAccountReset(refreshed, "lower-bound", knownSpendControlReached) ?? 0);
-  const settledObservation = keepInitial
-    ? refreshed?.minimumResetOnly
-      ? { ...initialObservation, minimumResetOnly: true as const }
-      : initialObservation
-    : (refreshed ?? initialObservation);
+  const selected = keepInitial ? initialObservation : (refreshed ?? initialObservation);
+  // Selecting a deadline does not resolve an untimed meter. Only a conclusive
+  // refresh can remove that uncertainty.
+  const settledObservation =
+    selected &&
+    !refreshSettles &&
+    (initialObservation?.minimumResetOnly ||
+      refreshed?.minimumResetOnly ||
+      (refreshed && hasUntimedCodexAccountExhaustion(refreshed.value)))
+      ? { ...selected, minimumResetOnly: true as const }
+      : selected;
   const reserve = readRecentCodexRateLimitState(params.client)?.reserveNotification;
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
@@ -424,7 +431,7 @@ async function refreshCodexUsageLimitError(params: {
       params.source.rateLimits,
     ],
     knownSpendControlReached,
-    rateLimitsAuthoritative: refreshed !== undefined && settledObservation === refreshed,
+    rateLimitsAuthoritative: refreshed !== undefined && !keepInitial,
     minimumResetOnly: settledObservation?.minimumResetOnly,
   });
   if (!message) {
@@ -441,9 +448,7 @@ async function refreshCodexUsageLimitError(params: {
       ? {
           ...settledObservation,
           spendControlReached: knownSpendControlReached,
-          ...(settledObservation === refreshed && confirmedCapacity
-            ? { confirmedAccountCapacity: true }
-            : {}),
+          ...(!keepInitial && confirmedCapacity ? { confirmedAccountCapacity: true } : {}),
         }
       : undefined,
   };
