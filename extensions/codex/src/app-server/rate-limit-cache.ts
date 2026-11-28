@@ -7,7 +7,7 @@ import {
   coversCodexAccountRateLimitWindows,
   hasCompleteCodexRateLimitWindows,
   isMeasuredRateLimitWindow,
-  isUntimedCodexAccountWindow,
+  isUnresolvedCodexAccountExhaustion,
   type LimitWindowKey,
   readCodexAccountSpendControlReached,
   readCodexAccountWindows,
@@ -41,7 +41,7 @@ type CodexRateLimitCacheState = {
     order: number;
     resetAt: number;
   }[];
-  untimedExhaustion?: Partial<
+  unresolvedExhaustion?: Partial<
     Record<LimitWindowKey, { observation: CodexRateLimitObservation; order: number }>
   >;
   reserveNotification?: { value: JsonObject; order: number };
@@ -93,7 +93,7 @@ export function selectCodexTurnAccountObservation(
   const now = Date.now();
   const referenceReset =
     resolveCodexAccountUsageLimitResetAtMs(reference, now, false, "lower-bound") ?? 0;
-  // An untimed sibling does not invalidate a measured lower bound.
+  // An unresolved sibling does not invalidate a measured lower bound.
   const requiresCoverage =
     referenceReset > 0 ||
     (reference !== undefined && hasConclusiveCodexAccountWindows(reference, now));
@@ -120,7 +120,7 @@ export function selectCodexTurnAccountObservation(
       )
       ? bound.observation
       : measured;
-  const untimed = Object.values(state.untimedExhaustion ?? {}).find(
+  const unresolved = Object.values(state.unresolvedExhaustion ?? {}).find(
     ({ order, observation: notice }) =>
       order > checkpoint.order &&
       !(
@@ -129,8 +129,8 @@ export function selectCodexTurnAccountObservation(
         coversCodexAccountRateLimitWindows(measured.value, notice.value)
       ),
   );
-  if (untimed) {
-    // A missing reset forbids capacity and exact reset claims, not a measured lower bound.
+  if (unresolved) {
+    // An unresolved exhausted meter forbids capacity and exact reset claims, not a measured lower bound.
     const reset =
       resolveCodexAccountUsageLimitResetAtMs(observation?.value, now, false, "lower-bound") ?? 0;
     observation =
@@ -138,17 +138,17 @@ export function selectCodexTurnAccountObservation(
         ? { value: reference, observedAt: checkpoint.requestedAt, minimumResetOnly: true }
         : observation && reset > 0
           ? { ...observation, minimumResetOnly: true }
-          : { ...untimed.observation, minimumResetOnly: true };
+          : { ...unresolved.observation, minimumResetOnly: true };
   }
   if (!observation) {
     return undefined;
   }
   if (reference !== undefined && !observation.minimumResetOnly) {
-    const inlineUntimed = readCodexAccountWindows(reference).filter(({ window }) =>
-      isUntimedCodexAccountWindow(window),
+    const inlineUnresolved = readCodexAccountWindows(reference).filter(({ window }) =>
+      isUnresolvedCodexAccountExhaustion(window, now),
     );
     if (
-      inlineUntimed.length > 0 &&
+      inlineUnresolved.length > 0 &&
       !(
         coversCodexAccountRateLimitWindows(observation.value) &&
         confirmsCodexAccountCapacity(observation.value, false)
@@ -156,7 +156,7 @@ export function selectCodexTurnAccountObservation(
     ) {
       const observedWindows = readCodexAccountWindows(observation.value);
       if (
-        inlineUntimed.some(
+        inlineUnresolved.some(
           ({ key }) =>
             !observedWindows.some(
               (candidate) =>
@@ -200,7 +200,7 @@ export function rememberCodexInlineAccountObservation(
   if (!coversKnown) {
     // It cannot replace the cached deadline, but an exhausted meter still
     // limits what this turn can claim even when it supplies no timing.
-    return hasUntimedAccountMeter(observation.value) ||
+    return hasUnresolvedAccountExhaustion(observation.value, now) ||
       resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false, "lower-bound") !==
         undefined
       ? observation
@@ -293,7 +293,7 @@ export function rememberCodexRateLimitsRead(
     accountObservation: hasAccount ? observation : currentState?.accountObservation,
     accountObservationOrder: hasAccount ? checkpoint.order : currentState?.accountObservationOrder,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
-    untimedExhaustion: currentState?.untimedExhaustion,
+    unresolvedExhaustion: currentState?.unresolvedExhaustion,
     reserveNotification: currentState?.reserveNotification,
     spendControlReached,
     spendControlOrder:
@@ -310,7 +310,7 @@ export function rememberCodexRateLimitsRead(
   );
   return coversKnown ||
     reportedSpendControlReached !== undefined ||
-    hasUntimedAccountMeter(value) ||
+    hasUnresolvedAccountExhaustion(value, receivedAt) ||
     (reset !== undefined && reset > (previousReset ?? 0))
     ? observation
     : undefined;
@@ -369,12 +369,14 @@ export function mergeCodexRateLimitsUpdate(
       (left, right) => right.resetAt - left.resetAt || right.order - left.order,
     );
   }
-  const untimedExhaustion =
-    limitId === "codex" ? { ...currentState?.untimedExhaustion } : currentState?.untimedExhaustion;
-  if (limitId === "codex" && untimedExhaustion) {
+  const unresolvedExhaustion =
+    limitId === "codex"
+      ? { ...currentState?.unresolvedExhaustion }
+      : currentState?.unresolvedExhaustion;
+  if (limitId === "codex" && unresolvedExhaustion) {
     for (const { key, window } of readCodexAccountWindows(observation.value)) {
-      if (isUntimedCodexAccountWindow(window)) {
-        untimedExhaustion[key] = {
+      if (isUnresolvedCodexAccountExhaustion(window, now)) {
+        unresolvedExhaustion[key] = {
           order,
           observation: {
             ...observation,
@@ -382,7 +384,7 @@ export function mergeCodexRateLimitsUpdate(
           },
         };
       } else if (isMeasuredRateLimitWindow(window, now)) {
-        delete untimedExhaustion[key];
+        delete unresolvedExhaustion[key];
       }
     }
   }
@@ -396,7 +398,7 @@ export function mergeCodexRateLimitsUpdate(
     accountObservation: ordinaryObservation ? observation : currentState?.accountObservation,
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
     accountLowerBounds,
-    untimedExhaustion,
+    unresolvedExhaustion,
     reserveNotification:
       limitId === "gpt-reserve" && hasCompleteCodexRateLimitWindows(update, limitId, now)
         ? { value: update, order }
@@ -512,8 +514,10 @@ function readObjectField(value: JsonObject | undefined, key: string): JsonObject
   return value && isJsonObject(value[key]) ? value[key] : undefined;
 }
 
-function hasUntimedAccountMeter(value: JsonValue): boolean {
-  return readCodexAccountWindows(value).some(({ window }) => isUntimedCodexAccountWindow(window));
+function hasUnresolvedAccountExhaustion(value: JsonValue, now: number): boolean {
+  return readCodexAccountWindows(value).some(({ window }) =>
+    isUnresolvedCodexAccountExhaustion(window, now),
+  );
 }
 
 function hasConclusiveCodexAccountWindows(value: JsonValue, nowMs: number): boolean {

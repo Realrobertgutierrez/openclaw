@@ -24,7 +24,7 @@ import {
 import {
   confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
-  isUntimedCodexAccountWindow,
+  isUnresolvedCodexAccountExhaustion,
   readCodexAccountWindows,
   formatCodexUsageLimitErrorMessage,
   readCodexAccountSpendControlReached,
@@ -415,6 +415,7 @@ async function refreshCodexUsageLimitError(params: {
   const selected = keepInitial ? initialObservation : (refreshed ?? initialObservation);
   // Partial evidence establishes only a lower bound. The same coverage rule
   // gates exact retry guidance and permission to replace a durable hold.
+  const now = Date.now();
   const settledObservation =
     selected &&
     !refreshSettles &&
@@ -422,7 +423,9 @@ async function refreshCodexUsageLimitError(params: {
       initialObservation?.minimumResetOnly ||
       refreshed?.minimumResetOnly ||
       [initialObservation?.value, refreshed?.value].some((value) =>
-        readCodexAccountWindows(value).some(({ window }) => isUntimedCodexAccountWindow(window)),
+        readCodexAccountWindows(value).some(({ window }) =>
+          isUnresolvedCodexAccountExhaustion(window, now),
+        ),
       ))
       ? { ...selected, minimumResetOnly: true as const }
       : selected;

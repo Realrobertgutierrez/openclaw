@@ -33,12 +33,15 @@ it.each([
   "null secondary after warm two-meter capacity",
   "sparse timed notice after warm two-meter capacity and failed read",
   "older capacity reply",
+  "older capacity reply after past-due exhaustion",
   "newer confirmed recovery",
   "explicit allowance",
 ])("only settles an account hold with sufficient read evidence: %s", async (scenario) => {
   const now = 1_900_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const identity = {} as CodexAppServerClient;
+  const olderCapacity = scenario.startsWith("older capacity reply");
+  const pastDue = scenario.endsWith("past-due exhaustion");
   const failedSparseNotice = scenario.startsWith("sparse timed notice");
   const warmTwoMeter =
     failedSparseNotice || scenario === "null secondary after warm two-meter capacity";
@@ -89,9 +92,12 @@ it.each([
       if (scenario === "missing secondary") {
         mergeCodexRateLimitsUpdate(identity, { rateLimits: snapshot("codex", 20) });
       }
-      if (scenario === "older capacity reply" || scenario === "newer confirmed recovery") {
+      if (olderCapacity || scenario === "newer confirmed recovery") {
         mergeCodexRateLimitsUpdate(identity, {
-          rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } },
+          rateLimits: {
+            limitId: "codex",
+            secondary: { usedPercent: 100, ...(pastDue ? { resetsAt: now / 1_000 } : {}) },
+          },
         });
       }
       const reply = {
@@ -104,7 +110,7 @@ it.each([
                 secondary: { usedPercent: 100 },
               }
             : scenario === "measured recovery" ||
-                scenario === "older capacity reply" ||
+                olderCapacity ||
                 scenario === "newer confirmed recovery"
               ? { secondary: { usedPercent: 35 } }
               : scenario === "longer measured primary"

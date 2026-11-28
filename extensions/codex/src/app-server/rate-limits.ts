@@ -254,12 +254,12 @@ export function readCodexAccountWindows(value: JsonValue | undefined) {
     .flatMap(readWindowEntries);
 }
 
-export function isUntimedCodexAccountWindow(window: RateLimitReset) {
-  return (window.usedPercent ?? 0) >= 100 && window.resetsAtMs === 0;
+export function isUnresolvedCodexAccountExhaustion(window: RateLimitReset, nowMs: number) {
+  return (window.usedPercent ?? 0) >= 100 && window.resetsAtMs <= nowMs;
 }
 
 export function isMeasuredRateLimitWindow(window: RateLimitReset, now: number) {
-  return window.usedPercent !== undefined && (window.usedPercent < 100 || now < window.resetsAtMs);
+  return window.usedPercent !== undefined && !isUnresolvedCodexAccountExhaustion(window, now);
 }
 
 export function hasCompleteCodexRateLimitWindows(value: JsonValue, limitId: string, nowMs: number) {
