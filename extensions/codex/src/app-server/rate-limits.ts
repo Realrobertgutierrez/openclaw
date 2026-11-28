@@ -231,6 +231,20 @@ export function resolveCodexAccountUsageLimitResetAtMs(
     : undefined;
 }
 
+/** An ordinary usage result must affirm capacity, not just omit a reset. */
+export function confirmsCodexAccountCapacity(value: JsonValue): boolean {
+  const allowed = readOrdinaryUsageAllowed(value);
+  if (allowed !== undefined) {
+    return allowed === true;
+  }
+  const ordinary = collectCodexRateLimitSnapshots(value).find(isCodexLimitSnapshot);
+  return (
+    ordinary !== undefined &&
+    !snapshotHasLimitBlock(ordinary) &&
+    readWindowEntries(ordinary).some(({ window }) => window.usedPercent !== undefined)
+  );
+}
+
 /** Codex's typed reason for a reached limit, preferring a specific one over the generic type. */
 export function readCodexRateLimitReachedType(value: JsonValue | undefined): string | undefined {
   const types = collectCodexRateLimitSnapshots(value).flatMap((snapshot) =>

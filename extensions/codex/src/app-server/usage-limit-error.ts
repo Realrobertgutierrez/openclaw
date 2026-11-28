@@ -20,6 +20,7 @@ import {
   type CodexTurnRateLimitCheckpoint,
 } from "./rate-limit-cache.js";
 import {
+  confirmsCodexAccountCapacity,
   formatCodexUsageLimitErrorMessage,
   readCodexRateLimitReachedType,
   resolveCodexAccountUsageLimitResetAtMs,
@@ -241,21 +242,21 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     return;
   }
   const blockedUntil = resolveCodexAccountUsageLimitResetAtMs(params.observation.value);
-  if (!blockedUntil) {
+  if (blockedUntil === undefined && !params.observation.confirmedAccountCapacity) {
     return;
   }
   try {
     await markAuthProfileBlockedUntil({
       store: params.params.authProfileStore,
       profileId: authProfileId,
-      blockedUntil,
+      blockedUntil: blockedUntil ?? null,
       source: "codex_rate_limits",
       observedAt: params.observation.observedAt,
       agentDir: params.params.agentDir,
       runId: params.params.runId,
     });
   } catch (error) {
-    embeddedAgentLog.debug("failed to mark Codex auth profile blocked from app-server limits", {
+    embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {
       authProfileId,
       error: formatErrorMessage(error),
     });
@@ -364,7 +365,13 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
       signal: params.signal,
     });
     rememberCodexRateLimitsRead(params.client, rateLimits, observedAt);
-    return rateLimits === undefined ? undefined : { value: rateLimits, observedAt };
+    return rateLimits === undefined
+      ? undefined
+      : {
+          value: rateLimits,
+          observedAt,
+          ...(confirmsCodexAccountCapacity(rateLimits) ? { confirmedAccountCapacity: true } : {}),
+        };
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {
       error: formatErrorMessage(error),

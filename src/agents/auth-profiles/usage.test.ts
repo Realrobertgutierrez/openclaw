@@ -85,11 +85,11 @@ function expiredQuota(now: number, stats = blockedStats(now)) {
     refreshed: { ...profile, access: "refreshed-access", expires: now + 3_600_000 },
   };
 }
-function reprobe(
+async function reprobe(
   store: AuthProfileStore,
   options: Partial<Omit<Parameters<typeof maybeReprobeWhamBlockedProfiles>[0], "store">> = {},
 ) {
-  return maybeReprobeWhamBlockedProfiles({
+  await maybeReprobeWhamBlockedProfiles({
     profileIds: [codexId],
     agentDir: "/tmp/quota-owner",
     ...options,
@@ -306,6 +306,40 @@ describe("markAuthProfileBlockedUntil", () => {
     });
     expect(inCooldown(store, now, [sibling])).toEqual([true]);
     expect(inCooldown(store, now + 60_000, [model, sibling])).toEqual([true, false]);
+  });
+
+  it("settles confirmed account capacity without discarding independent model holds", async () => {
+    const blockedUntil = now + 60_000;
+    const store = codexStore({
+      modelCooldowns: { [model]: block(blockedUntil) },
+      blockedUntil,
+      blockedSource: "codex_rate_limits",
+      blockedReason: "subscription_limit",
+      lastAccountQuotaAt: now - 2000,
+    });
+    const record = (reset: number | null, observedAt: number) => {
+      mockLockedUpdateForStore(store);
+      return atTime(now, () =>
+        markAuthProfileBlockedUntil({
+          store,
+          profileId: codexId,
+          source: "codex_rate_limits",
+          blockedUntil: reset,
+          observedAt,
+        }),
+      );
+    };
+    await record(null, now - 3000);
+    expect(inCooldown(store, now, [model, sibling])).toEqual([true, true]);
+    await record(null, now);
+    await record(blockedUntil, now - 1000);
+    expect(inCooldown(store, now, [model, sibling])).toEqual([true, false]);
+    expect(store.usageStats?.[codexId]).toMatchObject({
+      lastAccountQuotaAt: now,
+      modelCooldowns: { [model]: block(blockedUntil) },
+    });
+    await record(blockedUntil, now + 1);
+    expect(inCooldown(store, now, [model, sibling])).toEqual([true, true]);
   });
 
   it("ignores blocked-until updates outside the valid Date range", async () => {

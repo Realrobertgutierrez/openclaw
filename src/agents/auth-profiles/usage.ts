@@ -23,7 +23,6 @@ import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
-import { modelCooldownKey, writeModelCooldown } from "./model-cooldowns.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
@@ -50,15 +49,14 @@ import {
   hasNewerWhamObservation,
   isSameWhamCredential,
   isWhamAccountResultApplicable,
-  reconcileWhamBlock,
-  resolveActiveWindowUntil,
+  reconcileAccountQuota,
+  reduceAuthProfileQuota,
   type WhamCooldownProbeResult,
 } from "./usage-reduction.js";
 import {
   isActiveUnusableWindow,
   isAuthCooldownBypassedForProvider,
   isBlockedWindowActiveForModel,
-  readModelSuccessAt,
   isCooldownScopedToDifferentModel,
   isRetiredLocalCooldownReason,
   resolveInlineProviderApiKeyUsageId,
@@ -423,7 +421,10 @@ async function runWhamHalfOpenReprobe(params: {
       ) {
         return false;
       }
-      Object.assign(currentStats, reconcileWhamBlock(currentStats, result, Date.now(), observedAt));
+      Object.assign(
+        currentStats,
+        reconcileAccountQuota(currentStats, result, Date.now(), observedAt),
+      );
       return true;
     },
   });
@@ -643,23 +644,29 @@ export async function markAuthProfileFailure(params: {
   }
 }
 
-/** Marks a profile blocked until a provider-reported reset timestamp. */
+/** Records a provider quota reset, or a timestamped confirmation that account quota recovered. */
 export async function markAuthProfileBlockedUntil(params: {
   store: AuthProfileStore;
   profileId: string;
-  blockedUntil: number;
+  /** Null confirms account capacity and requires an explicit observation time and no model ID. */
+  blockedUntil: number | null;
   source: AuthProfileBlockedSource;
-  /** Authoritative quota observation time. Untimestamped reports can only extend an active hold. */
+  /** Untimestamped reports can only extend an active hold. */
   observedAt?: number;
   agentDir?: string;
   runId?: string;
   /** Supply only when the provider identifies this quota as belonging to the model. */
   modelId?: string;
 }): Promise<void> {
-  const observedAt = params.observedAt ?? Date.now();
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
-  const profile = store.profiles[profileId];
-  if (!profile || !isFutureDateTimestampMs(blockedUntil)) {
+  const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
+  if (
+    !store.profiles[profileId] ||
+    observedAt === undefined ||
+    (blockedUntil === null
+      ? params.observedAt === undefined || modelId
+      : !isFutureDateTimestampMs(blockedUntil))
+  ) {
     return;
   }
 
@@ -671,47 +678,21 @@ export async function markAuthProfileBlockedUntil(params: {
         return false;
       }
       const now = asDateTimestampMs(Date.now());
-      if (now === undefined || blockedUntil <= now) {
+      if (now === undefined || (blockedUntil !== null && blockedUntil <= now)) {
         return false;
       }
-      const previousStats = freshStore.usageStats?.[profileId];
-      const existing = previousStats ?? {};
-      const key = modelId ? modelCooldownKey(modelId) : "";
-      const latest = key
-        ? readModelSuccessAt(existing, key)
-        : Math.max(existing.lastSuccessAt ?? 0, existing.lastAccountQuotaAt ?? 0);
-      if (latest > observedAt) {
+      const nextStats = reduceAuthProfileQuota({
+        existing: freshStore.usageStats?.[profileId] ?? {},
+        blockedUntil,
+        source,
+        modelId,
+        observedAt,
+        reportedAt: params.observedAt,
+        now,
+      });
+      if (!nextStats) {
         return false;
       }
-      const nextStats: ProfileUsageStats = {
-        ...existing,
-        ...(key
-          ? {
-              modelCooldowns: writeModelCooldown(
-                existing,
-                key,
-                { until: blockedUntil, reason: "subscription_limit", source, observedAt },
-                now,
-              ),
-            }
-          : {
-              // Only a newer authoritative snapshot can shorten the active reset.
-              blockedUntil:
-                params.observedAt === undefined || existing.lastAccountQuotaAt === observedAt
-                  ? Math.max(resolveActiveWindowUntil(existing.blockedUntil, now), blockedUntil)
-                  : blockedUntil,
-              blockedReason: "subscription_limit",
-              blockedSource: source,
-              lastAccountQuotaAt: params.observedAt ?? existing.lastAccountQuotaAt,
-              lastRateLimitAt: now,
-              blockedModel: undefined,
-              blockedScope: undefined,
-              ...(existing.cooldownReason === "rate_limit"
-                ? { cooldownUntil: undefined, cooldownReason: undefined, cooldownModel: undefined }
-                : {}),
-            }),
-        lastFailureAt: now,
-      };
       freshStore.usageStats ??= {};
       freshStore.usageStats[profileId] = nextStats;
       return true;

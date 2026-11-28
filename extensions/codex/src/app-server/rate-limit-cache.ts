@@ -7,7 +7,11 @@ import { resolveCodexRateLimitId } from "./rate-limits.js";
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 
-export type CodexRateLimitObservation = { value: JsonValue; observedAt: number };
+export type CodexRateLimitObservation = {
+  value: JsonValue;
+  observedAt: number;
+  confirmedAccountCapacity?: true;
+};
 export type CodexTurnRateLimitCheckpoint = { revision: number; requestedAt: number };
 
 type CodexRateLimitCacheState = {

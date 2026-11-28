@@ -3,8 +3,9 @@ import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
-import { modelCooldownKey } from "./model-cooldowns.js";
+import { modelCooldownKey, writeModelCooldown } from "./model-cooldowns.js";
 import type {
+  AuthProfileBlockedSource,
   AuthProfileCooldownClassification,
   AuthProfileCredential,
   AuthProfileFailureReason,
@@ -129,9 +130,9 @@ function applyWhamCooldownResult(params: {
   };
 }
 
-export function reconcileWhamBlock(
+export function reconcileAccountQuota(
   stats: ProfileUsageStats,
-  result: WhamCooldownProbeResult,
+  result: Pick<WhamCooldownProbeResult, "available" | "blockedUntil" | "additionalOnly">,
   now: number,
   observedAt = now,
 ): ProfileUsageStats {
@@ -157,6 +158,64 @@ export function reconcileWhamBlock(
           cooldownModel: undefined,
         }
       : {}),
+  };
+}
+
+/** Apply a provider-timed quota result to the current credential usage row. */
+export function reduceAuthProfileQuota(params: {
+  existing: ProfileUsageStats;
+  blockedUntil: number | null;
+  source: AuthProfileBlockedSource;
+  modelId?: string;
+  observedAt: number;
+  reportedAt?: number;
+  now: number;
+}): ProfileUsageStats | undefined {
+  const { existing, blockedUntil, source, modelId, observedAt, reportedAt, now } = params;
+  const key = modelId ? modelCooldownKey(modelId) : "";
+  const latest = key
+    ? readModelSuccessAt(existing, key)
+    : Math.max(existing.lastSuccessAt ?? 0, existing.lastAccountQuotaAt ?? 0);
+  if (latest > observedAt) {
+    return undefined;
+  }
+  if (blockedUntil === null) {
+    return reconcileAccountQuota(existing, { available: true }, now, observedAt);
+  }
+  if (key) {
+    return {
+      ...existing,
+      modelCooldowns: writeModelCooldown(
+        existing,
+        key,
+        {
+          until: blockedUntil,
+          reason: "subscription_limit",
+          source,
+          observedAt,
+        },
+        now,
+      ),
+      lastFailureAt: now,
+    };
+  }
+  return {
+    ...existing,
+    // Only a newer authoritative snapshot can shorten the active reset.
+    blockedUntil:
+      reportedAt === undefined || existing.lastAccountQuotaAt === observedAt
+        ? Math.max(resolveActiveWindowUntil(existing.blockedUntil, now), blockedUntil)
+        : blockedUntil,
+    blockedReason: "subscription_limit",
+    blockedSource: source,
+    lastAccountQuotaAt: reportedAt ?? existing.lastAccountQuotaAt,
+    lastRateLimitAt: now,
+    blockedModel: undefined,
+    blockedScope: undefined,
+    ...(existing.cooldownReason === "rate_limit"
+      ? { cooldownUntil: undefined, cooldownReason: undefined, cooldownModel: undefined }
+      : {}),
+    lastFailureAt: now,
   };
 }
 
@@ -241,7 +300,7 @@ export function reduceAuthProfileFailure(
   }
   const existing =
     currentWhamResult && (currentWhamResult.available || currentWhamResult.blockedUntil)
-      ? reconcileWhamBlock(stored ?? {}, currentWhamResult, now, whamObservedAt)
+      ? reconcileAccountQuota(stored ?? {}, currentWhamResult, now, whamObservedAt)
       : (stored ?? {});
   // Reconciliation leaves separately recorded model windows alone.
   const computed =
