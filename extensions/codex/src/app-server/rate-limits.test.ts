@@ -60,6 +60,20 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     },
   );
 
+  it("keeps a measured exhausted primary as a lower bound when secondary usage is unknown", () => {
+    const rateLimits = {
+      rateLimits: bucket({
+        primary: window(100, nowSeconds + 300),
+        secondary: { resetsAt: nowSeconds + 3600 },
+      }),
+    };
+    expect(resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs)).toBeUndefined();
+    expect(
+      resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs, undefined, "lower-bound"),
+    ).toBe(nowMs + 300_000);
+    expect(usageError({ rateLimits, nowMs })).not.toContain("Next reset");
+  });
+
   it("does not infer a Codex usage limit from unrelated prose", () => {
     expect(formatCodexUsageLimitErrorMessage({ message: "Workspace usage limit" })).toBeUndefined();
   });

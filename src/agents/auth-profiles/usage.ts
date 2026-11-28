@@ -689,10 +689,7 @@ export async function markAuthProfileBlockedUntil(params: {
   }
 
   const checkCredential =
-    blockedUntil === null ||
-    (source === "codex_rate_limits" &&
-      params.observedAt !== undefined &&
-      (observedProfile.type === "oauth" || observedProfile.type === "token"));
+    blockedUntil === null || (source === "codex_rate_limits" && params.observedAt !== undefined);
   const updated = await updateOwnedAuthProfileUsage(store, profileId, {
     agentDir,
     updater: (freshStore) => {

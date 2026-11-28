@@ -248,7 +248,15 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   if (!authProfileId || !params.params.authProfileStore || !params.observation) {
     return;
   }
-  const blockedUntil = resolveObservedAccountReset(params.observation);
+  const settledReset = resolveObservedAccountReset(params.observation);
+  const blockedUntil =
+    settledReset ??
+    resolveCodexAccountUsageLimitResetAtMs(
+      params.observation.value,
+      undefined,
+      params.observation.spendControlReached,
+      "lower-bound",
+    );
   if (blockedUntil === undefined && !params.observation.confirmedAccountCapacity) {
     return;
   }
@@ -263,8 +271,9 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       runId: params.params.runId,
       accountLimitError: blockedUntil === undefined ? undefined : params.promptError,
       partialAccountQuota:
-        !params.observation.completeAccountCoverage &&
-        !coversCodexAccountRateLimitWindows(params.observation.value),
+        (blockedUntil !== undefined && settledReset === undefined) ||
+        (!params.observation.completeAccountCoverage &&
+          !coversCodexAccountRateLimitWindows(params.observation.value)),
     });
   } catch (error) {
     embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {

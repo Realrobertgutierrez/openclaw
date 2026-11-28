@@ -237,9 +237,10 @@ presentation state only and must never be used as authorization.
 Model-scoped windows live in the additive
 `AuthProfileStore.usageStats[*].modelCooldowns` map, keyed by model id. Each
 entry has `until` (epoch milliseconds), `reason` (`rate_limit` or
-`subscription_limit`), and an optional `source`. Entries can remain after their deadlines as
-session recovery hints; they do not indicate an active hold once `until` has
-passed. `cooldownUntil` and
+`subscription_limit`), and an optional `source`. A subscription entry can also
+carry an independent provider throttle in `throttle`, with its own `until`. A
+model can still be held by that throttle after the subscription deadline passes.
+Expired windows may remain as session recovery hints. `cooldownUntil` and
 `blockedUntil` without a model scope stay profile-wide. The legacy model scope
 fields (`cooldownModel`, `blockedModel`, and `blockedScope`) are accepted on
 persisted input but no longer returned by the SDK for model-scoped windows.

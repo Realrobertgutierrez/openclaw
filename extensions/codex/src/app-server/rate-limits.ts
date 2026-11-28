@@ -191,9 +191,6 @@ export function summarizeCodexRateLimits(
   nowMs = Date.now(),
 ): string | undefined {
   const snapshots = collectCodexRateLimitSnapshots(value).filter(snapshotHasDisplayableData);
-  if (snapshots.length === 0) {
-    return undefined;
-  }
   const summaries = snapshots
     .slice(0, 4)
     .map((snapshot) => summarizeRateLimitSnapshot(snapshot, nowMs))
@@ -233,14 +230,16 @@ export function resolveCodexAccountUsageLimitResetAtMs(
   value: JsonValue | undefined,
   nowMs = Date.now(),
   spendControlReached?: boolean,
+  authority?: "lower-bound",
 ): number | undefined {
-  const blockingSnapshot = selectBlockingRateLimitSnapshot(
+  const snapshot = selectBlockingRateLimitSnapshot(
     collectCodexRateLimitSnapshots(value).filter(isCodexLimitSnapshot),
     readOrdinaryUsageAllowed(value),
   );
-  return blockingSnapshot
-    ? selectSnapshotBlockingReset(blockingSnapshot, nowMs, spendControlReached)?.resetsAtMs
-    : undefined;
+  return (
+    snapshot &&
+    selectSnapshotBlockingReset(snapshot, nowMs, spendControlReached, authority)?.resetsAtMs
+  );
 }
 
 /** An ordinary usage result must affirm capacity, not just omit a reset. */
@@ -632,6 +631,7 @@ function selectSnapshotBlockingReset(
   snapshot: RateLimitSnapshot,
   nowMs: number,
   spendControlReached = snapshot.spendControlReached,
+  authority?: "lower-bound",
 ): RateLimitReset | undefined {
   const { rateLimitReachedType: cause } = snapshot; // Caps and credit depletion are untimed.
   if (spendControlReached || (cause && cause !== "rate_limit_reached")) {
@@ -639,6 +639,7 @@ function selectSnapshotBlockingReset(
   }
   const windows = readWindowEntries(snapshot);
   if (
+    authority !== "lower-bound" &&
     isCodexLimitSnapshot(snapshot) &&
     windows.some(
       ({ window }) =>
