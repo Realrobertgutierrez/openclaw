@@ -227,6 +227,65 @@ it.each([
   },
 );
 
+it("retains an explicit read spending cap when a newer window omits spending status", () => {
+  const now = 1_900_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = clientIdentity();
+  rememberCodexRateLimitsRead(client, { rateLimits: { spendControlReached: false } });
+  const checkpoint = { revision: readCodexRateLimitsRevision(client), requestedAt: now };
+  clock.mockReturnValue(now + 1);
+  const resetsAt = now / 1_000 + 120;
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt } },
+  });
+  const observation = rememberCodexRateLimitsRead(
+    client,
+    {
+      rateLimits: { limitId: "codex", spendControlReached: true, primary: { usedPercent: 20 } },
+    },
+    checkpoint,
+  );
+  expect(observation?.spendControlReached).toBe(true);
+  expect(observation?.reportedSpendControlReached).toBe(true);
+  expect(readRecentCodexRateLimitState(client)?.spendControlReached).toBe(true);
+  expect(resolveCodexAccountUsageLimitResetAtMs(observation?.value, now)).toBe(resetsAt * 1_000);
+});
+
+it("does not take a billing code from newer guidance when the startup error has inline quota", async () => {
+  const now = 1_900_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = Object.assign(clientIdentity(), {
+    request: vi.fn().mockResolvedValue({
+      rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
+    }),
+  });
+  const checkpoint = { revision: readCodexRateLimitsRevision(client), requestedAt: now };
+  clock.mockReturnValue(now + 1);
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
+  });
+  const message = "You've reached your usage limit. Try again in 30 seconds.";
+  const failure = await resolveCodexTurnStartError({
+    client,
+    model: "chat",
+    error: new CodexAppServerRpcError(
+      {
+        code: -32603,
+        message,
+        data: {
+          message,
+          codexErrorInfo: "usageLimitExceeded",
+          rateLimits: { rateLimits: { limitId: "codex", primary: { usedPercent: 100 } } },
+        },
+      },
+      "turn/start",
+    ),
+    rateLimitsBeforeTurnStart: checkpoint,
+  });
+  expect(failure?.message).toContain(message);
+  expect(failure?.promptError).toMatchObject({ status: 429, code: undefined });
+});
+
 it("keeps read availability across supplemental updates, but not a newer ordinary observation", () => {
   const client = clientIdentity();
   const now = 1_900_000_000_000;

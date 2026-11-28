@@ -93,15 +93,37 @@ export function rememberCodexRateLimitsRead(
 ): CodexRateLimitObservation | undefined {
   const currentState = rateLimitsByClient.get(client);
   const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint);
-  if (newerObservation || value === undefined) {
-    return newerObservation;
-  }
   const newerSpendControl =
     (currentState?.spendControlObservedAt ?? -1) > checkpoint.requestedAt
       ? currentState?.spendControlReached
       : undefined;
+  const replySpendControl = readCodexAccountSpendControlReached(value);
   const reportedSpendControlReached =
-    newerSpendControl ?? readCodexAccountSpendControlReached(value);
+    newerSpendControl ?? newerObservation?.reportedSpendControlReached ?? replySpendControl;
+  if (newerObservation && currentState) {
+    // Newer windows can win without carrying a newer spending decision.
+    if (
+      newerSpendControl === undefined &&
+      newerObservation.reportedSpendControlReached === undefined &&
+      replySpendControl !== undefined
+    ) {
+      rateLimitsByClient.set(client, {
+        ...currentState,
+        spendControlReached: replySpendControl,
+        spendControlObservedAt: checkpoint.requestedAt,
+      });
+    }
+    return reportedSpendControlReached === undefined
+      ? newerObservation
+      : {
+          ...newerObservation,
+          spendControlReached: reportedSpendControlReached,
+          reportedSpendControlReached,
+        };
+  }
+  if (value === undefined) {
+    return undefined;
+  }
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   const observation = {
     value,

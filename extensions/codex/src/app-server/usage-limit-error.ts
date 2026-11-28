@@ -84,7 +84,8 @@ type CodexUsageLimitErrorSource = {
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   priorRateLimits?: readonly JsonValue[];
-  nativeRateLimitReachedType?: string;
+  // Null means the explicit inline snapshot did not attribute this failure to a code.
+  nativeRateLimitReachedType?: string | null;
   rateLimitsForProfile?: CodexRateLimitObservation;
 };
 
@@ -383,14 +384,17 @@ async function refreshCodexUsageLimitError(params: {
         rateLimitsAuthoritative: true,
       }) ?? initialMessage)
     : initialMessage;
+  const nativeCode = params.source.nativeRateLimitReachedType;
   return {
     message,
     promptError: new CodexUsageLimitPromptError(
       message,
       params.source.message,
-      params.source.nativeRateLimitReachedType ??
-        readCodexRateLimitReachedType(params.source.rateLimits) ??
-        readCodexRateLimitReachedType(rateLimits),
+      nativeCode === null
+        ? undefined
+        : (nativeCode ??
+            readCodexRateLimitReachedType(params.source.rateLimits) ??
+            readCodexRateLimitReachedType(rateLimits)),
     ),
     rateLimitsForProfile: settledObservation
       ? {
@@ -471,7 +475,10 @@ function readCodexTurnStartUsageLimitErrorSource(
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
-    nativeRateLimitReachedType: readCodexRateLimitReachedType(errorPayload.rateLimits),
+    nativeRateLimitReachedType:
+      errorPayload.rateLimits === undefined
+        ? undefined
+        : (readCodexRateLimitReachedType(errorPayload.rateLimits) ?? null),
     rateLimits: newerAccount ? cached?.value : (errorPayload.rateLimits ?? cached?.value),
     priorRateLimits:
       newerAccount && errorPayload.rateLimits !== undefined ? [errorPayload.rateLimits] : undefined,
