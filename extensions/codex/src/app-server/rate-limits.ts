@@ -104,6 +104,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
   turnReserveRateLimits?: ReadonlyArray<JsonValue | undefined>;
   knownSpendControlReached?: boolean;
   rateLimitsAuthoritative?: boolean;
+  minimumResetOnly?: boolean;
   nowMs?: number;
 }): string | undefined {
   const message = normalizeOptionalString(params.message);
@@ -156,7 +157,9 @@ export function formatCodexUsageLimitErrorMessage(params: {
     );
   // The measured window can set a hold even when another window has no known reset.
   const minimumReset =
-    !blockingReset && blockingSnapshot && isCodexLimitSnapshot(blockingSnapshot)
+    (!blockingReset || params.minimumResetOnly) &&
+    blockingSnapshot &&
+    isCodexLimitSnapshot(blockingSnapshot)
       ? selectSnapshotBlockingReset(blockingSnapshot, nowMs, spendControlReached, "lower-bound")
       : undefined;
   const nextReset =

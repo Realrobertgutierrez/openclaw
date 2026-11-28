@@ -417,6 +417,7 @@ async function refreshCodexUsageLimitError(params: {
     ],
     knownSpendControlReached,
     rateLimitsAuthoritative: refreshed !== undefined && settledObservation === refreshed,
+    minimumResetOnly: settledObservation?.minimumResetOnly,
   });
   if (!message) {
     return undefined;

@@ -408,6 +408,9 @@ it.each([
   [true, false, "untimed secondary"],
   [false, false, "omitted untimed secondary"],
   [false, true, "omitted untimed secondary"],
+  [true, true, "newer bound during read"],
+  [true, false, "spending cap reply"],
+  [false, false, "stronger partial without sibling"],
 ] as const)(
   "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s, ordering: %s)",
   async (warm, complete, ordering) => {
@@ -416,10 +419,17 @@ it.each([
     const earlier = ordering === "before checkpoint";
     const untimed = ordering === "untimed secondary";
     const omitted = ordering === "omitted untimed secondary";
-    const minimum = untimed || (omitted && !complete);
+    const newer = ordering === "newer bound during read";
+    const cap = ordering === "spending cap reply";
+    const stronger = ordering === "stronger partial without sibling";
+    const minimum = untimed || stronger || (omitted && !complete);
     const primary = { usedPercent: 100, resetsAt: now / 1_000 + (earlier ? 180 : 300) };
     const notice = { rateLimits: { limitId: "codex", primary } };
     const partlyTimed = { rateLimits: { ...notice.rateLimits, secondary: { usedPercent: 100 } } };
+    const strongerNotice = {
+      rateLimits: { ...notice.rateLimits, primary: { ...primary, resetsAt: now / 1_000 + 360 } },
+    };
+    const spendOnly = { rateLimits: { spendControlReached: true } };
     const reply = {
       rateLimits: {
         limitId: "codex",
@@ -431,6 +441,13 @@ it.each([
       request: vi.fn(async () => {
         if (untimed) {
           return partlyTimed;
+        }
+        if (cap) {
+          return spendOnly;
+        }
+        if (newer) {
+          mergeCodexRateLimitsUpdate(client, notice);
+          return reply;
         }
         if (ordering !== "disjoint during read") {
           return reply;
@@ -465,7 +482,10 @@ it.each([
       mergeCodexRateLimitsUpdate(client, {
         rateLimits: { limitId: "codex", primary: { usedPercent: 20 } },
       });
-    } else if (!untimed && ordering !== "disjoint during read") {
+    } else if (stronger) {
+      mergeCodexRateLimitsUpdate(client, partlyTimed);
+      mergeCodexRateLimitsUpdate(client, strongerNotice);
+    } else if (!untimed && !newer && ordering !== "disjoint during read") {
       mergeCodexRateLimitsUpdate(client, notice);
     }
     if (ordering === "successive") {
@@ -491,16 +511,24 @@ it.each([
       rateLimitsBeforeTurnStart: checkpoint,
     });
     expect(client.request).toHaveBeenCalledOnce();
+    if (cap) {
+      expect(result?.message).not.toContain("Next reset in");
+      expect(result?.rateLimitsForProfile).toMatchObject({
+        value: spendOnly,
+        spendControlReached: true,
+      });
+      return;
+    }
     expect(result?.message).toContain(
       minimum
-        ? "Wait at least 5 minutes"
-        : `Next reset in ${complete ? 2 : earlier ? 3 : 5} minutes`,
+        ? `Wait at least ${stronger ? 6 : 5} minutes`
+        : `Next reset in ${complete && !newer ? 2 : earlier ? 3 : 5} minutes`,
     );
     if (minimum) {
       expect(result?.message).not.toContain("30 seconds");
     }
     expect(result?.rateLimitsForProfile?.value).toEqual(
-      minimum ? partlyTimed : complete ? reply : notice,
+      stronger ? strongerNotice : minimum ? partlyTimed : complete && !newer ? reply : notice,
     );
     expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
   },

@@ -23,6 +23,7 @@ export type CodexRateLimitObservation = {
   spendControlReached?: boolean;
   reportedSpendControlReached?: boolean;
   confirmedAccountCapacity?: true;
+  minimumResetOnly?: true;
 };
 export type CodexTurnRateLimitCheckpoint = { order: number; requestedAt: number };
 
@@ -92,21 +93,32 @@ export function selectCodexTurnAccountObservation(
       : undefined;
   const measuredOrder = state.accountObservationOrder ?? 0;
   const measured = measuredOrder > checkpoint.order ? usable(state.accountObservation) : undefined;
-  // Partial replies can describe a different meter. Only a conclusive full
-  // reply can supersede a newer, independently measured lower bound.
-  const bound = !(requiresCoverage && coversCodexAccountRateLimitWindows(reference))
-    ? state.accountLowerBounds?.find(
-        ({ order, resetAt }) => order > Math.max(checkpoint.order, measuredOrder) && resetAt > now,
-      )
-    : undefined;
-  const observation =
+  // A full reply can still have been sampled before an in-flight notice.
+  const bound = state.accountLowerBounds?.find(
+    ({ order, resetAt }) => order > Math.max(checkpoint.order, measuredOrder) && resetAt > now,
+  );
+  const observation: CodexRateLimitObservation | undefined =
     bound &&
     bound.resetAt >
       Math.max(
         resolveCodexAccountUsageLimitResetAtMs(measured?.value, now, false) ?? 0,
         resolveCodexAccountUsageLimitResetAtMs(reference, now, false, "lower-bound") ?? 0,
       )
-      ? bound.observation
+      ? {
+          ...bound.observation,
+          minimumResetOnly: state.accountLowerBounds?.some(
+            (other) =>
+              other.resetAt > now &&
+              !coversCodexAccountRateLimitWindows(
+                bound.observation.value,
+                other.observation.value,
+              ) &&
+              resolveCodexAccountUsageLimitResetAtMs(other.observation.value, now, false) ===
+                undefined,
+          )
+            ? true
+            : undefined,
+        }
       : measured;
   if (!observation) {
     return undefined;
@@ -220,7 +232,9 @@ export function rememberCodexRateLimitsRead(
     receivedAt,
     false,
   );
-  return coversKnown || (reset !== undefined && reset > (previousReset ?? 0))
+  return coversKnown ||
+    reportedSpendControlReached !== undefined ||
+    (reset !== undefined && reset > (previousReset ?? 0))
     ? observation
     : undefined;
 }
@@ -263,12 +277,20 @@ export function mergeCodexRateLimitsUpdate(
   if (resetAt !== undefined) {
     // A newer, at-least-as-long bound subsumes older ones. Keep shorter newer
     // evidence for turns that started after the strongest bound arrived.
-    const retained = accountLowerBounds?.filter((bound) => bound.resetAt > resetAt) ?? [];
+    const retained =
+      accountLowerBounds?.filter(
+        (bound) =>
+          bound.resetAt > now &&
+          (bound.resetAt > resetAt ||
+            !coversCodexAccountRateLimitWindows(observation.value, bound.observation.value)),
+      ) ?? [];
     if (retained.length === MAX_ACCOUNT_LOWER_BOUNDS) {
       // Bound burst memory while retaining the strongest and freshest evidence.
       retained.splice(1, 1);
     }
-    accountLowerBounds = [...retained, { observation, order, resetAt }];
+    accountLowerBounds = [...retained, { observation, order, resetAt }].toSorted(
+      (left, right) => right.resetAt - left.resetAt || right.order - left.order,
+    );
   }
   rateLimitsByClient.set(client, {
     value: valueNow,
