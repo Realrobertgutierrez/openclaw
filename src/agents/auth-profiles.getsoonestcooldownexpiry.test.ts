@@ -25,6 +25,19 @@ describe("getSoonestCooldownExpiry", () => {
     ).toBe(now - 1_000);
   });
 
+  it("excludes expired model recovery hints from the next retry deadline", () => {
+    const expired = {
+      modelCooldowns: { model: { until: now, reason: "rate_limit" as const } },
+    };
+    const active = {
+      blockedUntil: now + 30_000,
+      blockedReason: "subscription_limit" as const,
+    };
+    expect(expiry({ expired }, "model")).toBeNull();
+    expect(expiry({ expired, active }, "model")).toBe(active.blockedUntil);
+    expect(expiry({ combined: { ...expired, ...active } }, "model")).toBe(active.blockedUntil);
+  });
+
   it("waits for the latest matching model rate limit", () => {
     expect(
       expiry(

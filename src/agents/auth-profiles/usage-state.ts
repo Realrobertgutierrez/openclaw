@@ -287,8 +287,8 @@ export function isProfileInCooldown(
 
 /**
  * Return the soonest `unusableUntil` timestamp (ms epoch) among the given
- * profiles, or `null` when no profile has a recorded cooldown. Note: the
- * returned timestamp may be in the past if the cooldown has already expired.
+ * profiles, or `null` when no profile has a recorded cooldown. Legacy scalar
+ * deadlines may be in the past; an expired model recovery hint is not a retry deadline.
  */
 export function getSoonestCooldownExpiry(
   store: AuthProfileStore,
@@ -309,7 +309,7 @@ export function getSoonestCooldownExpiry(
       continue;
     }
     const until = resolveProfileUnusableUntil(stats, options?.forModel);
-    if (until === null) {
+    if (until === null || (entry && until <= ts)) {
       continue;
     }
     const matchingModelScopedCooldown =

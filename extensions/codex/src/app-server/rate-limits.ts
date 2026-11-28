@@ -371,9 +371,13 @@ function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
   if (isRateLimitSnapshot(value)) {
     return [rateLimitSnapshotSchema.parse(value)];
   }
+  const primary =
+    isJsonObject(value.rateLimits) && isRateLimitSnapshot(value.rateLimits)
+      ? rateLimitSnapshotSchema.parse(value.rateLimits)
+      : undefined;
   const byLimitId = value.rateLimitsByLimitId;
   if (isJsonObject(byLimitId)) {
-    return sortedRateLimitKeys(Object.keys(byLimitId)).flatMap((key) => {
+    const snapshots = sortedRateLimitKeys(Object.keys(byLimitId)).flatMap((key) => {
       const raw = byLimitId[key];
       if (!isJsonObject(raw) || !isRateLimitSnapshot(raw)) {
         return [];
@@ -381,10 +385,14 @@ function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
       const snapshot = rateLimitSnapshotSchema.parse(raw);
       return [{ ...snapshot, limitId: snapshot.limitId ?? key }];
     });
+    // The app server can key a name-only Reserve meter as "codex", losing the
+    // ordinary bucket in the map while still returning it at the top level.
+    if (primary && isCodexLimitSnapshot(primary) && !snapshots.some(isCodexLimitSnapshot)) {
+      return [primary, ...snapshots];
+    }
+    return snapshots;
   }
-  return isJsonObject(value.rateLimits) && isRateLimitSnapshot(value.rateLimits)
-    ? [rateLimitSnapshotSchema.parse(value.rateLimits)]
-    : [];
+  return primary ? [primary] : [];
 }
 
 function readOrdinaryUsageAllowed(value: JsonValue | undefined): boolean | null | undefined {

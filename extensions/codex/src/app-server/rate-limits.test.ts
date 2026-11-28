@@ -208,6 +208,17 @@ describe("summarizeCodexRateLimits", () => {
     expect(summarizeCodexAccountUsage(payload, nowMs)).toBeUndefined();
   });
 
+  it("recovers the top-level ordinary reset when a name-only Reserve meter occupies the codex key", () => {
+    const payload = {
+      rateLimits: bucket({ primary: window(100, nowSeconds + 110) }),
+      ...byLimitId({ limitName: "gpt-reserve", primary: window(100, nowSeconds + 710) }),
+    };
+    expect(resolveCodexAccountUsageLimitResetAtMs(payload, nowMs)).toBe(nowMs + 110_000);
+    expect(summarizeCodexRateLimits(payload, nowMs)).toContain(
+      "Luna Reserve (separate route): primary 0% left",
+    );
+  });
+
   it("uses the keyed meter identity when an exhausted snapshot has no inner id", () => {
     const payload = byLimitId(
       { primary: window(20, nowSeconds + 3600) },

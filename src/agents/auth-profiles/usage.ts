@@ -649,7 +649,7 @@ export async function markAuthProfileBlockedUntil(params: {
   profileId: string;
   blockedUntil: number;
   source: AuthProfileBlockedSource;
-  /** Authoritative quota observation time. Untimestamped reports cannot shorten an active account hold. */
+  /** Authoritative quota observation time. Untimestamped reports can only extend an active hold. */
   observedAt?: number;
   agentDir?: string;
   runId?: string;
@@ -702,7 +702,7 @@ export async function markAuthProfileBlockedUntil(params: {
                   : blockedUntil,
               blockedReason: "subscription_limit",
               blockedSource: source,
-              lastAccountQuotaAt: observedAt,
+              lastAccountQuotaAt: params.observedAt ?? existing.lastAccountQuotaAt,
               lastRateLimitAt: now,
               blockedModel: undefined,
               blockedScope: undefined,

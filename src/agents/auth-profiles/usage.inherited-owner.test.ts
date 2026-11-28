@@ -348,6 +348,60 @@ describe("inherited auth-profile usage persistence", () => {
     expect(isProfileInCooldown(persisted, PRIMARY_ID, deadline, "gpt-5.5-mini")).toBe(false);
   });
 
+  it("lets a pending authenticated probe shorten a hold after an untimestamped SDK write", async () => {
+    writeMainStore();
+    const store = ensureAuthProfileStore(mainAgentDir);
+    const now = Date.now();
+    const mark = (blockedUntil: number, observedAt?: number) =>
+      markAuthProfileBlockedUntil({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        source: "codex_rate_limits",
+        blockedUntil,
+        observedAt,
+      });
+    const originalReset = now + 90 * 60_000;
+    await mark(originalReset, now - 1_000);
+    const arrived = createDeferredCore();
+    const reply = createDeferredCore<Response>();
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => {
+      arrived.resolve();
+      return reply.promise;
+    });
+    using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const probe = maybeReprobeWhamBlockedProfiles({
+      store,
+      profileIds: [PRIMARY_ID],
+      agentDir: mainAgentDir,
+    });
+    void probe.catch(() => {});
+    try {
+      await awaitGateBeforeSettlement(arrived.promise, probe, "WHAM probe did not start");
+      clock.mockReturnValue(now + 1_000);
+      await mark(now + 61_000);
+      const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+      expect(read()?.blockedUntil).toBe(originalReset);
+      reply.resolve(
+        Response.json({
+          rate_limit: {
+            limit_reached: true,
+            primary_window: { used_percent: 100, reset_after_seconds: 30 },
+          },
+        }),
+      );
+      await probe;
+      expect(read()).toMatchObject({
+        blockedUntil: now + 31_000,
+        blockedSource: "wham",
+        lastAccountQuotaAt: now,
+      });
+    } finally {
+      reply.resolve(new Response(null, { status: 503 }));
+      await probe;
+    }
+  });
+
   it("orders confirmed WHAM recovery from request start, not the earlier admission check", async () => {
     writeMainStore();
     const store = ensureAuthProfileStore(mainAgentDir);
