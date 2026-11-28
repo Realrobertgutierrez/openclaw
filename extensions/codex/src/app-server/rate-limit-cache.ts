@@ -231,7 +231,7 @@ export function rememberCodexRateLimitsRead(
   const receivedAt = Date.now();
   const knownAccountMeters = observeAccountMeters(currentState?.knownAccountMeters, value);
   const completeAccountCoverage =
-    value !== undefined && hasCompleteAccountReadCoverage(knownAccountMeters, value, receivedAt);
+    value !== undefined && hasCompleteAccountReadCoverage(currentState, value, receivedAt);
   if (newerObservation && currentState) {
     // Newer windows can win without carrying a newer spending decision.
     let settled = newerObservation;
@@ -282,11 +282,21 @@ export function rememberCodexRateLimitsRead(
   }
   const reportedSpendControlReached = newerSpendControl ?? replySpendControl;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
+  const reset = resolveCodexAccountUsageLimitResetAtMs(
+    value,
+    receivedAt,
+    spendControlReached,
+    "lower-bound",
+  );
   const observation: CodexRateLimitObservation = {
     value,
     observedAt: checkpoint.requestedAt,
     fromAccountRead: true,
-    ...(completeAccountCoverage ? { completeAccountCoverage: true } : {}),
+    ...(completeAccountCoverage
+      ? { completeAccountCoverage: true }
+      : reset !== undefined
+        ? { minimumResetOnly: true }
+        : {}),
     spendControlReached,
     reportedSpendControlReached,
   };
@@ -310,7 +320,6 @@ export function rememberCodexRateLimitsRead(
   });
   // An incomplete read cannot replace the cached account snapshot; it can
   // still contribute a lower bound or evidence that the full reset is unknown.
-  const reset = resolveCodexAccountUsageLimitResetAtMs(value, receivedAt, spendControlReached);
   const previousReset = resolveCodexAccountUsageLimitResetAtMs(
     currentState?.accountObservation?.value,
     receivedAt,
@@ -518,7 +527,7 @@ function mergeAccountReadForDisplay(
 }
 
 function hasCompleteAccountReadCoverage(
-  knownAccountMeters: AccountMeterCoverage | undefined,
+  state: CodexRateLimitCacheState | undefined,
   value: JsonValue,
   now: number,
 ): boolean {
@@ -529,8 +538,13 @@ function hasCompleteAccountReadCoverage(
   const absent =
     ordinary?.secondary === null ? "secondary" : ordinary?.primary === null ? "primary" : undefined;
   const [meter, secondMeter] = readCodexAccountWindows(value);
-  // Explicit null in a read is valid for a single-window account; it cannot
-  // discard a sibling meter this physical client has already measured.
+  const previous = state?.accountObservation;
+  const priorBucket = readObjectField(
+    isJsonObject(previous?.value) ? previous.value : undefined,
+    "rateLimits",
+  );
+  // A read with one meter can clear a hold observed on this client, not a
+  // durable hold whose meter coverage was lost on disconnect.
   return (
     absent !== undefined &&
     ordinary !== undefined &&
@@ -539,7 +553,10 @@ function hasCompleteAccountReadCoverage(
     secondMeter === undefined &&
     meter.key !== absent &&
     isMeasuredRateLimitWindow(meter.window, now) &&
-    !knownAccountMeters?.[absent]
+    !state?.knownAccountMeters?.[absent] &&
+    priorBucket?.[absent] === null &&
+    !previous?.minimumResetOnly &&
+    resolveCodexAccountUsageLimitResetAtMs(previous?.value, now, false) !== undefined
   );
 }
 

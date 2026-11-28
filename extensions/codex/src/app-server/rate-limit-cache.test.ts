@@ -205,7 +205,8 @@ it.each([true, false])(
         rateLimitsBeforeTurnStart: captureCodexRateLimitCheckpoint(),
       });
       expect(failure?.message).toContain(message);
-      expect(failure?.message.includes("Next reset")).toBe(!reached);
+      expect(failure?.message).not.toContain("Next reset");
+      expect(failure?.message.includes("Wait at least 2 minutes")).toBe(!reached);
       expect(failure?.rateLimitsForProfile?.spendControlReached).toBe(reached);
     }
   },
@@ -764,6 +765,7 @@ it.each([
   "longer measured primary",
   "measured recovery",
   "native single-meter recovery",
+  "cold native single-meter reply",
   "null secondary after warm two-meter capacity",
   "older capacity reply",
   "newer confirmed recovery",
@@ -800,7 +802,9 @@ it.each([
     expect(
       resolveCodexAccountUsageLimitResetAtMs(startError?.rateLimitsForProfile?.value, now),
     ).toBe(now + 120_000);
-  } else {
+  } else if (scenario === "native single-meter recovery") {
+    mergeCodexRateLimitsUpdate(identity, prior);
+  } else if (scenario !== "cold native single-meter reply") {
     rememberCodexRateLimitsRead(identity, prior);
   }
   clock.mockReturnValue(now + 1_000);
@@ -860,8 +864,9 @@ it.each([
   expect(resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, now)).toBe(
     extended ? now + 300_000 : undefined,
   );
-  expect(settled?.message?.includes("Next reset in")).toBe(extended);
+  expect(settled?.message).not.toContain("Next reset in");
   if (extended) {
+    expect(settled?.message).toContain("Wait at least 5 minutes");
     expect(readRecentCodexRateLimitState(client)?.accountObservation?.value).toEqual(prior);
   }
   expect(settled?.message?.includes("does not report an exhausted limit")).toBe(recovered);

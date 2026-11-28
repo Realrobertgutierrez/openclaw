@@ -431,7 +431,7 @@ export function registerCodexUsageLimitTests() {
             throwUsageError();
           }
           if (method === "account/rateLimits/read") {
-            return rateLimitsUpdated(resetsAt).params;
+            return { rateLimits: { ...exhaustedLimit(resetsAt), secondary: { usedPercent: 45 } } };
           }
           return undefined;
         });
@@ -540,7 +540,7 @@ export function registerCodexUsageLimitTests() {
     );
 
     it("refreshes Codex account rate limits when a failed turn omits reset details", async () => {
-      const resetsAt = Math.ceil(Date.now() / 1000) + 120;
+      const resetsAt = Math.ceil(Date.now() / 1000) + 110;
       const harness = createStartedThreadHarness(async (method) => {
         if (method === "account/rateLimits/read") {
           return rateLimitsUpdated(resetsAt).params;
@@ -554,7 +554,8 @@ export function registerCodexUsageLimitTests() {
       await waitForRequest(harness, run, "turn/start");
       await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: usageError }));
 
-      expectResetError(await run);
+      const error = expectUsageLimitPromptError(await run);
+      expect(error.message).toContain("Wait at least 2 minutes; the full reset time is unknown");
       expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
         resetsAt * 1000,
       );
