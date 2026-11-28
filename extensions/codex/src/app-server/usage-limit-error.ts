@@ -294,13 +294,11 @@ export async function resolveCodexTurnStartError(params: {
 export async function refreshCodexUsageLimitPromptError(params: {
   client: CodexAppServerClient;
   promptError: unknown;
+  rateLimitsForProfile?: CodexRateLimitObservation;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
-  if (
-    !(params.promptError instanceof CodexUsageLimitPromptError) ||
-    !shouldRefreshCodexRateLimitsForUsageLimitMessage(params.promptError.message)
-  ) {
+  if (!(params.promptError instanceof CodexUsageLimitPromptError)) {
     return undefined;
   }
   return refreshCodexUsageLimitError({
@@ -310,6 +308,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
       message: params.promptError.nativeMessage,
       codexErrorInfo: "usageLimitExceeded",
       rateLimits: readRecentCodexRateLimits(params.client),
+      rateLimitsForProfile: params.rateLimitsForProfile,
     },
   });
 }
@@ -321,29 +320,36 @@ async function refreshCodexUsageLimitError(params: {
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
   const initialMessage = formatCodexUsageLimitErrorMessage(params.source);
-  const refreshed = shouldRefreshCodexRateLimitsForUsageLimitMessage(initialMessage)
-    ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
-    : undefined;
+  if (!initialMessage) {
+    return undefined;
+  }
+  // A Reserve reset can explain the failed request without settling account quota.
+  const refreshed =
+    resolveCodexAccountUsageLimitResetAtMs(params.source.rateLimitsForProfile?.value) === undefined
+      ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
+      : undefined;
   const rateLimits = refreshed?.value;
-  const message = rateLimits
-    ? (formatCodexUsageLimitErrorMessage({
-        ...params.source,
-        rateLimits,
-        rateLimitsAuthoritative: true,
-      }) ?? initialMessage)
-    : initialMessage;
-  return message
-    ? {
-        message,
-        promptError: new CodexUsageLimitPromptError(
-          message,
-          params.source.message,
-          readCodexRateLimitReachedType(params.source.rateLimits) ??
-            readCodexRateLimitReachedType(rateLimits),
-        ),
-        rateLimitsForProfile: refreshed ?? params.source.rateLimitsForProfile,
-      }
-    : undefined;
+  // Keep existing feature guidance unless the read confirms an ordinary reset.
+  const message =
+    rateLimits &&
+    (shouldRefreshCodexRateLimitsForUsageLimitMessage(initialMessage) ||
+      resolveCodexAccountUsageLimitResetAtMs(rateLimits) !== undefined)
+      ? (formatCodexUsageLimitErrorMessage({
+          ...params.source,
+          rateLimits,
+          rateLimitsAuthoritative: true,
+        }) ?? initialMessage)
+      : initialMessage;
+  return {
+    message,
+    promptError: new CodexUsageLimitPromptError(
+      message,
+      params.source.message,
+      readCodexRateLimitReachedType(params.source.rateLimits) ??
+        readCodexRateLimitReachedType(rateLimits),
+    ),
+    rateLimitsForProfile: refreshed ?? params.source.rateLimitsForProfile,
+  };
 }
 
 async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {

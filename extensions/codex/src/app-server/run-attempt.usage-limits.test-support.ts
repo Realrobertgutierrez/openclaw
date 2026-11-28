@@ -305,6 +305,51 @@ export function registerCodexUsageLimitTests() {
       },
     );
 
+    it.each(["startup", "streamed"] as const)(
+      "reads ordinary account quota after a Reserve-only %s failure",
+      async (phase) => {
+        const resetsAt = Math.ceil(Date.now() / 1000) + 110;
+        const reserve = {
+          method: "account/rateLimits/updated",
+          params: {
+            rateLimits: {
+              limitName: "gpt-reserve",
+              primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: resetsAt + 600 },
+            },
+          },
+        };
+        const harness: Harness = createStartedThreadHarness(async (method) => {
+          if (method === "turn/start" && phase === "startup") {
+            await harness.notify(reserve);
+            throwUsageError();
+          }
+          if (method === "account/rateLimits/read") {
+            return rateLimitsUpdated(resetsAt).params;
+          }
+          return undefined;
+        });
+        const params = createUsageParams("reserve-only-usage-limit-agent");
+        saveAuthProfileStore(params.authProfileStore, params.agentDir);
+        const run = runCodexAppServerAttempt(params);
+        if (phase === "streamed") {
+          await waitForRequest(harness, run, "turn/start");
+          await harness.notify(reserve);
+          await harness.notify(
+            turnCompleted({ id: "turn-1", status: "failed", error: usageError }),
+          );
+        }
+        const error = expectResetError(await run);
+        expectRateRead(harness, true);
+        expect(error.message).toContain("Next reset in 2 minutes");
+        const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+        expect(persisted.usageStats?.["openai:work"]).toMatchObject({
+          blockedUntil: resetsAt * 1000,
+          blockedSource: "codex_rate_limits",
+        });
+        expect(persisted.usageStats?.["openai:work"]?.modelCooldowns).toBeUndefined();
+      },
+    );
+
     it.each([true, null])(
       "does not block a refreshed account with ordinary permission %s and 100%% usage",
       async (ordinaryUsageAllowed) => {
