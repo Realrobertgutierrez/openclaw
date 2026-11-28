@@ -162,10 +162,7 @@ export function mergeCodexRateLimitsUpdate(
   const ordinaryObservation =
     limitId === "codex" &&
     [update.primary, update.secondary].some(
-      (window) =>
-        isJsonObject(window) &&
-        (typeof window.usedPercent === "number" ||
-          (typeof window.resetsAt === "number" && window.resetsAt > 0)),
+      (window) => isJsonObject(window) && Number.isFinite(window.usedPercent),
     );
   const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId, ordinaryObservation);
   rateLimitsByClient.set(client, {
@@ -174,7 +171,7 @@ export function mergeCodexRateLimitsUpdate(
     spendControlReached,
     spendControlOrder:
       reportedSpendControlReached === undefined ? currentState?.spendControlOrder : order,
-    // Metadata, reached type, spending status and supplemental meters do not settle timing.
+    // Reset-only notices, metadata and supplemental meters do not settle account timing.
     accountObservation: ordinaryObservation
       ? {
           value: { rateLimits: { ...update, limitId } },

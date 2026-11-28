@@ -130,6 +130,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
     params.knownSpendControlReached,
   );
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
+  const ordinarySnapshot = allSnapshots.find(isCodexLimitSnapshot);
   const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
   const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
   const usageSummary = usageSnapshot
@@ -138,8 +139,8 @@ export function formatCodexUsageLimitErrorMessage(params: {
   if (
     params.rateLimitsAuthoritative &&
     !spendControlReached &&
-    ((ordinaryUsageAllowed === true && !blockingSnapshot) ||
-      (ordinaryUsageAllowed === undefined && usageSummary?.blocked === false))
+    !blockingSnapshot &&
+    hasCodexAccountCapacity(ordinarySnapshot, ordinaryUsageAllowed)
   ) {
     return [
       CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
@@ -154,7 +155,10 @@ export function formatCodexUsageLimitErrorMessage(params: {
         nowMs,
         isCodexLimitSnapshot(blockingSnapshot) ? spendControlReached : undefined,
       )) ??
-    (!spendControlReached && ordinaryUsageAllowed === undefined && !usageSummary?.blocked
+    (!params.rateLimitsAuthoritative &&
+    !spendControlReached &&
+    ordinaryUsageAllowed === undefined &&
+    !usageSummary?.blocked
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
   const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX, ...(message ? [message] : [])];
@@ -248,16 +252,24 @@ export function confirmsCodexAccountCapacity(
   if (isCodexSpendControlReached(snapshots, knownSpendControlReached)) {
     return false;
   }
-  const allowed = readOrdinaryUsageAllowed(value);
+  return hasCodexAccountCapacity(
+    snapshots.find(isCodexLimitSnapshot),
+    readOrdinaryUsageAllowed(value),
+  );
+}
+
+function hasCodexAccountCapacity(
+  ordinary: RateLimitSnapshot | undefined,
+  allowed: boolean | null | undefined,
+): boolean {
   if (allowed !== undefined) {
     return allowed === true;
   }
-  const ordinary = snapshots.find(isCodexLimitSnapshot);
-  return (
-    ordinary !== undefined &&
-    !snapshotHasLimitBlock(ordinary) &&
-    readWindowEntries(ordinary).some(({ window }) => window.usedPercent !== undefined)
-  );
+  if (!ordinary || snapshotHasLimitBlock(ordinary)) {
+    return false;
+  }
+  const windows = readWindowEntries(ordinary);
+  return windows.length > 0 && windows.every(({ window }) => window.usedPercent !== undefined);
 }
 
 /** Codex's typed reason for a reached limit, preferring a specific one over the generic type. */

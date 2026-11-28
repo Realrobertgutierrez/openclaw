@@ -96,6 +96,20 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     },
   );
 
+  it("treats a returned but unmeasured account window as unknown", () => {
+    const rateLimits = {
+      rateLimits: bucket({
+        primary: window(20, nowSeconds + 120),
+        secondary: { resetsAt: nowSeconds + 3600 },
+      }),
+    };
+    expect(confirmsCodexAccountCapacity(rateLimits)).toBe(false);
+    expect(confirmsCodexAccountCapacity({ ...rateLimits, ordinaryUsageAllowed: true })).toBe(true);
+    expect(usageError({ rateLimits, nowMs, rateLimitsAuthoritative: true })).toContain(
+      "OpenClaw could not determine a reset time from Codex.",
+    );
+  });
+
   it.each([
     {
       name: "preserves provider retry hints",

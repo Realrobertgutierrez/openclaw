@@ -267,73 +267,83 @@ it("retains an explicit read spending cap when a newer window omits spending sta
   expect(resolveCodexAccountUsageLimitResetAtMs(observation?.value, now)).toBe(resetsAt * 1_000);
 });
 
-it.each(["untimed inline", "timed inline", "timed notification", "cleared cause"] as const)(
-  "keeps the startup failure separate from a cause-only notice: %s",
-  async (scenario) => {
-    const now = 1_900_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    const client = Object.assign(clientIdentity(), {
-      request: vi.fn().mockRejectedValue(new Error("quota read unavailable")),
-    });
-    const checkpoint = captureCodexRateLimitCheckpoint();
-    clock.mockReturnValue(now + 1);
-    const resetsAt = now / 1_000 + 120;
-    if (scenario === "timed notification") {
-      mergeCodexRateLimitsUpdate(client, {
-        rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt } },
-      });
-    }
+it.each([
+  "untimed inline",
+  "timed inline",
+  "timed notification",
+  "cleared cause",
+  "reset-only notice",
+] as const)("keeps startup quota separate from sparse notices: %s", async (scenario) => {
+  const now = 1_900_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = Object.assign(clientIdentity(), {
+    request: vi.fn().mockRejectedValue(new Error("quota read unavailable")),
+  });
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  clock.mockReturnValue(now + 1);
+  const resetsAt = now / 1_000 + 120;
+  if (scenario === "timed notification") {
     mergeCodexRateLimitsUpdate(client, {
-      rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
+      rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt } },
     });
-    if (scenario === "cleared cause") {
-      mergeCodexRateLimitsUpdate(client, {
-        rateLimits: { limitId: "codex", rateLimitReachedType: null, planType: "pro" },
-      });
-    }
-    const message = "You've reached your usage limit. Try again in 30 seconds.";
-    const failure = await resolveCodexTurnStartError({
-      client,
-      model: "chat",
-      error: new CodexAppServerRpcError(
-        {
-          code: -32603,
+  }
+  if (scenario === "reset-only notice") {
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: { limitId: "codex", primary: { resetsAt: resetsAt + 3600 } },
+    });
+  }
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
+  });
+  if (scenario === "cleared cause") {
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: { limitId: "codex", rateLimitReachedType: null, planType: "pro" },
+    });
+  }
+  const message = "You've reached your usage limit. Try again in 30 seconds.";
+  const failure = await resolveCodexTurnStartError({
+    client,
+    model: "chat",
+    error: new CodexAppServerRpcError(
+      {
+        code: -32603,
+        message,
+        data: {
           message,
-          data: {
-            message,
-            codexErrorInfo: "usageLimitExceeded",
-            ...(scenario !== "cleared cause"
-              ? {
+          codexErrorInfo: "usageLimitExceeded",
+          ...(scenario !== "cleared cause"
+            ? {
+                rateLimits: {
                   rateLimits: {
-                    rateLimits: {
-                      limitId: "codex",
-                      primary: {
-                        usedPercent: 100,
-                        ...(scenario === "timed inline" ? { resetsAt } : {}),
-                      },
+                    limitId: "codex",
+                    primary: {
+                      usedPercent: 100,
+                      ...(scenario === "timed inline" || scenario === "reset-only notice"
+                        ? { resetsAt }
+                        : {}),
                     },
                   },
-                }
-              : {}),
-          },
+                },
+              }
+            : {}),
         },
-        "turn/start",
-      ),
-      rateLimitsBeforeTurnStart: checkpoint,
-    });
-    expect(failure?.message).toContain(message);
-    expect(failure?.promptError).toMatchObject({ status: 429, code: undefined });
-    const timed = scenario === "timed inline" || scenario === "timed notification";
-    expect(failure?.message.includes("Next reset in 2 minutes")).toBe(timed);
-    expect(resolveCodexAccountUsageLimitResetAtMs(failure?.rateLimitsForProfile?.value, now)).toBe(
-      timed ? resetsAt * 1_000 : undefined,
-    );
-    expect(readRecentCodexRateLimits(client)).toHaveProperty(
-      "rateLimits.rateLimitReachedType",
-      scenario === "cleared cause" ? null : "workspace_owner_credits_depleted",
-    );
-  },
-);
+      },
+      "turn/start",
+    ),
+    rateLimitsBeforeTurnStart: checkpoint,
+  });
+  expect(failure?.message).toContain(message);
+  expect(failure?.promptError).toMatchObject({ status: 429, code: undefined });
+  const timed = scenario !== "untimed inline" && scenario !== "cleared cause";
+  expect(failure?.message.includes("Next reset in 2 minutes")).toBe(timed);
+  expect(resolveCodexAccountUsageLimitResetAtMs(failure?.rateLimitsForProfile?.value, now)).toBe(
+    timed ? resetsAt * 1_000 : undefined,
+  );
+  expect(readRecentCodexRateLimits(client)).toHaveProperty(
+    "rateLimits.rateLimitReachedType",
+    scenario === "cleared cause" ? null : "workspace_owner_credits_depleted",
+  );
+});
 
 it("does not reclassify a streamed Reserve refusal after reading an account billing cause", async () => {
   const now = 1_900_000_000_000;

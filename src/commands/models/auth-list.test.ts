@@ -157,6 +157,7 @@ describe("modelsAuthListCommand", () => {
       blockedModel: model,
       cooldownUntil: "2026-08-30T00:01:00.000Z",
       cooldownReason: "rate_limit",
+      recoveryHint: "Wait for cooldown or switch provider.",
       modelCooldowns: [
         {
           modelId: model,

@@ -44,7 +44,7 @@ export async function modelsAuthListCommand(
     const profileBlockedUntil = isActiveUnusableWindow(usage?.blockedUntil, now)
       ? timestampMsToIsoString(usage?.blockedUntil)
       : undefined;
-    const cooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
+    const profileCooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
       ? timestampMsToIsoString(usage?.cooldownUntil)
       : undefined;
     const disabledUntil = isActiveUnusableWindow(usage?.disabledUntil, now)
@@ -77,11 +77,18 @@ export async function modelsAuthListCommand(
       (usage?.blockedScope === "model" ? usage.blockedModel : undefined);
     const blockedReason = legacyModelBlock?.reason ?? usage?.blockedReason;
     const blockedSource = legacyModelBlock ? legacyModelBlock.source : usage?.blockedSource;
+    const modelThrottles = modelCooldowns.filter((entry) => entry.reason === "rate_limit");
+    const legacyThrottle =
+      opts.json && !profileCooldownUntil && modelThrottles.length === 1
+        ? modelThrottles[0]
+        : undefined;
+    const cooldownUntil = profileCooldownUntil ?? legacyThrottle?.until;
+    const cooldownReason = legacyThrottle ? "rate_limit" : usage?.cooldownReason;
     const disabledActive = Boolean(disabledUntil);
     const reason = disabledActive
       ? usage?.disabledReason
       : cooldownUntil
-        ? usage?.cooldownReason
+        ? cooldownReason
         : undefined;
     const recoveryHint =
       disabledUntil || cooldownUntil
@@ -112,8 +119,8 @@ export async function modelsAuthListCommand(
       ...(cooldownUntil ? { cooldownUntil } : {}),
       ...(disabledUntil ? { disabledUntil } : {}),
       ...(modelCooldowns.length ? { modelCooldowns } : {}),
-      ...(cooldownUntil && usage?.cooldownReason ? { cooldownReason: usage.cooldownReason } : {}),
-      ...(cooldownUntil && usage?.cooldownClassification
+      ...(cooldownUntil && cooldownReason ? { cooldownReason } : {}),
+      ...(profileCooldownUntil && usage?.cooldownClassification
         ? { cooldownClassification: usage.cooldownClassification }
         : {}),
       ...(disabledUntil && usage?.disabledReason ? { disabledReason: usage.disabledReason } : {}),
@@ -130,14 +137,7 @@ export async function modelsAuthListCommand(
       agentDir: shortenHomePath(agentDir),
       authStatePath: shortenHomePath(resolveAuthStatePathForDisplay(agentDir)),
       provider: provider || null,
-      profiles: profiles.map((profile) => {
-        const throttles = profile.modelCooldowns?.filter((entry) => entry.reason === "rate_limit");
-        const throttle =
-          !profile.cooldownUntil && throttles?.length === 1 ? throttles[0] : undefined;
-        return throttle
-          ? { ...profile, cooldownUntil: throttle.until, cooldownReason: throttle.reason }
-          : profile;
-      }),
+      profiles,
     });
     return;
   }
