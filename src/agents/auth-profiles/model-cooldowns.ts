@@ -1,10 +1,11 @@
-import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import type { ModelCooldown, ProfileUsageStats } from "./types.js";
 
 const MAX_MODEL_COOLDOWNS = 128;
 
 export function modelCooldownKey(modelId: string): string {
-  return splitTrailingAuthProfile(modelId).model;
+  // Callers supply a resolved ID, not an authored model reference. An '@'
+  // here can be part of the provider's ID rather than an auth selector.
+  return modelId.trim();
 }
 
 export function readModelCooldown(

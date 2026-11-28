@@ -186,7 +186,7 @@ describe("persisted auth profile boundary", () => {
           [id]: {
             cooldownUntil: now + 400,
             cooldownReason: "rate_limit",
-            cooldownModel: "long",
+            cooldownModel: "reader@variant",
             blockedUntil: now + 700,
             blockedReason: "subscription_limit",
             blockedModel: "quota",
@@ -207,7 +207,7 @@ describe("persisted auth profile boundary", () => {
     expect(runtimeAuthMetadataState(reloaded)).not.toEqual(runtimeAuthMetadataState(store));
     expect(resolveAuthStoreReadOnlyValidUntil(reloaded, now + 200)).toBe(now + 400);
     expect(
-      ["short", "long", "quota", "retired", "invalid", "healthy"].map((model) =>
+      ["short", "reader@variant", "quota", "retired", "invalid", "reader"].map((model) =>
         isProfileInCooldown(reloaded, id, now + 200, model),
       ),
     ).toEqual([false, true, true, false, false, false]);

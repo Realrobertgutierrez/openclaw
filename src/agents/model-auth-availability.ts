@@ -396,8 +396,7 @@ export function createModelAuthAvailabilityResolver(
     });
   };
   const profileInCooldown = (profileId: string, target: AuthTarget) => {
-    const cooldownModel = target.modelId ? splitTrailingAuthProfile(target.modelId).model : null;
-    return isProfileInCooldown(store, profileId, now, cooldownModel);
+    return isProfileInCooldown(store, profileId, now, target.modelId ?? null);
   };
   const hasPermanentAuthFailure = (stats: ProfileUsageStats | undefined) =>
     stats?.disabledReason === "auth_permanent" && isActiveUnusableWindow(stats.disabledUntil, now);
@@ -623,7 +622,7 @@ export function createModelAuthAvailabilityResolver(
   ): AuthSourceEvaluation => {
     // Selection rejects the entire cooling tier. Its first/preferred profile
     // need not recover first; invalid or permanently rejected credentials cannot supply a retry time.
-    const model = target.modelId ? splitTrailingAuthProfile(target.modelId).model : null;
+    const model = target.modelId ?? null;
     const retryTimes = profiles.flatMap((profile) => {
       if (profile.readiness === "unavailable" || profile.cooldown !== "active") {
         return [];

@@ -84,7 +84,7 @@ it.each(["agent", "shared-state"] as const)(
     const now = Date.now();
     for (const [modelId, retryAfterMs] of [
       ["long", 45_000],
-      ["short", 20_000],
+      ["reader@variant", 20_000],
     ] as const) {
       transact(() =>
         recordAuthProfileUsageInDatabase(database, databasePath, kind, {
@@ -112,19 +112,21 @@ it.each(["agent", "shared-state"] as const)(
             ...input.reduction,
             observedAt: now + 5_000,
             reason: "rate_limit",
-            modelId: "short",
+            modelId: "reader@variant",
             retryAfterMs,
           },
         }),
       );
+    expect(isProfileInCooldown(readStore(), profileId, now + 10_000, "reader")).toBe(false);
     expect(confirmShortThrottle(15_000)?.publication.selectionChanged).toBe(false);
-    expect(readStore().usageStats?.[profileId]?.modelCooldowns?.short).toMatchObject({
+    expect(readStore().usageStats?.[profileId]?.modelCooldowns?.["reader@variant"]).toMatchObject({
       observedAt: now + 5_000,
       until: now + 20_000,
     });
     expect(confirmShortThrottle(20_000)?.publication.selectionChanged).toBe(true);
-    expect(readStore().usageStats?.[profileId]?.modelCooldowns?.short?.until).toBe(now + 25_000);
-    expect(isProfileInCooldown(readStore(), profileId, now + 10_000, "healthy")).toBe(false);
+    expect(readStore().usageStats?.[profileId]?.modelCooldowns?.["reader@variant"]?.until).toBe(
+      now + 25_000,
+    );
     transact(() =>
       recordAuthProfileUsageInDatabase(database, databasePath, kind, {
         ...input,
@@ -133,15 +135,15 @@ it.each(["agent", "shared-state"] as const)(
           kind: "success",
           expectedProfile: credential,
           lastUsed: now,
-          modelId: "healthy",
+          modelId: "reader",
         },
       }),
     );
     const store = readStore();
     expect(store.usageStats?.[profileId]?.lastUsed).toBe(now);
-    expect(isProfileInCooldown(store, profileId, now + 10_000, "healthy")).toBe(false);
-    expect(isProfileInCooldown(store, profileId, now + 10_000, "short")).toBe(true);
-    expect(isProfileInCooldown(store, profileId, now + 30_000, "short")).toBe(false);
+    expect(isProfileInCooldown(store, profileId, now + 10_000, "reader")).toBe(false);
+    expect(isProfileInCooldown(store, profileId, now + 10_000, "reader@variant")).toBe(true);
+    expect(isProfileInCooldown(store, profileId, now + 30_000, "reader@variant")).toBe(false);
     expect(isProfileInCooldown(store, profileId, now + 30_000, "long")).toBe(true);
     const table = kind === "agent" ? "auth_profile_state" : "config_machine_state";
     const column = kind === "agent" ? "state_json" : "value_json";

@@ -25,7 +25,6 @@ import {
 import { isProfileInCooldown } from "../auth-profiles/usage.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
-import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { authProfilesLog } from "./constants.js";
@@ -584,7 +583,7 @@ export async function resolveSessionAuthSelection(params: {
   isNewSession: boolean;
   requesterProfileId?: string;
 }): Promise<SessionAuthSelection | undefined> {
-  const modelId = splitTrailingAuthProfile(params.modelId).model;
+  const { modelId } = params;
   const cfg = resolveModelProviderAuthConfig({
     config: params.cfg,
     provider: params.provider,
