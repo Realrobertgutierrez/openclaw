@@ -9,6 +9,7 @@ import {
   markInlineProviderApiKeyFailure,
 } from "../../auth-profiles.js";
 import { revokeRuntimeAuthMaterializations } from "../../auth-profiles/runtime-materializations.js";
+import { isNativeAccountLimitFailure } from "../../auth-profiles/usage.js";
 import {
   FailoverError,
   resolveFailoverReasonFromError,
@@ -378,6 +379,13 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const rateLimit = retry.reason === "rate_limit";
+      if (
+        rateLimit &&
+        isNativeAccountLimitFailure(retry.promptError, preparedRuntime.snapshot().lastProfileId)
+      ) {
+        recordDecision("rejected", "non_transient");
+        return false;
+      }
       sharedTpmFallback =
         rateLimit &&
         fallbackConfigured &&

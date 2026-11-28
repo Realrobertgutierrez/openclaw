@@ -65,6 +65,18 @@ import { withAuthProfileUsage } from "./usage-write.js";
 const authProfileUsageLog = createSubsystemLogger("agent/embedded");
 // Only the exact native error for the same credential carries the account scope.
 const nativeAccountLimitFailures = new WeakMap<Error, string>();
+
+export function isNativeAccountLimitFailure(
+  error: unknown,
+  profileId: string | undefined,
+): boolean {
+  return (
+    profileId !== undefined &&
+    error instanceof Error &&
+    nativeAccountLimitFailures.get(error) === profileId
+  );
+}
+
 export {
   clearExpiredCooldowns,
   getSoonestCooldownExpiry,
@@ -596,9 +608,7 @@ export async function markAuthProfileFailure(params: {
   if (
     !profile ||
     profile.setup?.replacement ||
-    (reason === "rate_limit" &&
-      params.promptError instanceof Error &&
-      nativeAccountLimitFailures.get(params.promptError) === profileId) ||
+    (reason === "rate_limit" && isNativeAccountLimitFailure(params.promptError, profileId)) ||
     isRetiredLocalCooldownReason(reason) ||
     isAuthCooldownBypassedForProvider(profile.provider, reason)
   ) {

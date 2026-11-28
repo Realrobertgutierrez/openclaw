@@ -25,6 +25,7 @@ import {
   markInlineProviderApiKeyFailure as markInlineFailure,
   resolveInlineProviderApiKeyUsageId as inlineUsageId,
 } from "./auth-profiles/usage.js";
+import { createRetryController } from "./embedded-agent-runner/run/failover-retry-controller.test-support.js";
 
 vi.mock("./cli-credentials.js", () => ({
   readCodexCliCredentialsCached: () => null,
@@ -82,6 +83,29 @@ it("keeps the account quota and a separate same-model throttle independent", asy
     observedAt: now,
     accountLimitError,
   });
+  const abort = new AbortController();
+  const onRetry = vi.fn(() => abort.abort(new Error("settled account quota must not retry")));
+  const controller = createRetryController({
+    agentDir: auth.agentDir,
+    runParams: { abortSignal: abort.signal },
+    runtime: {
+      profileFailureStore: auth.store,
+      snapshot: () => ({
+        lastProfileId: profileId,
+        pluginHarnessOwnsTransport: true,
+        agentHarness: { id: "native" },
+      }),
+    },
+  });
+  await expect(
+    controller.maybeRetryTransient({
+      reason: "rate_limit",
+      promptError: accountLimitError,
+      onRetry,
+    }),
+  ).resolves.toBe(false);
+  expect(onRetry).not.toHaveBeenCalled();
+
   await markFailure({ ...throttle, retryAfterMs: 10_000, promptError: new Error(message) });
   await markFailure({ ...throttle, retryAfterMs: 30_000, promptError: accountLimitError });
 
