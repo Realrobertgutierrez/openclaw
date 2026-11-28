@@ -168,14 +168,12 @@ export function mergeCodexRateLimitsUpdate(
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   const ordinaryObservation =
     limitId === "codex" &&
-    ((typeof update.rateLimitReachedType === "string" &&
-      update.rateLimitReachedType.trim() !== "") ||
-      [update.primary, update.secondary].some(
-        (window) =>
-          isJsonObject(window) &&
-          (typeof window.usedPercent === "number" ||
-            (typeof window.resetsAt === "number" && window.resetsAt > 0)),
-      ));
+    [update.primary, update.secondary].some(
+      (window) =>
+        isJsonObject(window) &&
+        (typeof window.usedPercent === "number" ||
+          (typeof window.resetsAt === "number" && window.resetsAt > 0)),
+    );
   const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId, ordinaryObservation);
   rateLimitsByClient.set(client, {
     value: valueNow,
@@ -184,7 +182,7 @@ export function mergeCodexRateLimitsUpdate(
     spendControlReached,
     spendControlObservedAt:
       reportedSpendControlReached === undefined ? currentState?.spendControlObservedAt : now,
-    // Metadata, spending status and supplemental meters do not settle account timing.
+    // Metadata, reached type, spending status and supplemental meters do not settle timing.
     accountObservation: ordinaryObservation
       ? { value: valueNow, observedAt: now, spendControlReached, reportedSpendControlReached }
       : currentState?.accountObservation,
@@ -242,7 +240,7 @@ function mergeRateLimitUpdate(
   if (limitId === "codex" && !ordinaryObservation) {
     for (const key of ["primary", "secondary", "rateLimitReachedType"] as const) {
       const previous = currentForLimit?.[key];
-      if (previous !== undefined) {
+      if (previous !== undefined && (key !== "rateLimitReachedType" || merged[key] == null)) {
         merged[key] = previous;
       }
     }
