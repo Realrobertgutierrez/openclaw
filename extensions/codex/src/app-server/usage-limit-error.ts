@@ -12,7 +12,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
-  readCodexRateLimitsRevision,
+  captureCodexRateLimitCheckpoint,
   readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
   rememberCodexInlineSpendControl,
@@ -83,7 +83,7 @@ type CodexUsageLimitErrorSource = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  priorRateLimits?: readonly JsonValue[];
+  priorRateLimits?: readonly (JsonValue | undefined)[];
   // A captured absence is also authoritative; account refresh only updates guidance and quota.
   nativeRateLimitReachedType: string | undefined;
   rateLimitsForProfile?: CodexRateLimitObservation;
@@ -413,10 +413,7 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
     return undefined;
   }
   // The backend can sample quota before the app-server's read reply arrives.
-  const checkpoint = {
-    revision: readCodexRateLimitsRevision(params.client),
-    requestedAt: Date.now(),
-  };
+  const checkpoint = captureCodexRateLimitCheckpoint();
   try {
     const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
       timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
@@ -473,9 +470,8 @@ function readCodexTurnStartUsageLimitErrorSource(
     nativeRateLimitReachedType: readCodexRateLimitReachedType(
       errorPayload.rateLimits ?? cached?.value,
     ),
-    rateLimits: newerAccount ? cached?.value : (errorPayload.rateLimits ?? cached?.value),
-    priorRateLimits:
-      newerAccount && errorPayload.rateLimits !== undefined ? [errorPayload.rateLimits] : undefined,
+    rateLimits: newerAccount?.value ?? errorPayload.rateLimits ?? cached?.value,
+    priorRateLimits: newerAccount ? [cached?.value, errorPayload.rateLimits] : undefined,
     rateLimitsForProfile: newerAccount
       ? {
           ...newerAccount,

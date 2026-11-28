@@ -15,22 +15,30 @@ export type CodexRateLimitObservation = {
   reportedSpendControlReached?: boolean;
   confirmedAccountCapacity?: true;
 };
-export type CodexTurnRateLimitCheckpoint = { revision: number; requestedAt: number };
+export type CodexTurnRateLimitCheckpoint = { order: number; requestedAt: number };
 
 type CodexRateLimitCacheState = {
   value?: JsonValue;
   updatedAtMs: number;
-  revision: number;
   accountObservation?: CodexRateLimitObservation;
+  accountObservationOrder?: number;
   spendControlReached?: boolean;
-  spendControlObservedAt?: number;
+  spendControlOrder?: number;
 };
 
 // The physical client has one notification observer even across same-build module copies.
 const rateLimitsByClient = defineCodexBuildState(
-  "openclaw.codexAppServerRateLimits",
+  "openclaw.codexAppServerQuotaObservations",
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
 )();
+const observationOrder = defineCodexBuildState("openclaw.codexAppServerQuotaOrder", () => ({
+  value: 0,
+}))();
+
+/** Order by dispatch or notification, including events in the same millisecond. */
+export function captureCodexRateLimitCheckpoint(): CodexTurnRateLimitCheckpoint {
+  return { order: ++observationOrder.value, requestedAt: Date.now() };
+}
 
 /** Keep explicit inline spending evidence without promoting its windows to a new account read. */
 export function rememberCodexInlineSpendControl(
@@ -39,20 +47,13 @@ export function rememberCodexInlineSpendControl(
   checkpoint: CodexTurnRateLimitCheckpoint,
 ): boolean | undefined {
   const current = readRecentCodexRateLimitState(client);
-  if (
-    selectCodexTurnAccountObservation(current, checkpoint)?.reportedSpendControlReached !==
-      undefined ||
-    (current?.spendControlObservedAt ?? -1) > checkpoint.requestedAt
-  ) {
+  if ((current?.spendControlOrder ?? 0) > checkpoint.order) {
     return current?.spendControlReached;
   }
   rateLimitsByClient.set(client, {
-    value: current?.value,
-    updatedAtMs: current?.updatedAtMs ?? Date.now(),
-    revision: readCodexRateLimitsRevision(client),
-    accountObservation: current?.accountObservation,
+    ...(current ?? { updatedAtMs: Date.now() }),
     spendControlReached: reached,
-    spendControlObservedAt: checkpoint.requestedAt,
+    spendControlOrder: checkpoint.order,
   });
   return reached;
 }
@@ -67,13 +68,12 @@ export function selectCodexTurnAccountObservation(
     !state ||
     !checkpoint ||
     !observation ||
-    state.revision <= checkpoint.revision ||
-    observation.observedAt < checkpoint.requestedAt
+    (state.accountObservationOrder ?? 0) <= checkpoint.order
   ) {
     return undefined;
   }
-  // A newer spending-only report does not replace the measured window.
-  return (state.spendControlObservedAt ?? -1) > observation.observedAt
+  // Spending evidence since dispatch is independent of the measured window.
+  return (state.spendControlOrder ?? 0) > checkpoint.order
     ? {
         ...observation,
         spendControlReached: state.spendControlReached,
@@ -86,15 +86,12 @@ export function selectCodexTurnAccountObservation(
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
-  checkpoint: CodexTurnRateLimitCheckpoint = {
-    revision: readCodexRateLimitsRevision(client),
-    requestedAt: Date.now(),
-  },
+  checkpoint = captureCodexRateLimitCheckpoint(),
 ): CodexRateLimitObservation | undefined {
   const currentState = rateLimitsByClient.get(client);
   const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint);
   const newerSpendControl =
-    (currentState?.spendControlObservedAt ?? -1) > checkpoint.requestedAt
+    (currentState?.spendControlOrder ?? 0) > checkpoint.order
       ? currentState?.spendControlReached
       : undefined;
   const replySpendControl = readCodexAccountSpendControlReached(value);
@@ -110,7 +107,7 @@ export function rememberCodexRateLimitsRead(
       rateLimitsByClient.set(client, {
         ...currentState,
         spendControlReached: replySpendControl,
-        spendControlObservedAt: checkpoint.requestedAt,
+        spendControlOrder: checkpoint.order,
       });
     }
     return reportedSpendControlReached === undefined
@@ -136,13 +133,13 @@ export function rememberCodexRateLimitsRead(
   rateLimitsByClient.set(client, {
     value,
     updatedAtMs: Date.now(),
-    revision: (currentState?.revision ?? 0) + Number(hasAccount),
     accountObservation: hasAccount ? observation : undefined,
+    accountObservationOrder: hasAccount ? checkpoint.order : undefined,
     spendControlReached,
-    spendControlObservedAt:
+    spendControlOrder:
       newerSpendControl !== undefined || reportedSpendControlReached === undefined
-        ? currentState?.spendControlObservedAt
-        : checkpoint.requestedAt,
+        ? currentState?.spendControlOrder
+        : checkpoint.order,
   });
   return observation;
 }
@@ -159,7 +156,7 @@ export function mergeCodexRateLimitsUpdate(
   }
   const currentState = rateLimitsByClient.get(client);
   const limitId = resolveCodexRateLimitId(update);
-  const now = Date.now();
+  const { order, requestedAt: now } = captureCodexRateLimitCheckpoint();
   // Sparse notifications and reads omit this field when its state is unavailable.
   const reportedSpendControlReached =
     limitId === "codex" && typeof update.spendControlReached === "boolean"
@@ -178,20 +175,15 @@ export function mergeCodexRateLimitsUpdate(
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
-    revision: (currentState?.revision ?? 0) + Number(ordinaryObservation),
     spendControlReached,
-    spendControlObservedAt:
-      reportedSpendControlReached === undefined ? currentState?.spendControlObservedAt : now,
+    spendControlOrder:
+      reportedSpendControlReached === undefined ? currentState?.spendControlOrder : order,
     // Metadata, reached type, spending status and supplemental meters do not settle timing.
     accountObservation: ordinaryObservation
       ? { value: valueNow, observedAt: now, spendControlReached, reportedSpendControlReached }
       : currentState?.accountObservation,
+    accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
   });
-}
-
-/** Marker used to trust only primary Codex updates from one turn startup. */
-export function readCodexRateLimitsRevision(client: CodexAppServerClient): number {
-  return rateLimitsByClient.get(client)?.revision ?? 0;
 }
 
 /** Reads one physical client's cached rate-limit payload within the max-age window. */
@@ -238,9 +230,9 @@ function mergeRateLimitUpdate(
     }
   }
   if (limitId === "codex" && !ordinaryObservation) {
-    for (const key of ["primary", "secondary", "rateLimitReachedType"] as const) {
+    for (const key of ["primary", "secondary"] as const) {
       const previous = currentForLimit?.[key];
-      if (previous !== undefined && (key !== "rateLimitReachedType" || merged[key] == null)) {
+      if (previous !== undefined) {
         merged[key] = previous;
       }
     }

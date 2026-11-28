@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import {
+  captureCodexRateLimitCheckpoint,
   mergeCodexRateLimitsUpdate,
-  readCodexRateLimitsRevision,
   readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
@@ -44,15 +44,19 @@ it("shares snapshots across module copies while isolating clients and expiring o
   const now = vi.spyOn(Date, "now").mockReturnValue(100);
   const first = clientIdentity();
   const second = clientIdentity();
-  expect(readCodexRateLimitsRevision(first)).toBe(0);
+  const checkpoint = captureCodexRateLimitCheckpoint();
   rememberCodexRateLimitsRead(first, { rateLimits: { limitId: "codex" } });
   now.mockReturnValue(200);
   rememberCodexRateLimitsRead(second, { rateLimits: { limitId: "codex_other" } });
   vi.resetModules();
   const copy = await import("./rate-limit-cache.js");
-  for (const read of [readCodexRateLimitsRevision, copy.readCodexRateLimitsRevision]) {
-    expect([first, second].map(read)).toEqual([1, 0]);
-  }
+  expect(
+    copy.selectCodexTurnAccountObservation(copy.readRecentCodexRateLimitState(first), checkpoint)
+      ?.value,
+  ).toEqual({ rateLimits: { limitId: "codex" } });
+  expect(
+    copy.selectCodexTurnAccountObservation(copy.readRecentCodexRateLimitState(second), checkpoint),
+  ).toBeUndefined();
 
   now.mockReturnValue(600_099);
   expect([first, second].map((client) => readRecentCodexRateLimits(client))).toEqual([
@@ -94,8 +98,6 @@ it("merges sparse rolling updates without clearing account metadata", () => {
       rateLimits: snapshot(limitId, usedPercent),
     });
   }
-  expect(readCodexRateLimitsRevision(client)).toBe(2);
-
   const mergedCodexSnapshot = { ...snapshot("codex", 90), ...account };
   expect(readRecentCodexRateLimits(client)).toEqual({
     rateLimits: mergedCodexSnapshot,
@@ -136,12 +138,13 @@ it("retains explicit ordinary spending status across sparse reads and notificati
 });
 
 it("does not replace a newer ordinary update with an older account read", () => {
-  const now = vi.spyOn(Date, "now").mockReturnValue(200);
+  const now = vi.spyOn(Date, "now").mockReturnValue(100);
   const client = clientIdentity();
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  now.mockReturnValue(200);
   const fresh = { rateLimits: snapshot("codex", 45) };
   mergeCodexRateLimitsUpdate(client, fresh);
   now.mockReturnValue(300);
-  const checkpoint = { revision: 0, requestedAt: 100 };
   const accepted = rememberCodexRateLimitsRead(
     client,
     { rateLimits: snapshot("codex", 100) },
@@ -188,10 +191,7 @@ it.each([true, false])(
           },
           "turn/start",
         ),
-        rateLimitsBeforeTurnStart: {
-          revision: readCodexRateLimitsRevision(client),
-          requestedAt: now,
-        },
+        rateLimitsBeforeTurnStart: captureCodexRateLimitCheckpoint(),
       });
       expect(failure?.message).toContain(message);
       expect(failure?.message.includes("Next reset")).toBe(!reached);
@@ -202,6 +202,7 @@ it.each([true, false])(
 
 it.each([
   ["spending-only", true, { spendControlReached: false }],
+  ["same-tick spending-only", true, { spendControlReached: false }],
   [
     "metadata-only",
     false,
@@ -209,25 +210,33 @@ it.each([
   ],
 ] as const)(
   "keeps quota timing from an in-flight read after a %s notification",
-  (_kind, initial, notification) => {
+  (kind, initial, notification) => {
     const now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const client = clientIdentity();
     rememberCodexRateLimitsRead(client, {
       rateLimits: { ...snapshot("codex", 45), spendControlReached: initial },
     });
-    const checkpoint = { revision: readCodexRateLimitsRevision(client), requestedAt: now };
-    clock.mockReturnValue(now + 1);
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    clock.mockReturnValue(now + Number(kind !== "same-tick spending-only"));
     mergeCodexRateLimitsUpdate(client, { rateLimits: notification });
     expect(readRecentCodexRateLimits(client)).toHaveProperty("rateLimits.primary.usedPercent", 45);
     const resetsAt = now / 1_000 + 120;
     const read = rememberCodexRateLimitsRead(
       client,
-      { rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt } } },
+      {
+        rateLimits: {
+          limitId: "codex",
+          primary: { usedPercent: 100, resetsAt },
+          ...(kind === "same-tick spending-only" ? { spendControlReached: true } : {}),
+        },
+      },
       checkpoint,
     );
     expect(read?.spendControlReached).toBe(false);
-    expect(resolveCodexAccountUsageLimitResetAtMs(read?.value, now)).toBe(resetsAt * 1_000);
+    expect(
+      resolveCodexAccountUsageLimitResetAtMs(read?.value, now, read?.spendControlReached),
+    ).toBe(resetsAt * 1_000);
   },
 );
 
@@ -236,7 +245,7 @@ it("retains an explicit read spending cap when a newer window omits spending sta
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const client = clientIdentity();
   rememberCodexRateLimitsRead(client, { rateLimits: { spendControlReached: false } });
-  const checkpoint = { revision: readCodexRateLimitsRevision(client), requestedAt: now };
+  const checkpoint = captureCodexRateLimitCheckpoint();
   clock.mockReturnValue(now + 1);
   const resetsAt = now / 1_000 + 120;
   mergeCodexRateLimitsUpdate(client, {
@@ -255,20 +264,30 @@ it("retains an explicit read spending cap when a newer window omits spending sta
   expect(resolveCodexAccountUsageLimitResetAtMs(observation?.value, now)).toBe(resetsAt * 1_000);
 });
 
-it.each([undefined, 120])(
-  "keeps startup failure cause and inline timing (%s) separate from a newer cause-only notice",
-  async (resetSeconds) => {
+it.each(["untimed inline", "timed inline", "timed notification", "cleared cause"] as const)(
+  "keeps the startup failure separate from a cause-only notice: %s",
+  async (scenario) => {
     const now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const client = Object.assign(clientIdentity(), {
       request: vi.fn().mockRejectedValue(new Error("quota read unavailable")),
     });
-    const checkpoint = { revision: readCodexRateLimitsRevision(client), requestedAt: now };
+    const checkpoint = captureCodexRateLimitCheckpoint();
     clock.mockReturnValue(now + 1);
+    const resetsAt = now / 1_000 + 120;
+    if (scenario === "timed notification") {
+      mergeCodexRateLimitsUpdate(client, {
+        rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt } },
+      });
+    }
     mergeCodexRateLimitsUpdate(client, {
       rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
     });
-    const resetsAt = resetSeconds === undefined ? undefined : now / 1_000 + resetSeconds;
+    if (scenario === "cleared cause") {
+      mergeCodexRateLimitsUpdate(client, {
+        rateLimits: { limitId: "codex", rateLimitReachedType: null, planType: "pro" },
+      });
+    }
     const message = "You've reached your usage limit. Try again in 30 seconds.";
     const failure = await resolveCodexTurnStartError({
       client,
@@ -280,12 +299,19 @@ it.each([undefined, 120])(
           data: {
             message,
             codexErrorInfo: "usageLimitExceeded",
-            rateLimits: {
-              rateLimits: {
-                limitId: "codex",
-                primary: { usedPercent: 100, ...(resetsAt ? { resetsAt } : {}) },
-              },
-            },
+            ...(scenario !== "cleared cause"
+              ? {
+                  rateLimits: {
+                    rateLimits: {
+                      limitId: "codex",
+                      primary: {
+                        usedPercent: 100,
+                        ...(scenario === "timed inline" ? { resetsAt } : {}),
+                      },
+                    },
+                  },
+                }
+              : {}),
           },
         },
         "turn/start",
@@ -294,12 +320,14 @@ it.each([undefined, 120])(
     });
     expect(failure?.message).toContain(message);
     expect(failure?.promptError).toMatchObject({ status: 429, code: undefined });
+    const timed = scenario === "timed inline" || scenario === "timed notification";
+    expect(failure?.message.includes("Next reset in 2 minutes")).toBe(timed);
     expect(resolveCodexAccountUsageLimitResetAtMs(failure?.rateLimitsForProfile?.value, now)).toBe(
-      resetsAt === undefined ? undefined : resetsAt * 1_000,
+      timed ? resetsAt * 1_000 : undefined,
     );
     expect(readRecentCodexRateLimits(client)).toHaveProperty(
       "rateLimits.rateLimitReachedType",
-      "workspace_owner_credits_depleted",
+      scenario === "cleared cause" ? null : "workspace_owner_credits_depleted",
     );
   },
 );
@@ -373,7 +401,6 @@ it("keeps ordinary exhaustion when a sparse Reserve notification follows it", ()
   expect(resolveCodexAccountUsageLimitResetAtMs(state?.accountObservation?.value, now)).toBe(
     ordinaryReset * 1_000,
   );
-  expect(readCodexRateLimitsRevision(client)).toBe(1);
   expect(state?.value).toHaveProperty(
     ["rateLimitsByLimitId", "gpt-reserve", "primary", "resetsAt"],
     ordinaryReset + 600,

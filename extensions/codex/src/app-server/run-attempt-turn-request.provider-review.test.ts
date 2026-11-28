@@ -38,7 +38,6 @@ vi.mock("./inference-routing.js", () => ({ getCodexInferenceThread: () => undefi
 vi.mock("./protocol-validators.js", () => ({
   assertCodexTurnStartResponse: (response: unknown) => response,
 }));
-vi.mock("./rate-limit-cache.js", () => ({ readCodexRateLimitsRevision: () => 0 }));
 vi.mock("./run-attempt-lifecycle.js", () => ({
   emitCodexAppServerEvent: vi.fn(),
   withCodexAppServerFastModeServiceTier: (value: unknown) => value,

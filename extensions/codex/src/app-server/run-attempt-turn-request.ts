@@ -28,7 +28,7 @@ import { listAllCodexAppServerModels } from "./models.js";
 import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
-import { readCodexRateLimitsRevision } from "./rate-limit-cache.js";
+import { captureCodexRateLimitCheckpoint } from "./rate-limit-cache.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import {
   emitCodexAppServerEvent,
@@ -401,10 +401,7 @@ export async function prepareCodexAttemptTurnRequest(
           builtPrompt.slice(promptInputRange.end);
         await recorder.captureModelPromptProjection(text, assertTurnCurrent);
       }
-      state.rateLimitsBeforeLastTurnStart = {
-        revision: readCodexRateLimitsRevision(turnClient),
-        requestedAt: Date.now(),
-      };
+      state.rateLimitsBeforeLastTurnStart = captureCodexRateLimitCheckpoint();
       const startedTurn = assertCodexTurnStartResponse(
         await turnClient.request("turn/start", turnStartParams, {
           timeoutMs: params.timeoutMs,

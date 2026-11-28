@@ -12,7 +12,10 @@ import { describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import type { JsonValue } from "./protocol.js";
 import { turnCompleted } from "./protocol.test-helpers.js";
-import { rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
+import {
+  captureCodexRateLimitCheckpoint,
+  rememberCodexRateLimitsRead,
+} from "./rate-limit-cache.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   createTestParams,
@@ -29,9 +32,8 @@ type Result = Awaited<ReturnType<typeof runCodexAppServerAttempt>>;
 function expectUsageLimitPromptError(result: Result): Error & { status: 429 } {
   const value = readAttemptTerminal(result).promptError;
   expect(value).toBeInstanceOf(Error);
-  const error = value as Error & { status?: unknown };
-  expect(error.status).toBe(429);
-  return error as Error & { status: 429 };
+  expect(value).toMatchObject({ status: 429 });
+  return value as Error & { status: 429 };
 }
 
 function createUsageParams(agentDirectory?: string) {
@@ -153,10 +155,10 @@ export function registerCodexUsageLimitTests() {
         },
       });
       await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: { message } }));
-      const result = await run;
+      const { lastAssistant } = await run;
       const expected =
         "The deployment rejected this model request. Ask the administrator to check the model access policy and request settings.";
-      expect(result.lastAssistant).toMatchObject({
+      expect(lastAssistant).toMatchObject({
         stopReason: "error",
         errorCode: "model_request_policy_denied",
         errorMessage: expected,
@@ -174,7 +176,7 @@ export function registerCodexUsageLimitTests() {
         }),
       );
       expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
-      expect(JSON.stringify(result.lastAssistant)).not.toContain("PRIVATE");
+      expect(JSON.stringify(lastAssistant)).not.toContain("PRIVATE");
     });
 
     it.each([
@@ -552,10 +554,7 @@ export function registerCodexUsageLimitTests() {
       await waitForRequest(harness, run, "turn/start");
       await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: usageError }));
 
-      const result = await run;
-
-      const promptError = expectResetError(result);
-      expect(promptError.message).not.toContain("Codex did not return a reset time");
+      expectResetError(await run);
       expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
         resetsAt * 1000,
       );
@@ -565,13 +564,14 @@ export function registerCodexUsageLimitTests() {
     it.each(["startup", "streamed"] as const)(
       "refreshes after earlier-turn exhaustion arrives late in %s",
       async (phase) => {
-        const now = Date.now();
-        const resetsAt = Math.ceil(now / 1000) + 120;
+        const earlierRead = captureCodexRateLimitCheckpoint();
+        const resetsAt = Math.ceil(earlierRead.requestedAt / 1000) + 120;
         const settleOldRead = () =>
-          rememberCodexRateLimitsRead(harness.client, rateLimitsUpdated(resetsAt).params, {
-            revision: 0,
-            requestedAt: now - 5_000,
-          });
+          rememberCodexRateLimitsRead(
+            harness.client,
+            rateLimitsUpdated(resetsAt).params,
+            earlierRead,
+          );
         const harness: Harness = createStartedThreadHarness(async (method) => {
           if (method === "turn/start" && phase === "startup") {
             settleOldRead();
@@ -713,9 +713,7 @@ export function registerCodexUsageLimitTests() {
         await harness.notify(rateLimitsUpdated(resetsAt));
         await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error }));
 
-        const result = await run;
-
-        expect(expectUsageLimitPromptError(result).message).toContain(
+        expect(expectUsageLimitPromptError(await run).message).toContain(
           blocked ? "Next reset in" : error.message,
         );
         expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
