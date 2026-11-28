@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
+import type { JsonObject } from "./protocol.js";
 import {
   captureCodexRateLimitCheckpoint,
   mergeCodexRateLimitsUpdate,
@@ -592,6 +593,67 @@ it.each([
     if (untimedDuringRead || strongerDuringRead) {
       expect(result?.rateLimitsForProfile?.minimumResetOnly).toBe(true);
       expect(result?.message).not.toContain("Next reset in");
+    }
+  },
+);
+
+it.each(["separate meters", "inline exhaustion", "sparse capacity notice"] as const)(
+  "settles only evidenced account quota after %s",
+  async (scenario) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const primary = { usedPercent: 100, resetsAt: now / 1000 + 300 };
+    const untimed = { usedPercent: 100 };
+    const bound = {
+      rateLimits: { limitId: "codex", primary: { ...primary, resetsAt: now / 1000 + 360 } },
+    };
+    const client = Object.assign(clientIdentity(), {
+      request: vi.fn(async () => {
+        if (scenario === "sparse capacity notice") {
+          mergeCodexRateLimitsUpdate(client, { rateLimits: { primary: { usedPercent: 20 } } });
+          throw new Error("account rate-limit read timed out");
+        }
+        return scenario === "inline exhaustion" ? bound : { rateLimits: { planType: "pro" } };
+      }),
+    });
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    if (scenario === "separate meters") {
+      const notices: JsonObject[] = [
+        { primary: untimed },
+        { secondary: untimed },
+        { secondary: { ...untimed, resetsAt: now / 1000 + 120 } },
+      ];
+      for (const rateLimits of notices) {
+        mergeCodexRateLimitsUpdate(client, { rateLimits });
+      }
+    }
+    const result = await resolveCodexTurnStartError({
+      client,
+      model: "chat",
+      rateLimitsBeforeTurnStart: checkpoint,
+      error: new CodexAppServerRpcError(
+        {
+          code: -32603,
+          message: "Quota exhausted.",
+          data: {
+            codexErrorInfo: "usageLimitExceeded",
+            ...(scenario === "inline exhaustion"
+              ? { rateLimits: { rateLimits: { limitId: "codex", primary, secondary: untimed } } }
+              : {}),
+          },
+        },
+        "turn/start",
+      ),
+    });
+    expect(client.request).toHaveBeenCalledOnce();
+    expect(result?.message).not.toMatch(/Next reset in|does not report an exhausted limit/);
+    expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+    if (scenario === "sparse capacity notice") {
+      expect(result?.message).toContain("could not determine a reset time");
+    } else {
+      const minutes = scenario === "separate meters" ? 2 : 6;
+      expect(result?.message).toContain("Wait at least " + minutes + " minutes");
+      expect(result?.rateLimitsForProfile?.minimumResetOnly).toBe(true);
     }
   },
 );

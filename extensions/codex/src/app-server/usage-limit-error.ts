@@ -24,7 +24,8 @@ import {
 import {
   confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
-  hasUntimedCodexAccountExhaustion,
+  isUntimedCodexAccountWindow,
+  readCodexAccountWindows,
   formatCodexUsageLimitErrorMessage,
   readCodexAccountSpendControlReached,
   readCodexRateLimitReachedType,
@@ -416,7 +417,9 @@ async function refreshCodexUsageLimitError(params: {
     !refreshSettles &&
     (initialObservation?.minimumResetOnly ||
       refreshed?.minimumResetOnly ||
-      (refreshed && hasUntimedCodexAccountExhaustion(refreshed.value)))
+      [initialObservation?.value, refreshed?.value].some((value) =>
+        readCodexAccountWindows(value).some(({ window }) => isUntimedCodexAccountWindow(window)),
+      ))
       ? { ...selected, minimumResetOnly: true as const }
       : selected;
   const reserve = readRecentCodexRateLimitState(params.client)?.reserveNotification;
@@ -431,7 +434,7 @@ async function refreshCodexUsageLimitError(params: {
       params.source.rateLimits,
     ],
     knownSpendControlReached,
-    rateLimitsAuthoritative: refreshed !== undefined && !keepInitial,
+    rateLimitsAuthoritative: !keepInitial && confirmedCapacity === true,
     minimumResetOnly: settledObservation?.minimumResetOnly,
   });
   if (!message) {

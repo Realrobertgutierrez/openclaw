@@ -12,18 +12,11 @@ export function hasWeeklyResetGap(primaryResetMs: number | undefined, secondaryR
   );
 }
 
+const CODEX_RETRY_ADVICE =
+  /\b(?:please\s+)?try again\s+((?:(?:at|in)\s+[^.!?\n]+|tomorrow\b[^.!?\n]*))(?:[.!?]|$)/iu;
+
 export function extractCodexRetryHint(message: string | undefined): string | undefined {
-  if (!message) {
-    return undefined;
-  }
-  const tryAgainAt = /\btry again\s+(at\s+[^.!?\n]+)(?:[.!?]|$)/iu.exec(message);
-  if (tryAgainAt?.[1]) {
-    return tryAgainAt[1].trim();
-  }
-  const tryAgainRelative = /\btry again\s+((?:tomorrow|in\s+[^.!?\n]+)[^.!?\n]*)(?:[.!?]|$)/iu.exec(
-    message,
-  );
-  return tryAgainRelative?.[1]?.trim();
+  return message?.match(CODEX_RETRY_ADVICE)?.[1]?.trim();
 }
 
 /** Render the measured wait without turning a lower bound into a promise. */
@@ -37,8 +30,10 @@ export function formatCodexQuotaRetryGuidance(params: {
   const { message, nextResetAt, minimumResetAt, blockingReason, nowMs } = params;
   const codexRetryHint = extractCodexRetryHint(message);
   const parts = ["Codex reported a usage or quota limit."];
-  if (message && !(minimumResetAt !== undefined && codexRetryHint)) {
-    parts.push(message);
+  const explanation =
+    minimumResetAt === undefined ? message : message?.replace(CODEX_RETRY_ADVICE, "").trim();
+  if (explanation) {
+    parts.push(explanation);
   }
   let recoveryAction = "Check the active account's usage and billing details";
   if (minimumResetAt !== undefined) {

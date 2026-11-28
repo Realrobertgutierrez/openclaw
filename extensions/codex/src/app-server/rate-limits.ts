@@ -79,7 +79,7 @@ const rateLimitSnapshotSchema = z
   }));
 type RateLimitSnapshot = z.infer<typeof rateLimitSnapshotSchema>;
 
-type LimitWindowKey = (typeof LIMIT_WINDOW_KEYS)[number];
+export type LimitWindowKey = (typeof LIMIT_WINDOW_KEYS)[number];
 
 type RateLimitReset = NonNullable<z.infer<typeof rateLimitWindowSchema>>;
 
@@ -130,8 +130,8 @@ export function formatCodexUsageLimitErrorMessage(params: {
     params.knownSpendControlReached,
   );
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
-  const ordinarySnapshot = allSnapshots.find(isCodexLimitSnapshot);
-  const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
+  const ordinarySnapshot = snapshots.find(isCodexLimitSnapshot);
+  const usageSnapshot = ordinarySnapshot ?? snapshots[0];
   const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
   const usageSummary = usageSnapshot
     ? summarizeRateLimitUsage(usageSnapshot, blockingSnapshot, nowMs)
@@ -164,7 +164,8 @@ export function formatCodexUsageLimitErrorMessage(params: {
       : undefined;
   const nextReset =
     blockingReset ??
-    (!params.rateLimitsAuthoritative &&
+    (params.turnReserveRateLimits === undefined &&
+    !params.rateLimitsAuthoritative &&
     !spendControlReached &&
     ordinaryUsageAllowed === undefined &&
     !usageSummary?.blocked
@@ -241,20 +242,20 @@ export function confirmsCodexAccountCapacity(
   knownSpendControlReached?: boolean,
 ): boolean {
   const snapshots = collectCodexRateLimitSnapshots(value);
-  if (isCodexSpendControlReached(snapshots, knownSpendControlReached)) {
-    return false;
-  }
-  return hasCodexAccountCapacity(
-    snapshots.find(isCodexLimitSnapshot),
-    readOrdinaryUsageAllowed(value),
+  return (
+    !isCodexSpendControlReached(snapshots, knownSpendControlReached) &&
+    hasCodexAccountCapacity(snapshots.find(isCodexLimitSnapshot), readOrdinaryUsageAllowed(value))
   );
 }
 
-export function hasUntimedCodexAccountExhaustion(value: JsonValue): boolean {
+export function readCodexAccountWindows(value: JsonValue | undefined) {
   return collectCodexRateLimitSnapshots(value)
     .filter(isCodexLimitSnapshot)
-    .flatMap(readWindowEntries)
-    .some(({ window }) => (window.usedPercent ?? 0) >= 100 && window.resetsAtMs === 0);
+    .flatMap(readWindowEntries);
+}
+
+export function isUntimedCodexAccountWindow(window: RateLimitReset) {
+  return (window.usedPercent ?? 0) >= 100 && window.resetsAtMs === 0;
 }
 
 export function hasCompleteCodexRateLimitWindows(value: JsonValue, limitId: string, nowMs: number) {

@@ -136,6 +136,21 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       rejected: /could not determine a reset time/,
     },
     {
+      name: "preserves the native explanation while replacing stale retry guidance",
+      options: {
+        message: "Quota exceeded. Check your plan and billing details. Try again in 30 seconds.",
+        rateLimits: {
+          rateLimits: bucket({
+            primary: window(100, nowSeconds + 300),
+            secondary: window(100, null),
+          }),
+        },
+        nowMs,
+      },
+      expected: /Quota exceeded\. Check your plan and billing details\..*Wait at least 5 minutes/,
+      rejected: /30 seconds/,
+    },
+    {
       name: "does not borrow a sibling bucket's reset",
       options: {
         rateLimits: byLimitId(bucket({ primary: window(100, null) }), {
