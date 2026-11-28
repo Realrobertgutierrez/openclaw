@@ -159,11 +159,11 @@ export function mergeCodexRateLimitsUpdate(
       ? update.spendControlReached
       : undefined;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
+  const windows = [update.primary, update.secondary].filter(isJsonObject);
   const ordinaryObservation =
     limitId === "codex" &&
-    [update.primary, update.secondary].some(
-      (window) => isJsonObject(window) && Number.isFinite(window.usedPercent),
-    );
+    windows.length > 0 &&
+    windows.every((window) => Number.isFinite(window.usedPercent));
   const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId, ordinaryObservation);
   rateLimitsByClient.set(client, {
     value: valueNow,
@@ -171,7 +171,7 @@ export function mergeCodexRateLimitsUpdate(
     spendControlReached,
     spendControlOrder:
       reportedSpendControlReached === undefined ? currentState?.spendControlOrder : order,
-    // Reset-only notices, metadata and supplemental meters do not settle account timing.
+    // A partial notice can update the display, but cannot settle account timing.
     accountObservation: ordinaryObservation
       ? {
           value: { rateLimits: { ...update, limitId } },

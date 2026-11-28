@@ -267,6 +267,24 @@ it("retains an explicit read spending cap when a newer window omits spending sta
   expect(resolveCodexAccountUsageLimitResetAtMs(observation?.value, now)).toBe(resetsAt * 1_000);
 });
 
+it("keeps a measured secondary reset when a newer notice omits its measurement", () => {
+  const now = 1_900_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = clientIdentity();
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  const resetsAt = now / 1_000 + 120;
+  const primary = { usedPercent: 20 };
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", primary, secondary: { resetsAt: resetsAt + 3_600 } },
+  });
+  const observation = rememberCodexRateLimitsRead(
+    client,
+    { rateLimits: { limitId: "codex", primary, secondary: { usedPercent: 100, resetsAt } } },
+    checkpoint,
+  );
+  expect(resolveCodexAccountUsageLimitResetAtMs(observation?.value, now)).toBe(resetsAt * 1_000);
+});
+
 it.each([
   "untimed inline",
   "timed inline",
