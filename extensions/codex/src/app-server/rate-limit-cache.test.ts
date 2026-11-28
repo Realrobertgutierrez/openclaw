@@ -764,7 +764,7 @@ it.each([
   "longer measured primary",
   "measured recovery",
   "native single-meter recovery",
-  "explicit null with a known secondary",
+  "null secondary after warm two-meter capacity",
   "older capacity reply",
   "newer confirmed recovery",
   "explicit allowance",
@@ -772,14 +772,15 @@ it.each([
   const now = 1_900_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const identity = clientIdentity();
+  const warmTwoMeter = scenario === "null secondary after warm two-meter capacity";
   const prior = {
     rateLimits: {
       limitId: "codex",
-      primary: { usedPercent: 100, resetsAt: now / 1_000 + 40 },
+      primary: { usedPercent: warmTwoMeter ? 30 : 100, resetsAt: now / 1_000 + 40 },
       secondary:
         scenario === "native single-meter recovery"
           ? null
-          : { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+          : { usedPercent: warmTwoMeter ? 45 : 100, resetsAt: now / 1_000 + 120 },
     },
   };
   if (scenario === "missing secondary after inline hold") {
@@ -803,6 +804,11 @@ it.each([
     rememberCodexRateLimitsRead(identity, prior);
   }
   clock.mockReturnValue(now + 1_000);
+  if (warmTwoMeter) {
+    mergeCodexRateLimitsUpdate(identity, {
+      rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: now / 1000 + 120 } },
+    });
+  }
   const client = Object.assign(identity, {
     request: vi.fn(async () => {
       if (scenario === "missing secondary") {

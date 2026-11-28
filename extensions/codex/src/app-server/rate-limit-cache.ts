@@ -31,9 +31,12 @@ export type CodexRateLimitObservation = {
 };
 export type CodexTurnRateLimitCheckpoint = { order: number; requestedAt: number };
 
+type AccountMeterCoverage = Partial<Record<LimitWindowKey, true>>;
+
 type CodexRateLimitCacheState = {
   value?: JsonValue;
   updatedAtMs: number;
+  knownAccountMeters?: AccountMeterCoverage;
   accountObservation?: CodexRateLimitObservation;
   accountObservationOrder?: number;
   accountLowerBounds?: readonly {
@@ -186,7 +189,21 @@ export function rememberCodexInlineAccountObservation(
 ): CodexRateLimitObservation | undefined {
   const current = rateLimitsByClient.get(client);
   const now = Date.now();
-  if (!coversHeldAccountWindows(current, observation.value, now)) {
+  const knownAccountMeters = observeAccountMeters(current?.knownAccountMeters, observation.value);
+  const coversKnown = coversHeldAccountWindows(current, observation.value, now);
+  const holdsAccount =
+    coversKnown &&
+    resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false) !== undefined;
+  if (holdsAccount || knownAccountMeters !== current?.knownAccountMeters) {
+    rateLimitsByClient.set(client, {
+      ...(current ?? { updatedAtMs: now }),
+      knownAccountMeters,
+      ...(holdsAccount
+        ? { accountObservation: observation, accountObservationOrder: checkpoint.order }
+        : {}),
+    });
+  }
+  if (!coversKnown) {
     // It cannot replace the cached deadline, but an exhausted meter still
     // limits what this turn can claim even when it supplies no timing.
     return hasUntimedAccountMeter(observation.value) ||
@@ -194,13 +211,6 @@ export function rememberCodexInlineAccountObservation(
         undefined
       ? observation
       : undefined;
-  }
-  if (resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false) !== undefined) {
-    rateLimitsByClient.set(client, {
-      ...(current ?? { updatedAtMs: now }),
-      accountObservation: observation,
-      accountObservationOrder: checkpoint.order,
-    });
   }
   return observation;
 }
@@ -219,8 +229,9 @@ export function rememberCodexRateLimitsRead(
       : undefined;
   const replySpendControl = readCodexAccountSpendControlReached(value);
   const receivedAt = Date.now();
+  const knownAccountMeters = observeAccountMeters(currentState?.knownAccountMeters, value);
   const completeAccountCoverage =
-    value !== undefined && hasCompleteAccountReadCoverage(currentState, value, receivedAt);
+    value !== undefined && hasCompleteAccountReadCoverage(knownAccountMeters, value, receivedAt);
   if (newerObservation && currentState) {
     // Newer windows can win without carrying a newer spending decision.
     let settled = newerObservation;
@@ -235,6 +246,7 @@ export function rememberCodexRateLimitsRead(
     if (value !== undefined || adoptReplySpending) {
       rateLimitsByClient.set(client, {
         ...currentState,
+        knownAccountMeters,
         ...(value !== undefined
           ? {
               value: mergeAccountReadForDisplay(value, settled.value, currentState, checkpoint),
@@ -284,6 +296,7 @@ export function rememberCodexRateLimitsRead(
   rateLimitsByClient.set(client, {
     value,
     updatedAtMs: receivedAt,
+    knownAccountMeters,
     accountObservation: hasAccount ? observation : currentState?.accountObservation,
     accountObservationOrder: hasAccount ? checkpoint.order : currentState?.accountObservationOrder,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
@@ -384,6 +397,7 @@ export function mergeCodexRateLimitsUpdate(
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
+    knownAccountMeters: observeAccountMeters(currentState?.knownAccountMeters, observation.value),
     spendControlReached,
     spendControlOrder:
       reportedSpendControlReached === undefined ? currentState?.spendControlOrder : order,
@@ -504,7 +518,7 @@ function mergeAccountReadForDisplay(
 }
 
 function hasCompleteAccountReadCoverage(
-  state: CodexRateLimitCacheState | undefined,
+  knownAccountMeters: AccountMeterCoverage | undefined,
   value: JsonValue,
   now: number,
 ): boolean {
@@ -525,13 +539,23 @@ function hasCompleteAccountReadCoverage(
     secondMeter === undefined &&
     meter.key !== absent &&
     isMeasuredRateLimitWindow(meter.window, now) &&
-    !state?.untimedExhaustion?.[absent] &&
-    ![
-      state?.value,
-      state?.accountObservation?.value,
-      ...(state?.accountLowerBounds?.map((b) => b.observation.value) ?? []),
-    ].some((known) => readCodexAccountWindows(known).some(({ key }) => key === absent))
+    !knownAccountMeters?.[absent]
   );
+}
+
+// Sparse values can replace a snapshot, but cannot unlearn a meter on this client.
+function observeAccountMeters(
+  known: AccountMeterCoverage | undefined,
+  value: JsonValue | undefined,
+): AccountMeterCoverage | undefined {
+  let observed: AccountMeterCoverage | undefined;
+  for (const { key } of readCodexAccountWindows(value)) {
+    if (!known?.[key]) {
+      observed ??= { ...known };
+      observed[key] = true;
+    }
+  }
+  return observed ?? known;
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {
