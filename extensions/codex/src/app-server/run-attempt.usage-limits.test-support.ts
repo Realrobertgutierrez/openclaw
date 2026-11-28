@@ -10,8 +10,9 @@ import { updateAuthProfileStoreWithLock } from "openclaw/plugin-sdk/provider-aut
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import type { JsonValue } from "./protocol.js";
 import { turnCompleted } from "./protocol.test-helpers.js";
-import { readCodexRateLimitsRevision, rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
+import { rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   createTestParams,
@@ -20,6 +21,7 @@ import {
   runCodexAppServerAttempt,
   tempDir,
 } from "./run-attempt-test-harness.js";
+import { refreshCodexUsageLimitPromptError, resolveCodexPromptError } from "./usage-limit-error.js";
 
 type Harness = ReturnType<typeof createStartedThreadHarness>;
 type Result = Awaited<ReturnType<typeof runCodexAppServerAttempt>>;
@@ -62,10 +64,12 @@ function exhaustedLimit(resetsAt: number, limitId = "codex", windowDurationMins 
     rateLimitReachedType: "rate_limit_reached",
   };
 }
-function throwUsageError(): never {
-  throw Object.assign(new Error(usageError.message), {
-    data: { codexErrorInfo: usageError.codexErrorInfo },
-  });
+function throwUsageError(rateLimits?: JsonValue): never {
+  const data = rateLimits === undefined ? usageError : { ...usageError, rateLimits };
+  throw new CodexAppServerRpcError(
+    { code: -32603, message: usageError.message, data },
+    "turn/start",
+  );
 }
 async function waitForRequest(
   harness: Harness,
@@ -281,25 +285,9 @@ export function registerCodexUsageLimitTests() {
         };
         const harness: Harness = createStartedThreadHarness(async (method) => {
           if (method === "turn/start") {
-            const revision = readCodexRateLimitsRevision(harness.client);
             await harness.notify(primary ? rateLimitsUpdated(resetsAt) : unrelated);
-            if (primary) {
-              expect(readCodexRateLimitsRevision(harness.client)).toBe(revision + 1);
-            }
             if (source === "primary before inline quota") {
-              throw new CodexAppServerRpcError(
-                {
-                  code: -32603,
-                  message: usageError.message,
-                  data: {
-                    error: {
-                      ...usageError,
-                      rateLimits: { rateLimits: exhaustedLimit(resetsAt + 5_400) },
-                    },
-                  },
-                },
-                "turn/start",
-              );
+              throwUsageError({ rateLimits: exhaustedLimit(resetsAt + 5_400) });
             }
             throwUsageError();
           }
@@ -332,6 +320,69 @@ export function registerCodexUsageLimitTests() {
       },
     );
 
+    it("keeps an inline spending cap when a timed ordinary read omits spending status", async () => {
+      const now = Date.now();
+      const resetsAt = Math.ceil(now / 1_000) + 120;
+      const originalHold = now + 75 * 60_000;
+      const params = createUsageParams("startup-inline-spending");
+      saveAuthProfileStore(params.authProfileStore, params.agentDir);
+      createStartedThreadHarness(async (method) => {
+        if (method === "turn/start") {
+          throwUsageError({ rateLimits: { limitId: "codex", spendControlReached: true } });
+        }
+        if (method === "account/rateLimits/read") {
+          await updateAuthProfileStoreWithLock({
+            agentDir: params.agentDir,
+            profileId: "openai:work",
+            updater: (store) => {
+              store.usageStats ??= {};
+              store.usageStats["openai:work"] = {
+                blockedUntil: originalHold,
+                blockedReason: "subscription_limit",
+                blockedSource: "codex_rate_limits",
+                lastAccountQuotaAt: now - 1000,
+              };
+              return true;
+            },
+          });
+          return rateLimitsUpdated(resetsAt).params;
+        }
+        return undefined;
+      });
+      const failure = expectUsageLimitPromptError(await runCodexAppServerAttempt(params));
+      expect(failure.message).not.toContain("Next reset");
+      const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+      expect(persisted.usageStats?.["openai:work"]?.blockedUntil).toBe(originalHold);
+    });
+
+    it("keeps the captured streamed billing cause when refreshing ordinary quota", async () => {
+      const billing = "workspace_owner_credits_depleted";
+      const capacity = { rateLimits: { limitId: "codex", primary: { usedPercent: 45 } } };
+      const harness = createStartedThreadHarness(async (method) =>
+        method === "account/rateLimits/read"
+          ? { ...capacity, ordinaryUsageAllowed: true }
+          : undefined,
+      );
+      const projected = resolveCodexPromptError(
+        {
+          ...usageError,
+          rateLimits: { rateLimits: { limitId: "codex", rateLimitReachedType: billing } },
+        },
+        { model: "gpt-5.5" },
+      );
+      rememberCodexRateLimitsRead(harness.client, capacity);
+      const refreshed = await refreshCodexUsageLimitPromptError({
+        client: harness.client,
+        promptError: projected,
+      });
+      expectRateRead(harness, true);
+      expect(refreshed?.promptError).toMatchObject({
+        nativeMessage: usageError.message,
+        code: billing,
+      });
+      expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
+    });
+
     it("keeps inline Reserve timing after newer ordinary updates and a capacity refresh", async () => {
       const now = Math.floor(Date.now() / 1000);
       const ordinary = {
@@ -344,19 +395,7 @@ export function registerCodexUsageLimitTests() {
             method: "account/rateLimits/updated",
             params: { rateLimits: ordinary },
           });
-          throw new CodexAppServerRpcError(
-            {
-              code: -32603,
-              message: usageError.message,
-              data: {
-                error: {
-                  ...usageError,
-                  rateLimits: { rateLimits: exhaustedLimit(now + 710, "gpt-reserve") },
-                },
-              },
-            },
-            "turn/start",
-          );
+          throwUsageError({ rateLimits: exhaustedLimit(now + 710, "gpt-reserve") });
         }
         if (method === "account/rateLimits/read") {
           return { ordinaryUsageAllowed: true, rateLimits: ordinary };

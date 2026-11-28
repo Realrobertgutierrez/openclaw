@@ -438,7 +438,9 @@ function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
   return primary ? [primary] : [];
 }
 
-export function readCodexAccountSpendControlReached(value: JsonValue): boolean | undefined {
+export function readCodexAccountSpendControlReached(
+  value: JsonValue | undefined,
+): boolean | undefined {
   return collectCodexRateLimitSnapshots(value).find(isCodexLimitSnapshot)?.spendControlReached;
 }
 
