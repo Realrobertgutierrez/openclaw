@@ -671,13 +671,18 @@ export async function markAuthProfileBlockedUntil(params: {
     return;
   }
 
+  const checkCredential =
+    blockedUntil === null ||
+    (source === "codex_rate_limits" &&
+      params.observedAt !== undefined &&
+      observedProfile.type === "oauth");
   const updated = await updateOwnedAuthProfileUsage(store, profileId, {
     agentDir,
     updater: (freshStore) => {
       const profileLocal = freshStore.profiles[profileId];
       if (
         !profileLocal ||
-        (blockedUntil === null && !isSameWhamCredential(observedProfile, profileLocal))
+        (checkCredential && !isSameWhamCredential(observedProfile, profileLocal))
       ) {
         return false;
       }

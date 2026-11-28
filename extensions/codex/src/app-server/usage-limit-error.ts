@@ -333,7 +333,7 @@ async function refreshCodexUsageLimitError(params: {
     ? (formatCodexUsageLimitErrorMessage({
         ...params.source,
         rateLimits,
-        priorSupplementalRateLimits: params.source.rateLimits,
+        priorRateLimits: params.source.rateLimits,
         rateLimitsAuthoritative: true,
       }) ?? initialMessage)
     : initialMessage;
@@ -345,7 +345,14 @@ async function refreshCodexUsageLimitError(params: {
       readCodexRateLimitReachedType(params.source.rateLimits) ??
         readCodexRateLimitReachedType(rateLimits),
     ),
-    rateLimitsForProfile: refreshed ?? params.source.rateLimitsForProfile,
+    rateLimitsForProfile: refreshed
+      ? {
+          ...refreshed,
+          ...(confirmsCodexAccountCapacity(refreshed.value, params.source.rateLimits)
+            ? { confirmedAccountCapacity: true }
+            : {}),
+        }
+      : params.source.rateLimitsForProfile,
   };
 }
 
@@ -365,13 +372,7 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
       signal: params.signal,
     });
     rememberCodexRateLimitsRead(params.client, rateLimits, observedAt);
-    return rateLimits === undefined
-      ? undefined
-      : {
-          value: rateLimits,
-          observedAt,
-          ...(confirmsCodexAccountCapacity(rateLimits) ? { confirmedAccountCapacity: true } : {}),
-        };
+    return rateLimits === undefined ? undefined : { value: rateLimits, observedAt };
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {
       error: formatErrorMessage(error),

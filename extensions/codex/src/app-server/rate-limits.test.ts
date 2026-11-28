@@ -206,6 +206,28 @@ describe("summarizeCodexRateLimits", () => {
     },
   );
 
+  it.each([null, false])(
+    "retains a known spend cap unless the refresh clears it (reached=%s)",
+    (spendControlReached) => {
+      const priorRateLimits = { rateLimits: bucket({ spendControlReached: true }) };
+      const rateLimits = {
+        rateLimits: bucket({ primary: window(45, nowSeconds + 3600), spendControlReached }),
+      };
+      const available = spendControlReached === false;
+      expect(confirmsCodexAccountCapacity(rateLimits, priorRateLimits)).toBe(available);
+      const message = usageError({
+        rateLimits,
+        priorRateLimits,
+        rateLimitsAuthoritative: true,
+        nowMs,
+      });
+      expect(message?.includes("current account usage does not report an exhausted limit")).toBe(
+        available,
+      );
+      expect(message).not.toContain("Next reset");
+    },
+  );
+
   it("reports a sparse Reserve meter without blocking the ordinary account", () => {
     const payload = {
       rateLimits: {

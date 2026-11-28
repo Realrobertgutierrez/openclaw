@@ -342,27 +342,30 @@ describe("markAuthProfileBlockedUntil", () => {
     expect(inCooldown(store, now, [model, sibling])).toEqual([true, true]);
   });
 
-  it("does not apply account recovery to a replacement credential under the same ID", async () => {
-    const hold = {
-      blockedUntil: now + 60_000,
-      blockedReason: "subscription_limit",
-      blockedSource: "wham",
-    } as const;
-    const observed = codexStore(hold);
-    const replacement = codexStore(hold);
-    oauthProfile(replacement).accountId = "different-account";
-    mockLockedUpdateForStore(replacement);
-    await atTime(now, () =>
-      markAuthProfileBlockedUntil({
-        store: observed,
-        profileId: codexId,
-        source: "codex_rate_limits",
-        blockedUntil: null,
-        observedAt: now,
-      }),
-    );
-    expect(observed.usageStats?.[codexId]).toEqual(hold);
-  });
+  it.each([null, 60_000])(
+    "does not update a replacement credential using native quota from the old one (reset delay=%s)",
+    async (resetDelay) => {
+      const hold = {
+        blockedUntil: now + 90 * 60_000,
+        blockedReason: "subscription_limit",
+        blockedSource: "wham",
+      } as const;
+      const observed = codexStore(hold);
+      const replacement = codexStore(hold);
+      oauthProfile(replacement).accountId = "different-account";
+      mockLockedUpdateForStore(replacement);
+      await atTime(now, () =>
+        markAuthProfileBlockedUntil({
+          store: observed,
+          profileId: codexId,
+          source: "codex_rate_limits",
+          blockedUntil: resetDelay === null ? null : now + resetDelay,
+          observedAt: now,
+        }),
+      );
+      expect(observed.usageStats?.[codexId]).toEqual(hold);
+    },
+  );
 
   it("ignores blocked-until updates outside the valid Date range", async () => {
     const store = makeStore({});
