@@ -18,6 +18,7 @@ export type CodexRateLimitObservation = {
   value: JsonValue;
   observedAt: number;
   fromAccountRead?: true;
+  completeAccountCoverage?: true;
   spendControlReached?: boolean;
   reportedSpendControlReached?: boolean;
   confirmedAccountCapacity?: true;
@@ -152,7 +153,11 @@ export function rememberCodexRateLimitsRead(
       coversCodexAccountRateLimitWindows(value, settled.value) &&
       confirmsCodexAccountCapacity(value, settled.spendControlReached) &&
       confirmsCodexAccountCapacity(settled.value, settled.spendControlReached)
-      ? { ...settled, fromAccountRead: true }
+      ? {
+          ...settled,
+          fromAccountRead: true,
+          ...(coversCodexAccountRateLimitWindows(value) ? { completeAccountCoverage: true } : {}),
+        }
       : settled;
   }
   if (value === undefined) {

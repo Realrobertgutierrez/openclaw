@@ -268,14 +268,15 @@ export function hasCompleteCodexRateLimitWindows(value: JsonValue, limitId: stri
   return windows.length > 0 && windows.every(({ window }) => isSettled(window));
 }
 
-export function coversCodexAccountRateLimitWindows(newer: JsonValue, reference: JsonValue) {
+export function coversCodexAccountRateLimitWindows(newer: JsonValue, reference?: JsonValue) {
   if (readOrdinaryUsageAllowed(newer) === true) {
     return true;
   }
   const selected = collectCodexRateLimitSnapshots(newer).find(isCodexLimitSnapshot);
   const known = collectCodexRateLimitSnapshots(reference).find(isCodexLimitSnapshot);
   return LIMIT_WINDOW_KEYS.every(
-    (key) => known?.[key] === undefined || selected?.[key] !== undefined,
+    (key) =>
+      (reference !== undefined && known?.[key] === undefined) || selected?.[key] !== undefined,
   );
 }
 
@@ -733,12 +734,10 @@ function formatUsageWindowLabel(
   }
   const minutes = entry.window.windowDurationMins;
   if (minutes !== undefined && minutes > 0 && minutes % DAY_WINDOW_MINUTES === 0) {
-    const days = minutes / DAY_WINDOW_MINUTES;
-    return `${days}-day`;
+    return `${minutes / DAY_WINDOW_MINUTES}-day`;
   }
   if (minutes !== undefined && minutes > 0 && minutes % 60 === 0) {
-    const hours = minutes / 60;
-    return `${hours}-hour`;
+    return `${minutes / 60}-hour`;
   }
   return "usage";
 }

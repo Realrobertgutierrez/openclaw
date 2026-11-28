@@ -23,6 +23,7 @@ import {
 } from "./rate-limit-cache.js";
 import {
   confirmsCodexAccountCapacity,
+  coversCodexAccountRateLimitWindows,
   formatCodexUsageLimitErrorMessage,
   readCodexAccountSpendControlReached,
   readCodexRateLimitReachedType,
@@ -261,6 +262,9 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       agentDir: params.params.agentDir,
       runId: params.params.runId,
       accountLimitError: blockedUntil === undefined ? undefined : params.promptError,
+      partialAccountQuota:
+        !params.observation.completeAccountCoverage &&
+        !coversCodexAccountRateLimitWindows(params.observation.value),
     });
   } catch (error) {
     embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {

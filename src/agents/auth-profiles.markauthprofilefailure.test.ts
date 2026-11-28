@@ -95,6 +95,41 @@ it("keeps the account quota and a separate same-model throttle independent", asy
   });
 });
 
+it("only lets complete account evidence relax a hold that arrived after the caller read", async () => {
+  const { store, agentDir } = fixture();
+  const laterWriter = loadStore(agentDir);
+  const now = Date.now();
+  const heldUntil = now + 120_000;
+  const record = (
+    view: AuthProfileStore,
+    blockedUntil: number | null,
+    observedAt: number,
+    partialAccountQuota = false,
+  ) =>
+    blockUntil({
+      store: view,
+      agentDir,
+      profileId,
+      blockedUntil,
+      observedAt,
+      partialAccountQuota,
+      source: "codex_rate_limits",
+    });
+  await record(laterWriter, heldUntil, now - 1);
+  expect(store.usageStats?.[profileId]?.blockedUntil).toBeUndefined();
+  await record(store, now + 40_000, now, true);
+  await record(store, null, now, true);
+  const stored = () => loadStore(agentDir).usageStats?.[profileId];
+  expect(stored()).toMatchObject({ blockedUntil: heldUntil, lastAccountQuotaAt: now - 1 });
+  await record(store, now + 180_000, now, true);
+  expect(stored()).toMatchObject({ blockedUntil: now + 180_000, lastAccountQuotaAt: now });
+  await record(store, now + 30_000, now + 1);
+  expect(stored()?.blockedUntil).toBe(now + 30_000);
+  await record(store, null, now + 2);
+  expect(stored()?.blockedUntil).toBeUndefined();
+  expect(stored()?.lastAccountQuotaAt).toBe(now + 2);
+});
+
 it("settles native quota for a saved token but not for its replacement", async () => {
   const auth = fixture();
   const now = Date.now();
@@ -413,7 +448,9 @@ describe("ClawRouter capacity ownership", () => {
   });
 
   // Raw rows bypass the current writer, exactly as an earlier release left them.
-  const storedClawRouterFixture = (stats: ProfileUsageStats) => {
+  const storedClawRouterFixture = (
+    stats: Omit<ProfileUsageStats, "failureCounts"> & { failureCounts?: Record<string, number> },
+  ) => {
     const agentDir = clawRouterFixture();
     writePersistedAuthProfileStateRaw(
       { version: 1, usageStats: { [clawRouterProfile]: stats } },

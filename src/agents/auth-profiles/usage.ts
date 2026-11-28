@@ -667,6 +667,8 @@ export async function markAuthProfileBlockedUntil(params: {
   modelId?: string;
   /** Exact native failure whose authoritative account reset owns the cooldown. */
   accountLimitError?: Error;
+  /** Partial account evidence can establish or extend, but cannot relax an account hold. */
+  partialAccountQuota?: boolean;
 }): Promise<void> {
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
@@ -712,6 +714,7 @@ export async function markAuthProfileBlockedUntil(params: {
         modelId,
         observedAt,
         reportedAt: params.observedAt,
+        partialAccountQuota: params.partialAccountQuota,
         now,
       });
       if (!nextStats) {

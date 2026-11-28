@@ -279,6 +279,7 @@ export function reduceAuthProfileQuota(params: {
   modelId?: string;
   observedAt: number;
   reportedAt?: number;
+  partialAccountQuota?: boolean;
   now: number;
 }): ProfileUsageStats | undefined {
   const { existing, blockedUntil, source, modelId, observedAt, reportedAt, now } = params;
@@ -286,7 +287,14 @@ export function reduceAuthProfileQuota(params: {
   const latest = key
     ? readModelSuccessAt(existing, key)
     : Math.max(existing.lastSuccessAt ?? 0, existing.lastAccountQuotaAt ?? 0);
-  if (latest > observedAt) {
+  if (
+    latest > observedAt ||
+    (!key &&
+      params.partialAccountQuota &&
+      (blockedUntil === null ||
+        (isBlockedWindowActiveForModel(existing, now, null) &&
+          blockedUntil <= (existing.blockedUntil ?? 0))))
+  ) {
     return undefined;
   }
   if (blockedUntil === null) {
