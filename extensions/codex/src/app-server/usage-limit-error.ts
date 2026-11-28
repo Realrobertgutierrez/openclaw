@@ -13,6 +13,7 @@ import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.j
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
   captureCodexRateLimitCheckpoint,
+  readCodexTurnReserveNotification,
   readRecentCodexRateLimitState,
   rememberCodexInlineAccountObservation,
   rememberCodexInlineSpendControl,
@@ -429,17 +430,15 @@ async function refreshCodexUsageLimitError(params: {
       ))
       ? { ...selected, minimumResetOnly: true as const }
       : selected;
-  const reserve = readRecentCodexRateLimitState(params.client)?.reserveNotification;
+  const reserve = readCodexTurnReserveNotification(
+    readRecentCodexRateLimitState(params.client),
+    params.checkpoint,
+  );
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
     rateLimits:
       settledObservation?.value ?? (params.checkpoint ? undefined : params.source.rateLimits),
-    turnReserveRateLimits: [
-      reserve && params.checkpoint && reserve.order > params.checkpoint.order
-        ? reserve.value
-        : undefined,
-      params.source.rateLimits,
-    ],
+    turnReserveRateLimits: [reserve, params.source.rateLimits],
     knownSpendControlReached,
     rateLimitsAuthoritative: !keepInitial && confirmedCapacity === true,
     minimumResetOnly: settledObservation?.minimumResetOnly,

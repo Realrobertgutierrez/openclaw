@@ -101,7 +101,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         usageError({
           ...options,
           turnReserveRateLimits: [
-            { rateLimits: { limitName: "gpt-reserve" } },
+            { rateLimits: { limitName: "gpt-reserve", secondary: { usedPercent: 35 } } },
             { rateLimits: reserve(100, 120) },
           ],
         }),

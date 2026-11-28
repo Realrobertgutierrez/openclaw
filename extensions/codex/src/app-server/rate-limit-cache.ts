@@ -5,12 +5,12 @@ import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
   confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
-  hasCodexRateLimitMeasurement,
   isMeasuredRateLimitWindow,
   isUnresolvedCodexAccountExhaustion,
   type LimitWindowKey,
   readCodexAccountSpendControlReached,
   readCodexAccountWindows,
+  readCodexReserveWindows,
   resolveCodexAccountUsageLimitResetAtMs,
   resolveCodexRateLimitId,
 } from "./rate-limits.js";
@@ -31,6 +31,11 @@ export type CodexRateLimitObservation = {
 };
 export type CodexTurnRateLimitCheckpoint = { order: number; requestedAt: number };
 
+type AccountMeterEvidence = {
+  order: number;
+  exhausted?: { observation: CodexRateLimitObservation; resetAt: number };
+};
+
 type CodexRateLimitCacheState = {
   value?: JsonValue;
   updatedAtMs: number;
@@ -41,13 +46,8 @@ type CodexRateLimitCacheState = {
     order: number;
     resetAt: number;
   }[];
-  latestExhaustion?: Partial<
-    Record<
-      LimitWindowKey,
-      { observation: CodexRateLimitObservation; order: number; resetAt: number }
-    >
-  >;
-  reserveNotification?: { value: JsonObject; order: number };
+  accountMeters?: Partial<Record<LimitWindowKey, AccountMeterEvidence>>;
+  reserveMeters?: Partial<Record<LimitWindowKey, { value: JsonValue; order: number }>>;
   spendControlReached?: boolean;
   spendControlOrder?: number;
 };
@@ -110,10 +110,25 @@ export function selectCodexTurnAccountObservation(
       : undefined;
   const measuredOrder = state.accountObservationOrder ?? 0;
   const measured = measuredOrder > checkpoint.order ? usable(state.accountObservation) : undefined;
-  // A full reply can still have been sampled before an in-flight notice.
-  const bound = state.accountLowerBounds?.find(
+  // A full reply can still have been sampled before an in-flight observation.
+  const newestMeters = Object.values(state.accountMeters ?? {}).filter(
+    ({ order, exhausted }) =>
+      exhausted &&
+      order > checkpoint.order &&
+      !(
+        measured &&
+        measuredOrder > order &&
+        coversCodexAccountRateLimitWindows(measured.value, exhausted.observation.value)
+      ),
+  );
+  let bound = state.accountLowerBounds?.find(
     ({ order, resetAt }) => order > Math.max(checkpoint.order, measuredOrder) && resetAt > now,
   );
+  for (const { order, exhausted } of newestMeters) {
+    if (exhausted && exhausted.resetAt > now && exhausted.resetAt > (bound?.resetAt ?? 0)) {
+      bound = { ...exhausted, order };
+    }
+  }
   let observation: CodexRateLimitObservation | undefined =
     bound &&
     bound.resetAt >
@@ -123,17 +138,10 @@ export function selectCodexTurnAccountObservation(
       )
       ? bound.observation
       : measured;
-  // Expiry removes timing, not a notice's precedence over a read already in flight.
-  const unresolved = Object.values(state.latestExhaustion ?? {}).find(
-    ({ order, resetAt, observation: notice }) =>
-      resetAt <= now &&
-      order > checkpoint.order &&
-      !(
-        measured &&
-        measuredOrder > order &&
-        coversCodexAccountRateLimitWindows(measured.value, notice.value)
-      ),
-  );
+  // Expiry removes timing, not precedence over a read already in flight.
+  const unresolved = newestMeters.find(
+    ({ exhausted }) => exhausted && exhausted.resetAt <= now,
+  )?.exhausted;
   if (unresolved) {
     // An unresolved exhausted meter forbids capacity and exact reset claims, not a measured lower bound.
     const reset =
@@ -228,6 +236,14 @@ export function rememberCodexRateLimitsRead(
       : undefined;
   const replySpendControl = readCodexAccountSpendControlReached(value);
   const receivedAt = Date.now();
+  const accountMeters =
+    value === undefined
+      ? currentState?.accountMeters
+      : recordAccountMeters(
+          currentState?.accountMeters,
+          { value, observedAt: checkpoint.requestedAt },
+          checkpoint.order,
+        );
   if (newerObservation && currentState) {
     // Newer windows can win without carrying a newer spending decision.
     let settled = newerObservation;
@@ -242,6 +258,7 @@ export function rememberCodexRateLimitsRead(
     if (value !== undefined || adoptReplySpending) {
       rateLimitsByClient.set(client, {
         ...currentState,
+        accountMeters,
         ...(value !== undefined
           ? {
               value: mergeAccountReadForDisplay(value, settled.value, currentState, checkpoint),
@@ -298,8 +315,8 @@ export function rememberCodexRateLimitsRead(
     accountObservation: hasAccount ? observation : currentState?.accountObservation,
     accountObservationOrder: hasAccount ? checkpoint.order : currentState?.accountObservationOrder,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
-    latestExhaustion: currentState?.latestExhaustion,
-    reserveNotification: currentState?.reserveNotification,
+    accountMeters,
+    reserveMeters: currentState?.reserveMeters,
     spendControlReached,
     spendControlOrder:
       newerSpendControl !== undefined || reportedSpendControlReached === undefined
@@ -374,23 +391,17 @@ export function mergeCodexRateLimitsUpdate(
       (left, right) => right.resetAt - left.resetAt || right.order - left.order,
     );
   }
-  const latestExhaustion =
-    limitId === "codex" ? { ...currentState?.latestExhaustion } : currentState?.latestExhaustion;
-  if (limitId === "codex" && latestExhaustion) {
-    for (const { key, window } of readCodexAccountWindows(observation.value)) {
-      if (window.usedPercent === undefined) {
-        continue;
-      }
-      if (window.usedPercent < 100) {
-        delete latestExhaustion[key];
-      } else {
-        latestExhaustion[key] = {
+  const accountMeters =
+    limitId === "codex"
+      ? recordAccountMeters(currentState?.accountMeters, observation, order)
+      : currentState?.accountMeters;
+  let reserveMeters: CodexRateLimitCacheState["reserveMeters"];
+  if (limitId === "gpt-reserve") {
+    for (const { key, window } of readCodexReserveWindows(observation.value)) {
+      if (window.usedPercent !== undefined) {
+        (reserveMeters ??= { ...currentState?.reserveMeters })[key] = {
+          value: update[key] ?? null,
           order,
-          resetAt: window.resetsAtMs,
-          observation: {
-            ...observation,
-            value: { rateLimits: { limitId, [key]: update[key] ?? null } },
-          },
         };
       }
     }
@@ -405,11 +416,8 @@ export function mergeCodexRateLimitsUpdate(
     accountObservation: ordinaryObservation ? observation : currentState?.accountObservation,
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
     accountLowerBounds,
-    latestExhaustion,
-    reserveNotification:
-      limitId === "gpt-reserve" && hasCodexRateLimitMeasurement(update, limitId)
-        ? { value: update, order }
-        : currentState?.reserveNotification,
+    accountMeters,
+    reserveMeters: reserveMeters ?? currentState?.reserveMeters,
   });
 }
 
@@ -499,11 +507,10 @@ function mergeAccountReadForDisplay(
         ? ordinary
         : undefined;
   // Keep the read’s independent meters for display without giving them settlement authority.
-  const reserve = state.reserveNotification;
-  const readWithReserve =
-    reserve && reserve.order > checkpoint.order
-      ? mergeRateLimitUpdate(read, reserve.value, "gpt-reserve", false)
-      : read;
+  const reserve = readCodexTurnReserveNotification(state, checkpoint);
+  const readWithReserve = reserve
+    ? mergeRateLimitUpdate(read, reserve, "gpt-reserve", false)
+    : read;
   return mergeRateLimitUpdate(
     readWithReserve,
     {
@@ -515,6 +522,61 @@ function mergeAccountReadForDisplay(
     "codex",
     true,
   );
+}
+
+export function readCodexTurnReserveNotification(
+  state: CodexRateLimitCacheState | undefined,
+  checkpoint: CodexTurnRateLimitCheckpoint | undefined,
+): JsonObject | undefined {
+  if (!checkpoint) {
+    return undefined;
+  }
+  const meters = Object.entries(state?.reserveMeters ?? {}).filter(
+    ([, meter]) => meter.order > checkpoint.order,
+  );
+  return meters.length > 0
+    ? {
+        limitId: "gpt-reserve",
+        ...Object.fromEntries(meters.map(([key, meter]) => [key, meter.value])),
+      }
+    : undefined;
+}
+
+function recordAccountMeters(
+  current: CodexRateLimitCacheState["accountMeters"],
+  observation: CodexRateLimitObservation,
+  order: number,
+): CodexRateLimitCacheState["accountMeters"] {
+  let next: typeof current;
+  for (const { key, window } of readCodexAccountWindows(observation.value)) {
+    if (window.usedPercent === undefined || order <= (current?.[key]?.order ?? 0)) {
+      continue;
+    }
+    const exhausted =
+      window.usedPercent >= 100
+        ? {
+            resetAt: window.resetsAtMs,
+            observation: {
+              ...observation,
+              minimumResetOnly: true as const,
+              value: {
+                rateLimits: {
+                  limitId: "codex",
+                  [key]: {
+                    usedPercent: window.usedPercent,
+                    ...(window.resetsAtMs > 0 ? { resetsAt: window.resetsAtMs / 1_000 } : {}),
+                    ...(window.windowDurationMins !== undefined
+                      ? { windowDurationMins: window.windowDurationMins }
+                      : {}),
+                  },
+                },
+              },
+            },
+          }
+        : undefined;
+    (next ??= { ...current })[key] = { order, exhausted };
+  }
+  return next ?? current;
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {

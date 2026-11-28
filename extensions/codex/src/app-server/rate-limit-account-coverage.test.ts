@@ -22,6 +22,30 @@ const snapshot = (limitId: string, usedPercent: number) => ({
 
 afterEach(() => vi.restoreAllMocks());
 
+it("does not confirm older capacity after a newer read measures untimed exhaustion", async () => {
+  const capacity = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } },
+  };
+  const held = Promise.withResolvers<typeof capacity>();
+  const client = {
+    request: vi
+      .fn()
+      .mockImplementationOnce(() => held.promise)
+      .mockResolvedValueOnce({ rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } } }),
+  } as unknown as CodexAppServerClient;
+  const promptError = resolveCodexPromptError(
+    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+    { model: "chat" },
+  );
+  const older = refreshCodexUsageLimitPromptError({ client, promptError });
+  const newer = await refreshCodexUsageLimitPromptError({ client, promptError });
+  expect(newer?.message).toContain("OpenClaw could not determine a reset time from Codex.");
+  held.resolve(capacity);
+  const settled = await older;
+  expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+  expect(settled?.message).toContain("OpenClaw could not determine a reset time from Codex.");
+});
+
 it.each([
   "untimed exhaustion",
   "missing secondary",

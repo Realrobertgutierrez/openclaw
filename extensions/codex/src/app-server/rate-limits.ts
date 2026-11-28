@@ -116,12 +116,21 @@ export function formatCodexUsageLimitErrorMessage(params: {
   let allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
   if (params.turnReserveRateLimits !== undefined) {
     allSnapshots = allSnapshots.filter((snapshot) => !isReserveSnapshot(snapshot));
-    const reserve = params.turnReserveRateLimits
+    const reserveSnapshots = params.turnReserveRateLimits
       .flatMap(collectCodexRateLimitSnapshots)
-      .find((snapshot) => isReserveSnapshot(snapshot) && snapshotHasMeterMeasurement(snapshot));
-    // A current measurement without timing supersedes older Reserve timing.
-    if (reserve && selectSnapshotBlockingReset(reserve, nowMs)) {
-      allSnapshots.push(reserve);
+      .filter(isReserveSnapshot);
+    const first = reserveSnapshots[0];
+    if (first) {
+      // Newer measurements replace their own meter, including when they have no reset.
+      const reserve = { ...first };
+      for (const key of LIMIT_WINDOW_KEYS) {
+        reserve[key] = reserveSnapshots.find((entry) => entry[key]?.usedPercent !== undefined)?.[
+          key
+        ];
+      }
+      if (selectSnapshotBlockingReset(reserve, nowMs)) {
+        allSnapshots.push(reserve);
+      }
     }
   }
   const spendControlReached = isCodexSpendControlReached(
@@ -261,15 +270,8 @@ export function isMeasuredRateLimitWindow(window: RateLimitReset, now: number) {
   return window.usedPercent !== undefined && !isUnresolvedCodexAccountExhaustion(window, now);
 }
 
-export function hasCodexRateLimitMeasurement(value: JsonValue, limitId: string): boolean {
-  const snapshot = collectCodexRateLimitSnapshots(value).find(
-    (entry) => resolveCodexRateLimitId(entry) === limitId,
-  );
-  return snapshot !== undefined && snapshotHasMeterMeasurement(snapshot);
-}
-
-function snapshotHasMeterMeasurement(snapshot: RateLimitSnapshot): boolean {
-  return readWindowEntries(snapshot).some(({ window }) => window.usedPercent !== undefined);
+export function readCodexReserveWindows(value: JsonValue) {
+  return collectCodexRateLimitSnapshots(value).filter(isReserveSnapshot).flatMap(readWindowEntries);
 }
 
 export function coversCodexAccountRateLimitWindows(newer: JsonValue, reference?: JsonValue) {
