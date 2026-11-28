@@ -350,6 +350,44 @@ export function registerCodexUsageLimitTests() {
       },
     );
 
+    it.each(["ordinary", "Reserve"] as const)(
+      "uses fresh account capacity with a cached %s reset",
+      async (meter) => {
+        const reserve = meter === "Reserve";
+        const resetsAt = Math.ceil(Date.now() / 1000) + 110;
+        const current = { limitId: "codex", primary: { usedPercent: 45, resetsAt } };
+        const harness = createStartedThreadHarness(async (method) => {
+          if (method === "account/rateLimits/read") {
+            return { ordinaryUsageAllowed: true, rateLimits: current };
+          }
+          return undefined;
+        });
+        const params = createUsageParams("fresh-account-guidance-agent");
+        saveAuthProfileStore(params.authProfileStore, params.agentDir);
+        const run = runCodexAppServerAttempt(params);
+        await waitForRequest(harness, run, "turn/start");
+        await harness.notify({
+          method: "account/rateLimits/updated",
+          params: {
+            rateLimits: reserve
+              ? { limitName: "gpt-reserve", primary: { usedPercent: 100, resetsAt } }
+              : current,
+          },
+        });
+        await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: usageError }));
+        const { message } = expectUsageLimitPromptError(await run);
+        expectRateRead(harness, true);
+        if (reserve) {
+          expect(message).toContain("Next reset in 2 minutes");
+        } else {
+          expect(message).toContain("current account usage does not report an exhausted limit");
+          expect(message).not.toContain("Next reset in");
+        }
+        const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+        expect(persisted.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
+      },
+    );
+
     it.each([true, null])(
       "does not block a refreshed account with ordinary permission %s and 100%% usage",
       async (ordinaryUsageAllowed) => {

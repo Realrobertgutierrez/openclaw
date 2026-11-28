@@ -4,7 +4,6 @@ import {
   buildCodexAppServerUsageSnapshot,
   formatCodexUsageLimitErrorMessage,
   resolveCodexAccountUsageLimitResetAtMs,
-  shouldRefreshCodexRateLimitsForUsageLimitMessage,
   summarizeCodexAccountRateLimits,
   summarizeCodexAccountUsage,
   summarizeCodexRateLimits,
@@ -36,9 +35,6 @@ const usageError = (params: Parameters<typeof formatCodexUsageLimitErrorMessage>
 describe("formatCodexUsageLimitErrorMessage", () => {
   it("does not infer a Codex usage limit from unrelated prose", () => {
     expect(formatCodexUsageLimitErrorMessage({ message: "Workspace usage limit" })).toBeUndefined();
-    expect(shouldRefreshCodexRateLimitsForUsageLimitMessage("temporary usage limit warning")).toBe(
-      false,
-    );
   });
 
   it.each([

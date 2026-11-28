@@ -100,6 +100,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
+  priorSupplementalRateLimits?: JsonValue;
   rateLimitsAuthoritative?: boolean;
   nowMs?: number;
 }): string | undefined {
@@ -110,6 +111,20 @@ export function formatCodexUsageLimitErrorMessage(params: {
   const nowMs = params.nowMs ?? Date.now();
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
+  // An account read may omit a feature meter reported by the failed request.
+  // Retain exhausted supplemental timing only when the read did not replace it.
+  for (const prior of collectCodexRateLimitSnapshots(params.priorSupplementalRateLimits)) {
+    if (
+      !isCodexLimitSnapshot(prior) &&
+      snapshotHasLimitBlock(prior) &&
+      selectSnapshotBlockingReset(prior, nowMs) &&
+      !allSnapshots.some(
+        (snapshot) => resolveCodexRateLimitId(snapshot) === resolveCodexRateLimitId(prior),
+      )
+    ) {
+      allSnapshots.push(prior);
+    }
+  }
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const usageSnapshot = snapshots.find(isCodexLimitSnapshot) ?? snapshots[0];
   const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
@@ -158,17 +173,6 @@ export function formatCodexUsageLimitErrorMessage(params: {
     `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
   );
   return parts.join(" ");
-}
-
-export function shouldRefreshCodexRateLimitsForUsageLimitMessage(
-  message: string | null | undefined,
-): boolean {
-  const text = normalizeOptionalString(message);
-  // Only our formatted prefix is a refresh contract. Provider prose alone is
-  // not structural evidence of a Codex usage-limit failure.
-  return Boolean(
-    text?.startsWith(CODEX_USAGE_LIMIT_MESSAGE_PREFIX) && !text.includes("Next reset "),
-  );
 }
 
 export function summarizeCodexRateLimits(

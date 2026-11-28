@@ -23,7 +23,6 @@ import {
   formatCodexUsageLimitErrorMessage,
   readCodexRateLimitReachedType,
   resolveCodexAccountUsageLimitResetAtMs,
-  shouldRefreshCodexRateLimitsForUsageLimitMessage,
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
@@ -329,17 +328,14 @@ async function refreshCodexUsageLimitError(params: {
       ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
       : undefined;
   const rateLimits = refreshed?.value;
-  // Keep existing feature guidance unless the read confirms an ordinary reset.
-  const message =
-    rateLimits &&
-    (shouldRefreshCodexRateLimitsForUsageLimitMessage(initialMessage) ||
-      resolveCodexAccountUsageLimitResetAtMs(rateLimits) !== undefined)
-      ? (formatCodexUsageLimitErrorMessage({
-          ...params.source,
-          rateLimits,
-          rateLimitsAuthoritative: true,
-        }) ?? initialMessage)
-      : initialMessage;
+  const message = rateLimits
+    ? (formatCodexUsageLimitErrorMessage({
+        ...params.source,
+        rateLimits,
+        priorSupplementalRateLimits: params.source.rateLimits,
+        rateLimitsAuthoritative: true,
+      }) ?? initialMessage)
+    : initialMessage;
   return {
     message,
     promptError: new CodexUsageLimitPromptError(
