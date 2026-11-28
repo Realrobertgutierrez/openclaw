@@ -144,16 +144,17 @@ export function mergeCodexRateLimitsUpdate(
       ? update.spendControlReached
       : undefined;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
-  const spendingOnly =
-    reportedSpendControlReached !== undefined &&
-    !isJsonObject(update.primary) &&
-    !isJsonObject(update.secondary) &&
-    typeof update.rateLimitReachedType !== "string";
-  const ordinaryObservation = limitId === "codex" && !spendingOnly;
-  const valueNow =
-    spendingOnly && currentState?.value !== undefined
-      ? currentState.value
-      : mergeRateLimitUpdate(currentState?.value, update, limitId);
+  const ordinaryObservation =
+    limitId === "codex" &&
+    ((typeof update.rateLimitReachedType === "string" &&
+      update.rateLimitReachedType.trim() !== "") ||
+      [update.primary, update.secondary].some(
+        (window) =>
+          isJsonObject(window) &&
+          (typeof window.usedPercent === "number" ||
+            (typeof window.resetsAt === "number" && window.resetsAt > 0)),
+      ));
+  const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId, ordinaryObservation);
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
@@ -161,7 +162,7 @@ export function mergeCodexRateLimitsUpdate(
     spendControlReached,
     spendControlObservedAt:
       reportedSpendControlReached === undefined ? currentState?.spendControlObservedAt : now,
-    // Neither a supplemental meter nor a spending-only bit settles account timing.
+    // Metadata, spending status and supplemental meters do not settle account timing.
     accountObservation: ordinaryObservation
       ? { value: valueNow, observedAt: now, spendControlReached, reportedSpendControlReached }
       : currentState?.accountObservation,
@@ -196,6 +197,7 @@ function mergeRateLimitUpdate(
   current: JsonValue | undefined,
   update: JsonObject,
   limitId: string,
+  ordinaryObservation: boolean,
 ): JsonObject {
   const currentEnvelope = isJsonObject(current) ? current : undefined;
   const currentPrimary = readObjectField(currentEnvelope, "rateLimits");
@@ -215,6 +217,14 @@ function mergeRateLimitUpdate(
       merged[key] = previous;
     }
   }
+  if (limitId === "codex" && !ordinaryObservation) {
+    for (const key of ["primary", "secondary", "rateLimitReachedType"] as const) {
+      const previous = currentForLimit?.[key];
+      if (previous !== undefined) {
+        merged[key] = previous;
+      }
+    }
+  }
   const nextPrimary =
     !currentPrimary || currentPrimaryLimitId === limitId ? merged : currentPrimary;
   let nextByLimitId: JsonObject | undefined;
@@ -231,7 +241,7 @@ function mergeRateLimitUpdate(
     rateLimits: nextPrimary,
     ...(nextByLimitId ? { rateLimitsByLimitId: nextByLimitId } : {}),
   };
-  if (limitId === "codex") {
+  if (ordinaryObservation) {
     // This read-only flag is not part of the new ordinary meter observation.
     delete next.ordinaryUsageAllowed;
   }
