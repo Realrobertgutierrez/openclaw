@@ -88,11 +88,13 @@ export function selectCodexTurnAccountObservation(
   const measuredOrder = state.accountObservationOrder ?? 0;
   const measured = measuredOrder > checkpoint.order ? usable(state.accountObservation) : undefined;
   const bound = state.accountLowerBound;
+  // Partial replies can describe a different meter. Only a conclusive full
+  // reply can supersede a newer, independently measured lower bound.
   const partial =
     bound &&
     bound.order > Math.max(checkpoint.order, measuredOrder) &&
     !(requiresCoverage && coversCodexAccountRateLimitWindows(reference))
-      ? usable(bound.observation)
+      ? bound.observation
       : undefined;
   const observation =
     partial &&
@@ -250,15 +252,17 @@ export function mergeCodexRateLimitsUpdate(
     spendControlReached,
     reportedSpendControlReached,
   };
-  const hasTimedBound =
-    limitId === "codex" &&
-    !ordinaryObservation &&
-    resolveCodexAccountUsageLimitResetAtMs(
-      observation.value,
-      now,
-      spendControlReached,
-      "lower-bound",
-    ) !== undefined;
+  const previousBound = currentState?.accountLowerBound;
+  const reset =
+    limitId === "codex" && !ordinaryObservation
+      ? resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false, "lower-bound")
+      : undefined;
+  const previousReset = resolveCodexAccountUsageLimitResetAtMs(
+    previousBound?.observation.value,
+    now,
+    false,
+    "lower-bound",
+  );
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
@@ -270,9 +274,9 @@ export function mergeCodexRateLimitsUpdate(
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
     accountLowerBound: ordinaryObservation
       ? undefined
-      : hasTimedBound
+      : reset !== undefined && reset >= (previousReset ?? 0)
         ? { observation, order }
-        : currentState?.accountLowerBound,
+        : previousBound,
     reserveNotification:
       limitId === "gpt-reserve" && hasCompleteCodexRateLimitWindows(update, limitId, now)
         ? { value: update, order }

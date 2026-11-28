@@ -398,13 +398,15 @@ it.each([
 });
 
 it.each([
-  [false, true],
-  [false, false],
-  [true, true],
-  [true, false],
+  [false, true, "before"],
+  [false, false, "before"],
+  [true, true, "before"],
+  [true, false, "before"],
+  [true, false, "successive"],
+  [true, false, "disjoint during read"],
 ] as const)(
-  "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s)",
-  async (warm, complete) => {
+  "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s, ordering: %s)",
+  async (warm, complete, ordering) => {
     const now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const primary = { usedPercent: 100, resetsAt: now / 1_000 + 300 };
@@ -416,7 +418,20 @@ it.each([
         ...(complete ? { secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 } } : {}),
       },
     };
-    const client = Object.assign(clientIdentity(), { request: vi.fn().mockResolvedValue(reply) });
+    const client = Object.assign(clientIdentity(), {
+      request: vi.fn(async () => {
+        if (ordering !== "disjoint during read") {
+          return reply;
+        }
+        mergeCodexRateLimitsUpdate(client, notice);
+        return {
+          rateLimits: {
+            limitId: "codex",
+            secondary: { usedPercent: 100, resetsAt: now / 1_000 + 40 },
+          },
+        };
+      }),
+    });
     if (warm) {
       rememberCodexRateLimitsRead(client, {
         rateLimits: {
@@ -428,7 +443,17 @@ it.each([
     }
     const checkpoint = captureCodexRateLimitCheckpoint();
     clock.mockReturnValue(now + 1);
-    mergeCodexRateLimitsUpdate(client, notice);
+    if (ordering !== "disjoint during read") {
+      mergeCodexRateLimitsUpdate(client, notice);
+    }
+    if (ordering === "successive") {
+      mergeCodexRateLimitsUpdate(client, {
+        rateLimits: {
+          limitId: "codex",
+          secondary: { usedPercent: 100, resetsAt: now / 1_000 + 180 },
+        },
+      });
+    }
     const error = new CodexAppServerRpcError(
       { code: -32603, message: "Quota exhausted", data: { codexErrorInfo: "usageLimitExceeded" } },
       "turn/start",
