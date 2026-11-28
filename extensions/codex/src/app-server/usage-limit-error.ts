@@ -299,6 +299,9 @@ function resolveObservedAccountReset(
   authority?: "lower-bound",
   spendControlReached = observation?.spendControlReached,
 ) {
+  if (authority !== "lower-bound" && observation && !hasCompleteAccountCoverage(observation)) {
+    return undefined;
+  }
   return resolveCodexAccountUsageLimitResetAtMs(
     observation?.value,
     undefined,
@@ -410,12 +413,13 @@ async function refreshCodexUsageLimitError(params: {
     (resolveObservedAccountReset(initialObservation, "lower-bound", knownSpendControlReached) ??
       0) > (resolveObservedAccountReset(refreshed, "lower-bound", knownSpendControlReached) ?? 0);
   const selected = keepInitial ? initialObservation : (refreshed ?? initialObservation);
-  // Selecting a deadline does not resolve an untimed meter. Only a conclusive
-  // refresh can remove that uncertainty.
+  // Partial evidence establishes only a lower bound. The same coverage rule
+  // gates exact retry guidance and permission to replace a durable hold.
   const settledObservation =
     selected &&
     !refreshSettles &&
-    (initialObservation?.minimumResetOnly ||
+    (!hasCompleteAccountCoverage(selected) ||
+      initialObservation?.minimumResetOnly ||
       refreshed?.minimumResetOnly ||
       [initialObservation?.value, refreshed?.value].some((value) =>
         readCodexAccountWindows(value).some(({ window }) => isUntimedCodexAccountWindow(window)),
