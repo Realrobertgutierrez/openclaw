@@ -63,13 +63,23 @@ export function selectCodexTurnAccountObservation(
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
 ): CodexRateLimitObservation | undefined {
   const observation = state?.accountObservation;
-  return state &&
-    checkpoint &&
-    observation &&
-    state.revision > checkpoint.revision &&
-    observation.observedAt >= checkpoint.requestedAt
-    ? observation
-    : undefined;
+  if (
+    !state ||
+    !checkpoint ||
+    !observation ||
+    state.revision <= checkpoint.revision ||
+    observation.observedAt < checkpoint.requestedAt
+  ) {
+    return undefined;
+  }
+  // A newer spending-only report does not replace the measured window.
+  return (state.spendControlObservedAt ?? -1) > observation.observedAt
+    ? {
+        ...observation,
+        spendControlReached: state.spendControlReached,
+        reportedSpendControlReached: state.spendControlReached,
+      }
+    : observation;
 }
 
 /** Replaces one physical client's rate-limit cache unless newer ordinary evidence already settled. */
@@ -86,7 +96,12 @@ export function rememberCodexRateLimitsRead(
   if (newerObservation || value === undefined) {
     return newerObservation;
   }
-  const reportedSpendControlReached = readCodexAccountSpendControlReached(value);
+  const newerSpendControl =
+    (currentState?.spendControlObservedAt ?? -1) > checkpoint.requestedAt
+      ? currentState?.spendControlReached
+      : undefined;
+  const reportedSpendControlReached =
+    newerSpendControl ?? readCodexAccountSpendControlReached(value);
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   const observation = {
     value,
@@ -103,7 +118,7 @@ export function rememberCodexRateLimitsRead(
     accountObservation: hasAccount ? observation : undefined,
     spendControlReached,
     spendControlObservedAt:
-      reportedSpendControlReached === undefined
+      newerSpendControl !== undefined || reportedSpendControlReached === undefined
         ? currentState?.spendControlObservedAt
         : checkpoint.requestedAt,
   });
@@ -122,7 +137,6 @@ export function mergeCodexRateLimitsUpdate(
   }
   const currentState = rateLimitsByClient.get(client);
   const limitId = resolveCodexRateLimitId(update);
-  const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId);
   const now = Date.now();
   // Sparse notifications and reads omit this field when its state is unavailable.
   const reportedSpendControlReached =
@@ -130,18 +144,27 @@ export function mergeCodexRateLimitsUpdate(
       ? update.spendControlReached
       : undefined;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
+  const spendingOnly =
+    reportedSpendControlReached !== undefined &&
+    !isJsonObject(update.primary) &&
+    !isJsonObject(update.secondary) &&
+    typeof update.rateLimitReachedType !== "string";
+  const ordinaryObservation = limitId === "codex" && !spendingOnly;
+  const valueNow =
+    spendingOnly && currentState?.value !== undefined
+      ? currentState.value
+      : mergeRateLimitUpdate(currentState?.value, update, limitId);
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
-    revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
+    revision: (currentState?.revision ?? 0) + Number(ordinaryObservation),
     spendControlReached,
     spendControlObservedAt:
       reportedSpendControlReached === undefined ? currentState?.spendControlObservedAt : now,
-    // A supplemental meter does not refresh the account observation.
-    accountObservation:
-      limitId === "codex"
-        ? { value: valueNow, observedAt: now, spendControlReached, reportedSpendControlReached }
-        : currentState?.accountObservation,
+    // Neither a supplemental meter nor a spending-only bit settles account timing.
+    accountObservation: ordinaryObservation
+      ? { value: valueNow, observedAt: now, spendControlReached, reportedSpendControlReached }
+      : currentState?.accountObservation,
   });
 }
 

@@ -196,6 +196,24 @@ it.each([true, false])(
   },
 );
 
+it("keeps quota timing from an in-flight read after a spending-only notification", () => {
+  const now = 1_900_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = clientIdentity();
+  rememberCodexRateLimitsRead(client, { rateLimits: { spendControlReached: true } });
+  const checkpoint = { revision: readCodexRateLimitsRevision(client), requestedAt: now };
+  clock.mockReturnValue(now + 1);
+  mergeCodexRateLimitsUpdate(client, { rateLimits: { spendControlReached: false } });
+  const resetsAt = now / 1_000 + 120;
+  const read = rememberCodexRateLimitsRead(
+    client,
+    { rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt } } },
+    checkpoint,
+  );
+  expect(read?.spendControlReached).toBe(false);
+  expect(resolveCodexAccountUsageLimitResetAtMs(read?.value, now)).toBe(resetsAt * 1_000);
+});
+
 it("keeps read availability across supplemental updates, but not a newer ordinary observation", () => {
   const client = clientIdentity();
   const now = 1_900_000_000_000;

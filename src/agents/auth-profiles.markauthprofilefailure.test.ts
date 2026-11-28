@@ -95,6 +95,43 @@ it("keeps the account quota and a separate same-model throttle independent", asy
   });
 });
 
+it("settles native quota for a saved token but not for its replacement", async () => {
+  const auth = fixture();
+  const now = Date.now();
+  const tokenProfileId = "openai:token";
+  const saveToken = (token: string) =>
+    saveStore(
+      {
+        ...auth.store,
+        profiles: { [tokenProfileId]: { type: "token", provider: "openai", token } },
+      },
+      auth.agentDir,
+      saveOptions,
+    );
+  saveToken("old-token");
+  const store = loadStore(auth.agentDir);
+  const settle = (blockedUntil: number | null, observedAt: number) =>
+    blockUntil({
+      ...auth,
+      store,
+      profileId: tokenProfileId,
+      source: "codex_rate_limits",
+      observedAt,
+      blockedUntil,
+    });
+  const deadline = now + 120_000;
+  await settle(deadline, now);
+  expect(loadStore(auth.agentDir).usageStats?.[tokenProfileId]?.blockedUntil).toBe(deadline);
+  await settle(null, now + 1);
+  expect(loadStore(auth.agentDir).usageStats?.[tokenProfileId]?.blockedUntil).toBeUndefined();
+
+  saveToken("new-token");
+  await settle(deadline, now + 2);
+  const persisted = loadStore(auth.agentDir);
+  expect(persisted.profiles[tokenProfileId]).toMatchObject({ token: "new-token" });
+  expect(persisted.usageStats?.[tokenProfileId]?.blockedUntil).toBeUndefined();
+});
+
 it("does not overwrite fresher credentials with a stale runtime snapshot", async () => {
   const auth = fixture();
   saveStore(
