@@ -100,6 +100,36 @@ it("merges sparse rolling updates without clearing account metadata", () => {
   });
 });
 
+it("retains explicit ordinary spending status across sparse reads and notifications", () => {
+  const client = clientIdentity();
+  const status = () => readRecentCodexRateLimitState(client)?.spendControlReached;
+  const quota = (spendControlReached: boolean | null, limitId = "codex") => ({
+    rateLimits: { ...snapshot(limitId, 45), spendControlReached },
+  });
+  rememberCodexRateLimitsRead(client, quota(true));
+  mergeCodexRateLimitsUpdate(client, quota(null));
+  rememberCodexRateLimitsRead(client, quota(null));
+  mergeCodexRateLimitsUpdate(client, quota(false, "gpt-reserve"));
+  expect(status()).toBe(true);
+  rememberCodexRateLimitsRead(client, quota(false));
+  mergeCodexRateLimitsUpdate(client, quota(null));
+  expect(status()).toBe(false);
+});
+
+it("does not replace a newer ordinary update with an older account read", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(200);
+  const client = clientIdentity();
+  const fresh = { rateLimits: snapshot("codex", 45) };
+  mergeCodexRateLimitsUpdate(client, fresh);
+  now.mockReturnValue(300);
+  rememberCodexRateLimitsRead(client, { rateLimits: snapshot("codex", 100) }, 100);
+  expect(readRecentCodexRateLimitState(client)?.accountObservation).toEqual({
+    value: fresh,
+    observedAt: 200,
+  });
+  expect(readRecentCodexRateLimits(client)).toEqual(fresh);
+});
+
 it("keeps ordinary exhaustion when a sparse Reserve notification follows it", () => {
   const client = clientIdentity();
   const now = 1_900_000_000_000;

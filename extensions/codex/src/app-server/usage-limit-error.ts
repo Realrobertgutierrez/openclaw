@@ -12,10 +12,10 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
-  readCodexRateLimitsRevision,
   readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
+  selectCodexTurnAccountObservation,
   type CodexRateLimitObservation,
   type CodexTurnRateLimitCheckpoint,
 } from "./rate-limit-cache.js";
@@ -329,11 +329,15 @@ async function refreshCodexUsageLimitError(params: {
       ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
       : undefined;
   const rateLimits = refreshed?.value;
+  const knownSpendControlReached = readRecentCodexRateLimitState(
+    params.client,
+  )?.spendControlReached;
   const message = rateLimits
     ? (formatCodexUsageLimitErrorMessage({
         ...params.source,
         rateLimits,
         priorRateLimits: params.source.rateLimits,
+        knownSpendControlReached,
         rateLimitsAuthoritative: true,
       }) ?? initialMessage)
     : initialMessage;
@@ -348,7 +352,11 @@ async function refreshCodexUsageLimitError(params: {
     rateLimitsForProfile: refreshed
       ? {
           ...refreshed,
-          ...(confirmsCodexAccountCapacity(refreshed.value, params.source.rateLimits)
+          ...(confirmsCodexAccountCapacity(
+            refreshed.value,
+            params.source.rateLimits,
+            knownSpendControlReached,
+          )
             ? { confirmedAccountCapacity: true }
             : {}),
         }
@@ -408,8 +416,6 @@ function readCodexTurnStartUsageLimitErrorSource(
   // The cached snapshot may predate this attempt or belong to another turn on
   // the same process. Trust it for the auth profile only when this client saw
   // a primary update after this turn's startup began.
-  const cacheUpdatedDuringTurnStart =
-    beforeTurnStart !== undefined && readCodexRateLimitsRevision(client) > beforeTurnStart.revision;
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
@@ -418,9 +424,7 @@ function readCodexTurnStartUsageLimitErrorSource(
       // The error can carry a snapshot gathered before the reply arrived.
       errorPayload.rateLimits !== undefined && beforeTurnStart
         ? { value: errorPayload.rateLimits, observedAt: beforeTurnStart.requestedAt }
-        : cacheUpdatedDuringTurnStart
-          ? cached?.accountObservation
-          : undefined,
+        : selectCodexTurnAccountObservation(cached, beforeTurnStart),
   };
 }
 

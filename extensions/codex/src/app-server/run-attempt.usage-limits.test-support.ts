@@ -457,6 +457,48 @@ export function registerCodexUsageLimitTests() {
       expectRateRead(harness, true);
     });
 
+    it.each(["startup", "streamed"] as const)(
+      "refreshes after earlier-turn exhaustion arrives late in %s",
+      async (phase) => {
+        const now = Date.now();
+        const resetsAt = Math.ceil(now / 1000) + 120;
+        const settleOldRead = () =>
+          rememberCodexRateLimitsRead(
+            harness.client,
+            rateLimitsUpdated(resetsAt).params,
+            now - 5_000,
+          );
+        const harness: Harness = createStartedThreadHarness(async (method) => {
+          if (method === "turn/start" && phase === "startup") {
+            settleOldRead();
+            throwUsageError();
+          }
+          if (method === "account/rateLimits/read") {
+            return {
+              ordinaryUsageAllowed: true,
+              rateLimits: { limitId: "codex", primary: { usedPercent: 1, resetsAt } },
+            };
+          }
+          return undefined;
+        });
+        const params = createUsageParams("late-previous-native-quota-" + phase);
+        saveAuthProfileStore(params.authProfileStore, params.agentDir);
+        const run = runCodexAppServerAttempt(params);
+        if (phase === "streamed") {
+          await waitForRequest(harness, run, "turn/start");
+          settleOldRead();
+          await harness.notify(
+            turnCompleted({ id: "turn-1", status: "failed", error: usageError }),
+          );
+        }
+        const error = expectUsageLimitPromptError(await run);
+        expectRateRead(harness, true);
+        expect(error.message).toContain("current account usage does not report an exhausted limit");
+        const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+        expect(persisted.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
+      },
+    );
+
     it.each([
       "startup hook",
       "delayed startup reply",

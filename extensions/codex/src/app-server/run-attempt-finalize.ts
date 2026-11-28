@@ -17,7 +17,10 @@ import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-termin
 import { buildCodexContinuityCalibration } from "./context-engine-projection.js";
 import { applyCodexAssistantTerminalOutcome } from "./event-projector-assistant-message.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
-import { readCodexRateLimitsRevision, readRecentCodexRateLimitState } from "./rate-limit-cache.js";
+import {
+  readRecentCodexRateLimitState,
+  selectCodexTurnAccountObservation,
+} from "./rate-limit-cache.js";
 import type { CodexAttemptActiveTurn } from "./run-attempt-active-turn.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import {
@@ -222,11 +225,11 @@ export async function finalizeCodexAttempt(
       );
     }
     const currentTurnAccountObservation =
-      enrichedPromptError instanceof CodexUsageLimitPromptError &&
-      state.rateLimitsBeforeLastTurnStart !== undefined &&
-      readCodexRateLimitsRevision(resourceState.client) >
-        state.rateLimitsBeforeLastTurnStart.revision
-        ? readRecentCodexRateLimitState(resourceState.client)?.accountObservation
+      enrichedPromptError instanceof CodexUsageLimitPromptError
+        ? selectCodexTurnAccountObservation(
+            readRecentCodexRateLimitState(resourceState.client),
+            state.rateLimitsBeforeLastTurnStart,
+          )
         : undefined;
     const refreshedUsageLimitPromptError = await refreshCodexUsageLimitPromptError({
       client: resourceState.client,

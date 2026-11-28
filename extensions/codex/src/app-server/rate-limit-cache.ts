@@ -2,7 +2,7 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
-import { resolveCodexRateLimitId } from "./rate-limits.js";
+import { readCodexAccountSpendControlReached, resolveCodexRateLimitId } from "./rate-limits.js";
 
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
@@ -19,6 +19,7 @@ type CodexRateLimitCacheState = {
   updatedAtMs: number;
   revision: number;
   accountObservation?: CodexRateLimitObservation;
+  spendControlReached?: boolean;
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -27,7 +28,22 @@ const rateLimitsByClient = defineCodexBuildState(
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
 )();
 
-/** Replaces one physical client's cache with an authoritative rate-limit read response. */
+/** Only account evidence gathered at or after this turn's start can settle its quota failure. */
+export function selectCodexTurnAccountObservation(
+  state: CodexRateLimitCacheState | undefined,
+  checkpoint: CodexTurnRateLimitCheckpoint | undefined,
+): CodexRateLimitObservation | undefined {
+  const observation = state?.accountObservation;
+  return state &&
+    checkpoint &&
+    observation &&
+    state.revision > checkpoint.revision &&
+    observation.observedAt >= checkpoint.requestedAt
+    ? observation
+    : undefined;
+}
+
+/** Replaces one physical client's rate-limit cache unless newer ordinary evidence already settled. */
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
@@ -35,12 +51,17 @@ export function rememberCodexRateLimitsRead(
 ): void {
   if (value !== undefined) {
     const currentState = rateLimitsByClient.get(client);
+    if ((currentState?.accountObservation?.observedAt ?? 0) > observedAt) {
+      return;
+    }
     const hasAccount = hasCodexRateLimit(value);
     rateLimitsByClient.set(client, {
       value,
       updatedAtMs: Date.now(),
       revision: (currentState?.revision ?? 0) + Number(hasAccount),
       accountObservation: hasAccount ? { value, observedAt } : undefined,
+      spendControlReached:
+        readCodexAccountSpendControlReached(value) ?? currentState?.spendControlReached,
     });
   }
 }
@@ -63,6 +84,11 @@ export function mergeCodexRateLimitsUpdate(
     value: valueNow,
     updatedAtMs: now,
     revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
+    // Sparse notifications and reads omit this field when its state is unavailable.
+    spendControlReached:
+      limitId === "codex" && typeof update.spendControlReached === "boolean"
+        ? update.spendControlReached
+        : currentState?.spendControlReached,
     // A supplemental meter does not refresh the account observation.
     accountObservation:
       limitId === "codex" ? { value: valueNow, observedAt: now } : currentState?.accountObservation,
