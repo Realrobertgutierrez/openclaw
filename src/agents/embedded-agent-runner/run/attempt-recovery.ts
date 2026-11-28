@@ -478,6 +478,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   };
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
+  const retryObservedAt = promptError ? Date.now() : assistantSignal?.observedAt;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
   // The finished attempt has released its tools. Continue its transcript, including
   // partial output and uncertain effects; never resubmit the original user request.
@@ -505,8 +506,9 @@ export async function recoverEmbeddedRunAttempt(input: {
       code: retryCode,
       message: retryMessage,
       retryAfterMs: promptError
-        ? resolveRetryAfterMs(formatErrorMessage(promptError), Date.now(), promptError)
+        ? resolveRetryAfterMs(formatErrorMessage(promptError), retryObservedAt, promptError)
         : assistantSignal?.retryAfterMs,
+      observedAt: retryObservedAt,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       // Fallback and rotation both require a replay-safe attempt; unsafe attempts
       // may only continue the transcript when the retry controller admits the wait.

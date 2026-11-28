@@ -57,7 +57,7 @@ function expectAttemptOrder(expected: Array<[string, string]>) {
 }
 
 it.each(["idle", "request", "backup-profile", "fallback-model"] as const)(
-  "records timeout cooldown only with an alternative: %s",
+  "recovers a timeout within the turn without holding the profile for later turns: %s",
   async (scenario) => {
     await withModelFallbackWorkspace(async (workspace) => {
       const cfg = makeModelFallbackConfig();
@@ -68,7 +68,7 @@ it.each(["idle", "request", "backup-profile", "fallback-model"] as const)(
         fallbacks: hasFallback ? ["groq/mock-2"] : [],
       };
       cfg.auth = { order: { openai: hasBackup ? ["openai:p1", "openai:p2"] : ["openai:p1"] } };
-      // Stored credentials outside the authorized order must not enable cooldown.
+      // A stored credential outside the authorized order is not an in-turn alternative.
       await writeFallbackMultiProfileAuthStore(workspace.agentDir, { openAiProfileCount: 2 });
       runEmbeddedAttemptMock.mockImplementation(async ({ provider, modelId }) => {
         const failed = runEmbeddedAttemptMock.mock.calls.length === 1;
@@ -98,25 +98,31 @@ it.each(["idle", "request", "backup-profile", "fallback-model"] as const)(
         }
       };
 
-      await run(`timeout-${scenario}`).catch(() => undefined);
-      const stats = (await readFallbackUsageStats(workspace.agentDir))["openai:p1"];
-      if (hasBackup || hasFallback) {
-        expect(stats?.cooldownReason).toBe("timeout");
-        expect(stats?.cooldownUntil).toBeGreaterThan(Date.now());
-        expectAttemptOrder([
-          ["openai", "openai:p1"],
-          hasBackup ? ["openai", "openai:p2"] : ["groq", "groq:p1"],
-        ]);
-      } else {
-        expect(stats?.cooldownUntil).toBeUndefined();
-        expect(stats?.failureCounts?.timeout).toBeUndefined();
-        // Two immediate turns also cover the provider probe throttle closing.
-        for (const name of ["following", "concurrent-peer"]) {
-          const result = await run(`${name}-${scenario}`);
-          expect(result.result.payloads?.[0]?.text).toBe("recovered");
-        }
-        expectAttemptOrder(Array.from({ length: 3 }, () => ["openai", "openai:p1"]));
+      const timedOut = await run(`timeout-${scenario}`).catch(() => undefined);
+      // The ordinary in-turn fallback still answers the timed-out turn.
+      const alternative: Array<[string, string]> = hasBackup
+        ? [["openai", "openai:p2"]]
+        : hasFallback
+          ? [["groq", "groq:p1"]]
+          : [];
+      if (alternative.length) {
+        expect(timedOut?.result.payloads?.[0]?.text).toBe("recovered");
       }
+      const stats = (await readFallbackUsageStats(workspace.agentDir))["openai:p1"];
+      expect(stats?.cooldownUntil).toBeUndefined();
+      expect(stats?.modelCooldowns).toBeUndefined();
+      expect(stats?.failureCounts?.timeout).toBeUndefined();
+      // Two immediate turns start on the timed-out profile and model again.
+      for (const name of ["following", "concurrent-peer"]) {
+        const result = await run(`${name}-${scenario}`);
+        expect(result.result.payloads?.[0]?.text).toBe("recovered");
+      }
+      expectAttemptOrder([
+        ["openai", "openai:p1"],
+        ...alternative,
+        ["openai", "openai:p1"],
+        ["openai", "openai:p1"],
+      ]);
     });
   },
 );

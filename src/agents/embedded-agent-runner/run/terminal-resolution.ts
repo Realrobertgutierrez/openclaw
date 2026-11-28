@@ -476,13 +476,14 @@ async function completeEmbeddedRun(
   });
   if (error) {
     if (input.authProfileId) {
-      const assistant = input.attemptAssistant;
+      const signal = input.attemptAssistant && buildAssistantFailoverSignal(input.attemptAssistant);
       try {
         await input.maybeMarkAuthProfileFailure({
           profileId: input.authProfileId,
           reason: input.assistantProfileFailureReason,
           modelId: input.modelId,
-          retryAfterMs: assistant && buildAssistantFailoverSignal(assistant).retryAfterMs,
+          retryAfterMs: signal?.retryAfterMs,
+          observedAt: signal?.observedAt,
         });
       } catch (bookkeepingError) {
         log.warn(

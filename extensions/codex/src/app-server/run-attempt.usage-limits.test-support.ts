@@ -1,6 +1,12 @@
 import path from "node:path";
 import { AgentHarnessModelRequestPolicyError } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { saveAuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
+import {
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
+  saveAuthProfileStore,
+} from "openclaw/plugin-sdk/agent-runtime";
+import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
+import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { updateAuthProfileStoreWithLock } from "openclaw/plugin-sdk/provider-auth";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
@@ -367,6 +373,94 @@ export function registerCodexUsageLimitTests() {
       );
       expectRateRead(harness, true);
     });
+
+    it.each([
+      "startup hook",
+      "delayed startup reply",
+      "streamed supplemental update",
+      "streamed refresh",
+    ] as const)(
+      "keeps a newer persisted sibling success over exhausted quota during a %s",
+      async (phase) => {
+        const startup = phase === "startup hook" || phase === "delayed startup reply";
+        const resetsAt = Math.ceil(Date.now() / 1000) + 120;
+        const params = createUsageParams("overlapping-native-usage-agent");
+        saveAuthProfileStore(params.authProfileStore, params.agentDir);
+        const profileId = "openai:work";
+        const clock = vi.spyOn(Date, "now");
+        const commitSiblingSuccess = async () => {
+          const at = Date.now() + 1_000;
+          clock.mockReturnValue(at);
+          await updateAuthProfileStoreWithLock({
+            agentDir: params.agentDir,
+            profileId,
+            updater: (store) => {
+              store.usageStats ??= {};
+              store.usageStats[profileId] = { lastUsed: at, lastSuccessAt: at };
+              return true;
+            },
+          });
+          return at;
+        };
+        let successAt: number | undefined;
+        if (phase === "startup hook") {
+          initializeGlobalHookRunner(
+            createMockPluginRegistry([
+              {
+                hookName: "agent_end",
+                handler: async () => {
+                  successAt = await commitSiblingSuccess();
+                },
+              },
+            ]),
+          );
+        }
+        const harness = createStartedThreadHarness(async (method) => {
+          if (method === "turn/start" && startup) {
+            const exhausted = rateLimitsUpdated(resetsAt).params;
+            if (phase === "delayed startup reply") {
+              successAt = await commitSiblingSuccess();
+            }
+            throw Object.assign(new Error(usageError.message), {
+              data: { ...usageError, rateLimits: exhausted },
+            });
+          }
+          if (method === "account/rateLimits/read" && phase === "streamed refresh") {
+            const exhausted = rateLimitsUpdated(resetsAt).params;
+            successAt = await commitSiblingSuccess();
+            return exhausted;
+          }
+          return undefined;
+        });
+        try {
+          const run = runCodexAppServerAttempt(params);
+          if (!startup) {
+            await waitForRequest(harness, run, "turn/start");
+            if (phase === "streamed supplemental update") {
+              await harness.notify(rateLimitsUpdated(resetsAt));
+              successAt = await commitSiblingSuccess();
+              await harness.notify({
+                method: "account/rateLimits/updated",
+                params: { rateLimits: exhaustedLimit(resetsAt + 60, "codex_other") },
+              });
+            }
+            await harness.notify(
+              turnCompleted({ id: "turn-1", status: "failed", error: usageError }),
+            );
+          }
+          expectResetError(await run);
+          expectRateRead(harness, phase === "streamed refresh");
+          expect(successAt).toBeTypeOf("number");
+          const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+          expect(persisted.usageStats?.[profileId]).toEqual({
+            lastUsed: successAt,
+            lastSuccessAt: successAt,
+          });
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    );
 
     it.each([
       { error: usageError, blocked: true },

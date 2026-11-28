@@ -35,7 +35,11 @@ import {
 } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
 import { isProfileInCooldown } from "./usage-state.js";
-import { markAuthProfileBlockedUntil, markAuthProfileFailure } from "./usage.js";
+import {
+  markAuthProfileBlockedUntil,
+  markAuthProfileFailure,
+  maybeReprobeWhamBlockedProfiles,
+} from "./usage.js";
 
 const PRIMARY_ID = "openai:primary";
 const BACKUP_ID = "openai:backup";
@@ -117,7 +121,7 @@ describe("inherited auth-profile usage persistence", () => {
   const fail = (
     store: AuthProfileStore,
     profileId: string,
-    reason: "rate_limit" | "timeout",
+    reason: "rate_limit" | "auth",
     agentDir = childAgentDir,
   ) => markAuthProfileFailure({ store, profileId, reason, agentDir });
   const succeed = (
@@ -168,7 +172,8 @@ describe("inherited auth-profile usage persistence", () => {
         clock.mockRestore();
         await succeed(store, profileId, "openai", agentDir);
         const success = readStats();
-        expect(success?.lastProbeAt).toBeGreaterThan(observedAt);
+        expect(success?.lastSuccessAt).toBeGreaterThan(observedAt);
+        expect(success?.lastProbeAt).toBeUndefined();
         reply.resolve(exhausted());
         await olderFailure;
         expect(readStats()).toEqual(success);
@@ -188,6 +193,499 @@ describe("inherited auth-profile usage persistence", () => {
     },
   );
 
+  it.each([
+    ["the same model", ["gpt-5.5"], true],
+    ["a sibling model", ["gpt-5.5-mini"], false],
+    ["the same model then a sibling", ["gpt-5.5", "gpt-5.5-mini"], true],
+    [
+      "a model with an inherited property name",
+      ["gpt-5.5-mini", "constructor"],
+      true,
+      "constructor",
+    ],
+  ] as const)(
+    "settles a live Retry-After after %s succeeds during the probe",
+    async (_scenario, recoveredModels, recovered, failedModel = "gpt-5.5") => {
+      writeMainStore();
+      const store = ensureAuthProfileStore(mainAgentDir, { profileId: PRIMARY_ID });
+      const arrived = createDeferredCore();
+      const reply = createDeferredCore<Response>();
+      vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+        arrived.resolve();
+        return reply.promise;
+      });
+      const observedAt = Date.now() - 60_000;
+      const retryAfterMs = 120_000;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(observedAt);
+      const failure = markAuthProfileFailure({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        reason: "rate_limit",
+        modelId: failedModel,
+        retryAfterMs,
+      });
+      void failure.catch(() => {});
+      try {
+        await awaitGateBeforeSettlement(arrived.promise, failure, "WHAM probe did not start");
+        clock.mockRestore();
+        for (const modelId of recoveredModels) {
+          await markAuthProfileSuccess({
+            store,
+            profileId: PRIMARY_ID,
+            agentDir: mainAgentDir,
+            provider: "openai",
+            modelId,
+          });
+        }
+        reply.resolve(Response.json({ rate_limit: { limit_reached: false } }));
+        await failure;
+        const stats = loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+        expect(stats?.blockedUntil).toBeUndefined();
+        expect(stats?.lastProbeAt).toBeUndefined();
+        expect(stats?.lastSuccessAt).toBeGreaterThan(observedAt);
+        expect(stats?.modelCooldowns).toEqual(
+          recovered
+            ? undefined
+            : {
+                [failedModel]: {
+                  until: observedAt + retryAfterMs,
+                  reason: "rate_limit",
+                  observedAt,
+                },
+              },
+        );
+      } finally {
+        clock.mockRestore();
+        reply.resolve(new Response(null, { status: 503 }));
+        await failure;
+      }
+    },
+  );
+
+  it("uses the provider reset, not a new local empty-response cooldown", async () => {
+    writeMainStore();
+    const store = ensureAuthProfileStore(mainAgentDir);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const fetchQuota = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({
+        rate_limit: {
+          limit_reached: true,
+          primary_window: { used_percent: 100, reset_after_seconds: 5 },
+        },
+      }),
+    );
+    try {
+      await markAuthProfileFailure({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        modelId: "gpt-5.5",
+        reason: "empty_response",
+      });
+      expect(fetchQuota).toHaveBeenCalledOnce();
+      const persisted = loadPersistedAuthProfileStore(mainAgentDir)!;
+      const stats = persisted.usageStats?.[PRIMARY_ID];
+      expect(stats).toMatchObject({ blockedUntil: now + 5_000, blockedSource: "wham" });
+      expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 4_999, "gpt-5.5-mini")).toBe(true);
+      expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 5_000, "gpt-5.5-mini")).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps an in-flight model Retry-After past an independently recorded account hold", async () => {
+    writeMainStore();
+    const store = ensureAuthProfileStore(mainAgentDir);
+    const now = Date.now();
+    const modelId = "gpt-5.5";
+    await markAuthProfileBlockedUntil({
+      store,
+      profileId: PRIMARY_ID,
+      agentDir: mainAgentDir,
+      source: "codex_rate_limits",
+      observedAt: now,
+      blockedUntil: now + 30_000,
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await markAuthProfileFailure({
+      store,
+      profileId: PRIMARY_ID,
+      agentDir: mainAgentDir,
+      modelId,
+      reason: "rate_limit",
+      observedAt: now + 1,
+      retryAfterMs: 90_000,
+    });
+    const reloaded = loadPersistedAuthProfileStore(mainAgentDir);
+    expect(reloaded?.usageStats?.[PRIMARY_ID]?.blockedUntil).toBe(now + 30_000);
+    expect(reloaded?.usageStats?.[PRIMARY_ID]?.modelCooldowns?.[modelId]?.until).toBe(now + 90_001);
+    expect(isProfileInCooldown(reloaded!, PRIMARY_ID, now + 30_000, modelId)).toBe(true);
+    expect(isProfileInCooldown(reloaded!, PRIMARY_ID, now + 30_000, "gpt-5.5-mini")).toBe(false);
+  });
+
+  it("orders confirmed WHAM recovery from request start, not the earlier admission check", async () => {
+    writeMainStore();
+    const store = ensureAuthProfileStore(mainAgentDir);
+    const now = Date.now();
+    const block = (observedAt: number) =>
+      markAuthProfileBlockedUntil({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        source: "codex_rate_limits",
+        observedAt,
+        blockedUntil: now + 60_000,
+      });
+    await block(now - 10_000);
+    expect(
+      loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID]?.blockedUntil,
+    ).toBe(now + 60_000);
+    const admissionAt = now - 20_000;
+    const requestAt = now;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(requestAt);
+    const fetchQuota = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({ rate_limit: { allowed: true, limit_reached: false } }),
+      );
+    try {
+      await maybeReprobeWhamBlockedProfiles({
+        store,
+        profileIds: [PRIMARY_ID],
+        agentDir: mainAgentDir,
+        forModel: "gpt-5.5",
+        now: admissionAt,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(fetchQuota).toHaveBeenCalledOnce();
+    const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+    expect(read()?.blockedUntil).toBeUndefined();
+    expect(read()?.lastProbeAt).toBe(admissionAt);
+    expect(read()?.lastAccountQuotaAt).toBe(requestAt);
+    expect(read()?.lastSuccessAt).toBeUndefined();
+    await block(now - 5_000);
+    expect(read()?.blockedUntil).toBeUndefined();
+    await block(requestAt + 1);
+    expect(read()?.blockedUntil).toBe(now + 60_000);
+  });
+
+  it.each(["wham", "codex_rate_limits"] as const)(
+    "preserves a legacy SDK model block from %s after a separate account recovery",
+    async (source) => {
+      writeMainStore();
+      const now = Date.now();
+      const modelId = "gpt-5.5";
+      const blockedUntil = now + 60_000;
+      writePersistedAuthProfileStateRaw({
+        version: 1,
+        usageStats: {
+          [PRIMARY_ID]: {
+            blockedUntil,
+            blockedSource: source,
+            blockedReason: "subscription_limit",
+            blockedModel: modelId,
+            blockedScope: "model",
+          },
+        },
+      });
+      const store = ensureAuthProfileStore(mainAgentDir);
+      const fetchQuota = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          Response.json({ rate_limit: { allowed: true, limit_reached: false } }),
+        );
+      await markAuthProfileFailure({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        modelId: "gpt-5.5-mini",
+        reason: "rate_limit",
+      });
+      expect(fetchQuota).toHaveBeenCalledOnce();
+      const persisted = loadPersistedAuthProfileStore(mainAgentDir);
+      expect(persisted?.usageStats?.[PRIMARY_ID]?.blockedUntil).toBeUndefined();
+      expect(persisted?.usageStats?.[PRIMARY_ID]?.modelCooldowns).toEqual({
+        [modelId]: { reason: "subscription_limit", until: blockedUntil, source },
+      });
+      expect(isProfileInCooldown(persisted!, PRIMARY_ID, now, modelId)).toBe(true);
+      expect(isProfileInCooldown(persisted!, PRIMARY_ID, now, "gpt-5.5-mini")).toBe(false);
+    },
+  );
+
+  it("does not renew an older account hold when a sibling succeeds during admission", async () => {
+    const startedAt = Date.now() - 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+    const modelId = "gpt-5.5";
+    const window = {
+      reason: "subscription_limit",
+      source: "wham",
+      until: startedAt + 120_000,
+    } as const;
+    const fixture = createMainStore();
+    fixture.usageStats = {
+      [PRIMARY_ID]: {
+        blockedUntil: window.until,
+        blockedReason: "subscription_limit",
+        blockedSource: "wham",
+        modelCooldowns: { [modelId]: window },
+      },
+    };
+    writeMainStore(fixture);
+    const store = ensureAuthProfileStore(mainAgentDir, { profileId: PRIMARY_ID });
+    const arrived = createDeferredCore();
+    const reply = createDeferredCore<Response>();
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => {
+      arrived.resolve();
+      return reply.promise;
+    });
+    const probe = maybeReprobeWhamBlockedProfiles({
+      store,
+      profileIds: [PRIMARY_ID],
+      agentDir: mainAgentDir,
+      forModel: modelId,
+      now: startedAt,
+    });
+    void probe.catch(() => {});
+    try {
+      await awaitGateBeforeSettlement(arrived.promise, probe, "WHAM admission probe did not start");
+      clock.mockReturnValue(startedAt + 1);
+      await markAuthProfileSuccess({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        provider: "openai",
+        modelId: "gpt-5.5-mini",
+      });
+      reply.resolve(
+        Response.json({
+          rate_limit: {
+            limit_reached: true,
+            primary_window: { used_percent: 100, reset_after_seconds: 3_600 },
+          },
+        }),
+      );
+      await probe;
+      const stats = loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+      expect(stats?.blockedUntil).toBeUndefined();
+      expect(stats?.modelCooldowns).toEqual({ [modelId]: window });
+      expect(isProfileInCooldown(store, PRIMARY_ID, Date.now(), "gpt-5.5-mini")).toBe(false);
+    } finally {
+      clock.mockRestore();
+      reply.resolve(new Response(null, { status: 503 }));
+      await probe;
+    }
+  });
+
+  it.each([40_000, 120_000])(
+    "keeps an ordinary account reset of %i ms over a supplemental renewal",
+    async (resetMs) => {
+      writeMainStore();
+      const store = ensureAuthProfileStore(mainAgentDir);
+      const now = Date.now();
+      const nativeBlock = (observedAt: number, blockedUntil: number) =>
+        markAuthProfileBlockedUntil({
+          store,
+          profileId: PRIMARY_ID,
+          agentDir: mainAgentDir,
+          source: "codex_rate_limits",
+          observedAt,
+          blockedUntil,
+        });
+      await nativeBlock(now - 20_000, now + 30_000);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const fetchQuota = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        Response.json({
+          rate_limit: { limit_reached: false },
+          additional_rate_limits: [
+            {
+              rate_limit: {
+                limit_reached: true,
+                primary_window: { used_percent: 100, reset_after_seconds: 60 },
+              },
+            },
+          ],
+        }),
+      );
+      try {
+        await maybeReprobeWhamBlockedProfiles({
+          store,
+          profileIds: [PRIMARY_ID],
+          agentDir: mainAgentDir,
+        });
+        expect(fetchQuota).toHaveBeenCalledOnce();
+        const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+        expect(read()?.blockedUntil).toBe(now + 60_000);
+        await nativeBlock(now - 10_000, now + resetMs);
+        expect(read()).toMatchObject({
+          blockedUntil: now + resetMs,
+          blockedSource: "codex_rate_limits",
+          lastAccountQuotaAt: now - 10_000,
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
+  it("keeps a 90-second model Retry-After alongside a simultaneous 30-second WHAM hold", async () => {
+    writeMainStore();
+    const store = ensureAuthProfileStore(mainAgentDir);
+    const now = Date.now();
+    const modelId = "gpt-5.5";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({
+        rate_limit: {
+          limit_reached: true,
+          primary_window: { used_percent: 100, reset_after_seconds: 30 },
+        },
+      }),
+    );
+    try {
+      await markAuthProfileFailure({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        modelId,
+        reason: "rate_limit",
+        retryAfterMs: 90_000,
+      });
+      const persisted = loadPersistedAuthProfileStore(mainAgentDir)!;
+      expect(persisted.usageStats?.[PRIMARY_ID]?.blockedUntil).toBe(now + 30_000);
+      expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 30_000, "gpt-5.5-mini")).toBe(false);
+      expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 30_000, modelId)).toBe(true);
+      expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 90_000, modelId)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps ordinary WHAM recovery after a newer supplemental probe settles", async () => {
+    writeMainStore();
+    const store = ensureAuthProfileStore(mainAgentDir);
+    const now = Date.now();
+    await markAuthProfileBlockedUntil({
+      store,
+      profileId: PRIMARY_ID,
+      agentDir: mainAgentDir,
+      observedAt: now - 1_000,
+      blockedUntil: now + 30_000,
+      source: "codex_rate_limits",
+    });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const arrived = createDeferredCore();
+    const capacity = createDeferredCore<Response>();
+    vi.spyOn(globalThis, "fetch")
+      .mockImplementationOnce(() => {
+        arrived.resolve();
+        return capacity.promise;
+      })
+      .mockResolvedValueOnce(
+        Response.json({
+          rate_limit: { limit_reached: false },
+          additional_rate_limits: [
+            {
+              rate_limit: {
+                limit_reached: true,
+                primary_window: { used_percent: 100, reset_after_seconds: 60 },
+              },
+            },
+          ],
+        }),
+      );
+    const recovery = maybeReprobeWhamBlockedProfiles({
+      store,
+      profileIds: [PRIMARY_ID],
+      agentDir: mainAgentDir,
+    });
+    void recovery.catch(() => {});
+    try {
+      await awaitGateBeforeSettlement(
+        arrived.promise,
+        recovery,
+        "ordinary quota request did not start",
+      );
+      clock.mockReturnValue(now + 1);
+      await markAuthProfileFailure({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        reason: "rate_limit",
+      });
+      const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+      expect(read()).toMatchObject({ lastProbeAt: now + 1, blockedUntil: now + 60_001 });
+      capacity.resolve(Response.json({ rate_limit: { limit_reached: false } }));
+      await recovery;
+      expect(read()?.blockedUntil).toBeUndefined();
+      expect(read()).toMatchObject({ lastProbeAt: now + 1, lastAccountQuotaAt: now });
+    } finally {
+      clock.mockRestore();
+      capacity.resolve(new Response(null, { status: 503 }));
+      await recovery;
+    }
+  });
+
+  it("does not renew an account hold that expires while a supplemental probe is pending", async () => {
+    const startedAt = Date.now();
+    const blockedUntil = startedAt + 60_000;
+    const fixture = createMainStore();
+    fixture.usageStats = {
+      [PRIMARY_ID]: {
+        blockedUntil,
+        blockedReason: "subscription_limit",
+        blockedSource: "codex_rate_limits",
+      },
+    };
+    writeMainStore(fixture);
+    const store = ensureAuthProfileStore(mainAgentDir, { profileId: PRIMARY_ID });
+    const arrived = createDeferredCore();
+    const reply = createDeferredCore<Response>();
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => {
+      arrived.resolve();
+      return reply.promise;
+    });
+    const probe = maybeReprobeWhamBlockedProfiles({
+      store,
+      profileIds: [PRIMARY_ID],
+      agentDir: mainAgentDir,
+      forModel: "gpt-5.5",
+      now: startedAt,
+    });
+    void probe.catch(() => {});
+    const settledAt = blockedUntil + 1;
+    const clock = vi.spyOn(Date, "now");
+    try {
+      await awaitGateBeforeSettlement(arrived.promise, probe, "WHAM admission probe did not start");
+      clock.mockReturnValue(settledAt);
+      reply.resolve(
+        Response.json({
+          rate_limit: { limit_reached: false },
+          additional_rate_limits: [
+            {
+              rate_limit: {
+                limit_reached: true,
+                primary_window: { used_percent: 100, reset_after_seconds: 3600 },
+              },
+            },
+          ],
+        }),
+      );
+      await probe;
+      const stats = loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+      expect(stats?.blockedSource).toBe("codex_rate_limits");
+      expect(stats?.blockedUntil).toBe(blockedUntil);
+      expect(isProfileInCooldown(store, PRIMARY_ID, settledAt, "gpt-5.5-mini")).toBe(false);
+    } finally {
+      clock.mockRestore();
+      reply.resolve(new Response(null, { status: 503 }));
+      await probe;
+    }
+  });
+
   it("keeps selected personal health in its owner without publishing credentials or selection", async () => {
     writeMainStore();
     const owner = ensureProfileForEmail("alice@example.test");
@@ -197,8 +695,11 @@ describe("inherited auth-profile usage persistence", () => {
     expect(turnStore.profiles[aliceId]?.provider).toBe("anthropic");
     expect(turnStore.profiles[bobId]).toBeUndefined();
 
-    await fail(turnStore, aliceId, "timeout");
-    expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
+    await fail(turnStore, aliceId, "auth");
+    expect(readUserModelAuthProfile(aliceId)?.usageStats).toMatchObject({
+      cooldownUntil: expect.any(Number),
+      cooldownReason: "auth",
+    });
     await succeed(turnStore, aliceId, "anthropic");
     expect(readUserModelAuthProfile(aliceId)?.usageStats).toMatchObject({
       errorCount: 0,
@@ -328,19 +829,22 @@ describe("inherited auth-profile usage persistence", () => {
     expect(readUserModelAuthProfile(personalId)?.credential).toBeDefined();
   });
 
-  it("keeps an inherited primary blocked for the next child run", async () => {
+  it("keeps an inherited model block across child runs without blocking siblings", async () => {
     writeMainStore();
     const localCooldownUntil = Date.now() + 30 * 60 * 1000;
     const childStore = createChildStore(localCooldownUntil);
-    const blockedUntil = Date.now() + 60 * 60 * 1000;
+    const observedAt = Date.now();
+    const blockedUntil = observedAt + 60 * 60 * 1000;
 
+    const model = "gpt-5.6-sol";
     await markAuthProfileBlockedUntil({
       store: childStore,
       profileId: PRIMARY_ID,
       blockedUntil,
+      observedAt,
       source: "codex_rate_limits",
       agentDir: childAgentDir,
-      modelId: "gpt-5.6-sol",
+      modelId: model,
     });
 
     expect(childStore.usageStats?.[LOCAL_ID]?.cooldownUntil).toBe(localCooldownUntil);
@@ -350,14 +854,18 @@ describe("inherited auth-profile usage persistence", () => {
 
     clearRuntimeAuthProfileStoreSnapshots();
     const nextRunStore = ensureAuthProfileStore(childAgentDir);
-    expect({
-      ownerBlockedUntil:
-        loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID]?.blockedUntil,
-      nextRunOrder: resolveAuthProfileOrder({ store: nextRunStore, provider: "openai" }),
-    }).toEqual({
-      ownerBlockedUntil: blockedUntil,
-      nextRunOrder: [BACKUP_ID, LOCAL_ID, PRIMARY_ID],
+    const ownerUsage = loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+    expect(ownerUsage?.blockedUntil).toBeUndefined();
+    expect(ownerUsage?.modelCooldowns?.[model]).toEqual({
+      until: blockedUntil,
+      observedAt,
+      reason: "subscription_limit",
+      source: "codex_rate_limits",
     });
+    const nextRunOrder = (forModel: string) =>
+      resolveAuthProfileOrder({ store: nextRunStore, provider: "openai", forModel });
+    expect(nextRunOrder(model)).toEqual([BACKUP_ID, LOCAL_ID, PRIMARY_ID]);
+    expect(nextRunOrder("gpt-5.6-sibling")[0]).toBe(PRIMARY_ID);
   });
 
   it("honors an earlier authenticated quota reset without releasing other profiles", async () => {

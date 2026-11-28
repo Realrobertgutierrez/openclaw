@@ -5,6 +5,7 @@ import {
   createAuthProfileStoreFixture,
   createOAuthRefreshCredential,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
+import { coerceProfileUsageStats } from "../../agents/auth-profiles/profile-usage-stats.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -98,6 +99,8 @@ const block = (
 
 describe("modelsAuthListCommand", () => {
   beforeEach(() => {
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
     vi.clearAllMocks();
     mocks.loadModelsConfig.mockReset().mockResolvedValue({} as OpenClawConfig);
     mocks.ensureAuthProfileStore.mockReset();
@@ -106,12 +109,14 @@ describe("modelsAuthListCommand", () => {
       .mockImplementation((agentDir: string) => `${agentDir}/openclaw-agent.sqlite`);
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   it.each([NOW - 1, NOW])(
     "omits expired cooldown and disabled diagnostics (until=%s)",
     async (until) => {
-      vi.spyOn(Date, "now").mockReturnValue(NOW);
       setOAuthProfile("anthropic:expired", "anthropic", {
         cooldownUntil: until,
         cooldownReason: "auth",
@@ -130,11 +135,13 @@ describe("modelsAuthListCommand", () => {
   it("escapes profile labels, model blocks and store paths only in terminal output", async () => {
     const profileId = "openai:café\x1b[31m\nforged\tprofile\r\x00\x85";
     const model = "café\x1b[2J\nforged-model";
-    setOAuthProfile(
-      profileId,
-      "openai",
-      block(1_900_000_100_000, { blockedModel: model, blockedScope: "model" }),
-    );
+    setOAuthProfile(profileId, "openai", {
+      modelCooldowns: {
+        [model]: { until: NOW + 120_000, reason: "subscription_limit", source: "wham" },
+        limited: { until: NOW + 60_000, reason: "rate_limit" },
+        expired: { until: NOW, reason: "rate_limit" },
+      },
+    });
     mocks.resolveAuthStatePathForDisplay.mockReturnValue("/tmp/café\x1b[31m\nstore.sqlite");
     const { text, json } = await listBoth();
 
@@ -142,7 +149,22 @@ describe("modelsAuthListCommand", () => {
     expect(text.at(-1)).toContain("- openai:café\\nforged\\tprofile\\r [openai/oauth;");
     expect(text.at(-1)).toContain("for model café\\nforged-model until");
     expect(text.join("")).not.toMatch(/\p{Cc}/u);
-    expectProfile(json, { id: profileId, label: profileId, blockedModel: model });
+    expect(text.at(-1)).toContain("cooldown:rate_limit for model limited until");
+    expect(text.at(-1)).not.toContain("for model expired");
+    expectProfile(json, {
+      id: profileId,
+      label: profileId,
+      blockedModel: model,
+      modelCooldowns: [
+        {
+          modelId: model,
+          reason: "subscription_limit",
+          until: "2026-08-30T00:02:00.000Z",
+          source: "wham",
+        },
+        { modelId: "limited", reason: "rate_limit", until: "2026-08-30T00:01:00.000Z" },
+      ],
+    });
     expect(json).toMatchObject({ authStatePath: "/tmp/café\x1b[31m\nstore.sqlite" });
   });
 
@@ -213,17 +235,22 @@ describe("modelsAuthListCommand", () => {
   });
 
   it("projects only active subscription blocks in text and JSON", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(NOW);
     const profile = { type: "api_key", provider: "openai", key: "credential-secret" } as const;
     const usageStats = {
       "openai:profile-wide": block(NOW + 60_000, {
         blockedSource: "codex_rate_limits",
         blockedModel: "legacy-model-must-not-leak",
       }),
-      "openai:model-scoped": block(NOW + 120_000, {
-        blockedModel: "gpt-5.5",
-        blockedScope: "model",
-      }),
+      "openai:model-scoped":
+        coerceProfileUsageStats(
+          block(NOW + 120_000, { blockedModel: "gpt-5.5", blockedScope: "model" }),
+        ) ?? {},
+      "openai:multiple-models": {
+        modelCooldowns: {
+          "gpt-5.5": { until: NOW + 120_000, reason: "subscription_limit", source: "wham" },
+          "gpt-5.5-mini": { until: NOW + 180_000, reason: "subscription_limit" },
+        },
+      } satisfies NonNullable<AuthProfileStore["usageStats"]>[string],
       "openai:model-scope-without-model": block(NOW + 180_000, { blockedScope: "model" }),
       "openai:expired": block(NOW - 1, {
         blockedSource: "codex_rate_limits",
@@ -263,6 +290,31 @@ describe("modelsAuthListCommand", () => {
     }
     expectBlock("openai:profile-wide", "2026-08-30T00:01:00.000Z", "codex_rate_limits");
     expectBlock("openai:model-scoped", "2026-08-30T00:02:00.000Z", "wham", "gpt-5.5");
+    expect(byId["openai:model-scoped"]?.modelCooldowns).toEqual([
+      {
+        modelId: "gpt-5.5",
+        reason: "subscription_limit",
+        until: "2026-08-30T00:02:00.000Z",
+        source: "wham",
+      },
+    ]);
+    expect(byId["openai:multiple-models"]).not.toHaveProperty("blockedUntil");
+    const multiModelLine = text.find((line) => line.includes("openai:multiple-models"));
+    expect(multiModelLine).toContain(
+      "blocked:subscription_limit via wham for model gpt-5.5 until 2026-08-30T00:02:00.000Z",
+    );
+    expect(multiModelLine).toContain(
+      "blocked:subscription_limit for model gpt-5.5-mini until 2026-08-30T00:03:00.000Z",
+    );
+    expect(byId["openai:multiple-models"]?.modelCooldowns).toEqual([
+      {
+        modelId: "gpt-5.5",
+        reason: "subscription_limit",
+        until: "2026-08-30T00:02:00.000Z",
+        source: "wham",
+      },
+      { modelId: "gpt-5.5-mini", reason: "subscription_limit", until: "2026-08-30T00:03:00.000Z" },
+    ]);
     expectBlock("openai:model-scope-without-model", "2026-08-30T00:03:00.000Z", "wham");
     for (const id of ["openai:expired", "openai:invalid"]) {
       expect(text.find((line) => line.includes(id))).not.toContain("blocked:");

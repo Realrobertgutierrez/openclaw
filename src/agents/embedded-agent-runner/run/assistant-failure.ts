@@ -423,6 +423,7 @@ export async function handleEmbeddedAssistantFailure(input: {
           reason: assistantProfileFailureReason,
           modelId,
           retryAfterMs: assistantSignal?.retryAfterMs,
+          observedAt: assistantSignal?.observedAt,
         });
       } catch (err) {
         log.warn(`profile failure mark failed: ${String(err)}`);
@@ -551,7 +552,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       rateLimitResetAt:
         assistantSignal?.retryAfterMs === undefined
           ? undefined
-          : Date.now() + assistantSignal.retryAfterMs,
+          : assistantSignal.observedAt + assistantSignal.retryAfterMs,
       provider: activeErrorContext.provider,
       model: activeErrorContext.model,
       profileId: runtime.lastProfileId,

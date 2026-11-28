@@ -40,7 +40,9 @@ import type {
   AuthProfileFailureReason,
   AuthProfileStore,
 } from "../../auth-profiles/types.js";
+import { reserveAuthProfileUsagePreparation } from "../../auth-profiles/usage-lifecycle.js";
 import { isProfileInCooldown } from "../../auth-profiles/usage-state.js";
+import { markAuthProfileBlockedUntil, markAuthProfileFailure } from "../../auth-profiles/usage.js";
 import { markEmbeddedRunAuthProfileSuccess } from "./auth-profile-success.js";
 import { createRetryController } from "./failover-retry-controller.test-support.js";
 
@@ -163,13 +165,14 @@ async function fixture(
     agentDir,
     sharedBefore,
     localBefore,
-    fail: (reason: AuthProfileFailureReason = "timeout") =>
+    fail: (reason: AuthProfileFailureReason = "auth") =>
       controller.maybeMarkAuthProfileFailure({ profileId: selectedId, reason }),
-    succeed: () =>
+    succeed: (modelId?: string) =>
       markEmbeddedRunAuthProfileSuccess({
         profileId: selectedId,
         profileStore: store,
         provider: accountProvider,
+        modelId,
         agentDir: owner === "shared" ? undefined : agentDir,
         runId,
         sessionId,
@@ -192,25 +195,33 @@ it("publishes a same-model Retry-After cooldown before waiting so another run se
     const maintenance = createOpenClawDatabaseMaintenanceScope();
     maintenance.run(f.succeed);
     await maintenance.close();
-    const retryAfterMs = 1_600_000;
-    const readDuringWait = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async () => {
-      const concurrentStore = ensureAuthProfileStore(f.agentDir);
-      const stats = concurrentStore.usageStats?.[f.profileId];
-      expect(stats).toMatchObject({
-        cooldownReason: "rate_limit",
-        cooldownModel: "synthetic-model",
+    const order = (store: AuthProfileStore, forModel: string) =>
+      resolveAuthProfileOrder({
+        cfg: { auth: { order: { [provider]: [f.profileId, siblingId] } } },
+        store,
+        provider,
+        forModel,
       });
-      expect(stats?.cooldownUntil).toBe((stats?.lastRateLimitAt ?? 0) + retryAfterMs);
-      expect(isProfileInCooldown(concurrentStore, f.profileId, Date.now(), "synthetic-model")).toBe(
+    expect(order(ensureAuthProfileStore(f.agentDir), "synthetic-model")).toEqual([
+      f.profileId,
+      siblingId,
+    ]);
+    const retryAfterMs = 1_600_000;
+    const observedAt = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(observedAt);
+    const readDuringWait = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async () => {
+      const stats = loadPersistedAuthProfileStore(f.ownerDir)?.usageStats?.[f.profileId];
+      expect(stats?.lastRateLimitAt).toBe(observedAt);
+      expect(stats?.modelCooldowns).toEqual({
+        "synthetic-model": { reason: "rate_limit", until: observedAt + retryAfterMs, observedAt },
+      });
+      expect(stats?.cooldownUntil).toBeUndefined();
+      const concurrentStore = ensureAuthProfileStore(f.agentDir);
+      expect(isProfileInCooldown(concurrentStore, f.profileId, observedAt, "synthetic-model")).toBe(
         true,
       );
-      expect(
-        resolveAuthProfileOrder({
-          store: concurrentStore,
-          provider,
-          forModel: "synthetic-model",
-        })[0],
-      ).toBe(siblingId);
+      expect(order(concurrentStore, "synthetic-model")).toEqual([siblingId, f.profileId]);
+      expect(order(concurrentStore, "another-model")).toEqual([f.profileId, siblingId]);
     });
     f.controller.observeAttempt({ providerRetryMaxRetries: 1 });
     await expect(
@@ -266,6 +277,134 @@ function holdWorker(usageOnly = true) {
   return { entered: entered.promise, release: release.resolve, restore: () => spy.mockRestore() };
 }
 
+it.each(["personal", "shared"] as const)(
+  "records the %s profile success before a quota observation even when the usage write waits",
+  (owner) =>
+    withFixture(async (f) => {
+      const maintenance = createOpenClawDatabaseMaintenanceScope();
+      const gate = holdWorker(owner === "shared");
+      const successAt = Date.now() - 10_000;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(successAt);
+      maintenance.run(f.succeed);
+      const settled = maintenance.close();
+      try {
+        await awaitGateBeforeSettlement(gate.entered, settled, "Success settled before dispatch");
+        clock.mockRestore();
+        const observedAt = Date.now() - 1;
+        expect(observedAt).toBeGreaterThan(successAt);
+        gate.release();
+        await settled;
+        gate.restore();
+        const readUsage = () =>
+          owner === "personal"
+            ? readUserModelAuthProfile(f.profileId)?.usageStats
+            : loadPersistedAuthProfileStore(f.ownerDir)?.usageStats?.[f.profileId];
+        if (owner === "shared") {
+          const blockedUntil = observedAt + 60_000;
+          await markAuthProfileBlockedUntil({
+            store: f.store,
+            profileId: f.profileId,
+            source: "codex_rate_limits",
+            observedAt,
+            blockedUntil,
+          });
+          expect(readUsage()?.blockedUntil).toBe(blockedUntil);
+        }
+        expect(readUsage()?.lastSuccessAt).toBe(successAt);
+      } finally {
+        clock.mockRestore();
+        gate.release();
+        await settled;
+        gate.restore();
+      }
+    }, owner),
+);
+
+it.each(["account quota", "model throttle", "shorter overlapping throttle"] as const)(
+  "keeps a newer %s when earlier inference success settles last",
+  (kind) =>
+    withFixture(async (f) => {
+      const modelId = "synthetic-model";
+      const observedAt = Date.now();
+      const overlapping = kind === "shorter overlapping throttle";
+      const blockedUntil = observedAt + (overlapping ? 80_000 : 60_000);
+      if (kind === "account quota") {
+        await markAuthProfileBlockedUntil({
+          store: f.store,
+          profileId: f.profileId,
+          source: "codex_rate_limits",
+          observedAt,
+          blockedUntil,
+        });
+      } else {
+        const throttle = (at: number, retryAfterMs: number) =>
+          markAuthProfileFailure({
+            store: f.store,
+            profileId: f.profileId,
+            modelId,
+            reason: "rate_limit",
+            retryAfterMs,
+            observedAt: at,
+          });
+        if (overlapping) {
+          await throttle(observedAt - 10_000, 90_000);
+        }
+        await throttle(observedAt, overlapping ? 20_000 : 60_000);
+      }
+      const storedDeadline = () => {
+        const stats = loadPersistedAuthProfileStore(f.ownerDir)?.usageStats?.[f.profileId];
+        return kind === "account quota"
+          ? stats?.blockedUntil
+          : stats?.modelCooldowns?.[modelId]?.until;
+      };
+      expect(storedDeadline()).toBe(blockedUntil);
+      const maintenance = createOpenClawDatabaseMaintenanceScope();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(observedAt - 5_000);
+      try {
+        maintenance.run(() => f.succeed(modelId));
+      } finally {
+        clock.mockRestore();
+      }
+      await maintenance.close();
+      expect(
+        loadPersistedAuthProfileStore(f.ownerDir)?.usageStats?.[f.profileId]?.lastSuccessAt,
+      ).toBe(observedAt - 5_000);
+      expect(storedDeadline()).toBe(blockedUntil);
+      expect(
+        isProfileInCooldown(ensureAuthProfileStore(f.agentDir), f.profileId, Date.now(), modelId),
+      ).toBe(true);
+    }),
+);
+
+it("keeps the provider Retry-After deadline when preparation waits", () =>
+  withFixture(async (f) => {
+    const modelId = "synthetic-model";
+    const observedAt = Date.now();
+    const deadline = observedAt + 40_000;
+    const reservation = reserveAuthProfileUsagePreparation([`path:${f.database.path}`]);
+    await reservation.ready;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(observedAt);
+    const recorded = markAuthProfileFailure({
+      store: f.store,
+      profileId: f.profileId,
+      modelId,
+      reason: "rate_limit",
+      retryAfterMs: deadline - observedAt,
+    });
+    try {
+      clock.mockReturnValue(observedAt + 5_000);
+      reservation.release();
+      await recorded;
+      expect(
+        loadPersistedAuthProfileStore(f.ownerDir)?.usageStats?.[f.profileId]?.modelCooldowns?.[
+          modelId
+        ]?.until,
+      ).toBe(deadline);
+    } finally {
+      clock.mockRestore();
+    }
+  }));
+
 it.each<Owner>(["personal", "shared", "inherited", "agent"])(
   "records embedded success then failure in the %s owner without caller SQL",
   (owner) =>
@@ -291,9 +430,9 @@ it.each<Owner>(["personal", "shared", "inherited", "agent"])(
       expect(usage).toMatchObject({
         lastUsed: owner === "inherited" ? 17 : expect.any(Number),
         errorCount: 1,
-        failureCounts: { timeout: 1 },
-        cooldownReason: "timeout",
+        cooldownReason: "auth",
       });
+      expect(usage?.failureCounts).toEqual({ auth: 1 });
       expect(f.store.usageStats?.[f.profileId]).toEqual(usage);
       if (owner === "personal") {
         expect(personal?.credential).toEqual(f.initial?.credential);
@@ -479,9 +618,9 @@ it.each(["sibling rotation", "sibling addition", "selected rotation"] as const)(
           const persisted = loadPersistedAuthProfileStore();
           expect(persisted?.usageStats?.[sharedId]).toMatchObject({
             errorCount: 3,
-            failureCounts: { auth: 2, timeout: 1 },
-            cooldownReason: "timeout",
+            cooldownReason: "auth",
           });
+          expect(persisted?.usageStats?.[sharedId]?.failureCounts).toEqual({ auth: 3 });
           expect(f.store.usageStats?.[sharedId]).toEqual(persisted?.usageStats?.[sharedId]);
         }
         expect(loadPersistedAuthProfileStore()?.profiles).toEqual(replacement.profiles);
@@ -544,10 +683,9 @@ it("does not replay or publish when transport loses a committed usage reply", ()
     });
     await expect(f.fail()).rejects.toMatchObject({ code: "outcome-unknown" });
     expect(writes).toBe(1);
-    expect(loadPersistedAuthProfileStore()?.usageStats?.[sharedId]).toMatchObject({
-      errorCount: 3,
-      failureCounts: { auth: 2, timeout: 1 },
-    });
+    const persisted = loadPersistedAuthProfileStore()?.usageStats?.[sharedId];
+    expect(persisted?.errorCount).toBe(3);
+    expect(persisted?.failureCounts).toEqual({ auth: 3 });
     expect(f.store).toEqual(before);
   }));
 

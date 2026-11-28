@@ -481,6 +481,7 @@ it("recovers four short rate limits with the default budget without rotating pro
     expect(outcome).toMatchObject({ provider: "openai", model: "mock-1", attempts: [] });
     expect(outcome.result.payloads?.[0]?.text).toContain("fifth attempt ok");
     expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
+    expect(usageStats["openai:p1"]?.modelCooldowns).toBeUndefined();
     expect(usageStats["openai:p1"]?.disabledUntil).toBeUndefined();
   });
 });
@@ -506,6 +507,7 @@ it.each([false, true])("walks the mixed fault chain (exhausted=%s)", async (exha
       expect(retryDelays()).toEqual([1_000, 2_000, 4_000]);
       // The usage-limit 429 carried no provider timing: rotate now, without a cooldown.
       expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
+      expect(usageStats["openai:p1"]?.modelCooldowns).toBeUndefined();
       expect(usageStats["openai:p1"]?.lastRateLimitAt).toEqual(expect.any(Number));
       expect(usageStats["openai:p2"]?.cooldownReason).toMatch(/^auth/);
       if (exhausted) {
@@ -573,7 +575,7 @@ it.each(["model fallback", "auth profile", "exhausted profiles"] as const)(
       [rateLimit, exhausted ? rateLimit : { status: 200, text: "backup recovered" }],
       { openai: modelFallback ? 1 : 2, groq: modelFallback },
       modelFallback ? ["groq/mock-2"] : [],
-      ({ outcome, observations, usageStats }) => {
+      ({ outcome, observations, usageStats, startedAt }) => {
         expect(attemptRoutes(observations)).toEqual([
           ["openai", "mock-1", "openai:p1"],
           modelFallback ? ["groq", "mock-2", "groq:p1"] : ["openai", "mock-1", "openai:p2"],
@@ -588,9 +590,17 @@ it.each(["model fallback", "auth profile", "exhausted profiles"] as const)(
         } else {
           expect(expectResult(outcome).result.payloads?.[0]?.text).toBe("backup recovered");
         }
-        expect(usageStats["openai:p1"]?.cooldownReason).toBe("rate_limit");
-        if (exhausted) {
-          expect(usageStats["openai:p2"]?.cooldownReason).toBe("rate_limit");
+        // The header deadline holds only the rate-limited model on each failed profile.
+        for (const profileId of exhausted ? ["openai:p1", "openai:p2"] : ["openai:p1"]) {
+          const stats = usageStats[profileId];
+          expect(stats?.cooldownUntil).toBeUndefined();
+          expect(stats?.modelCooldowns?.["mock-1"]?.reason).toBe("rate_limit");
+          expect(stats?.modelCooldowns?.["mock-1"]?.until).toBeGreaterThanOrEqual(
+            startedAt + 9_897_000,
+          );
+          expect(stats?.modelCooldowns?.["mock-1"]?.until).toBeLessThanOrEqual(
+            Date.now() + 9_897_000,
+          );
         }
       },
     );
@@ -625,13 +635,15 @@ it.each([
         const failed = usageStats["openai:p1"];
         expect(failed?.lastRateLimitAt).toEqual(expect.any(Number));
         expect(failed?.failureCounts).toBeUndefined();
+        expect(failed?.cooldownUntil).toBeUndefined();
         if (retryAfterMs === undefined) {
-          expect(failed?.cooldownUntil).toBeUndefined();
+          expect(failed?.modelCooldowns).toBeUndefined();
           return;
         }
-        expect(failed).toMatchObject({ cooldownReason: "rate_limit", cooldownModel: "mock-1" });
-        expect(failed?.cooldownUntil).toBeGreaterThanOrEqual(startedAt + retryAfterMs);
-        expect(failed?.cooldownUntil).toBeLessThanOrEqual(Date.now() + retryAfterMs);
+        const cooldown = failed?.modelCooldowns?.["mock-1"];
+        expect(cooldown?.reason).toBe("rate_limit");
+        expect(cooldown?.until).toBeGreaterThanOrEqual(startedAt + retryAfterMs);
+        expect(cooldown?.until).toBeLessThanOrEqual(Date.now() + retryAfterMs);
       },
     );
   },

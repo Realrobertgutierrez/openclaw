@@ -107,18 +107,33 @@ export type AuthProfileCooldownClassification = "wham_token_expired" | "wham_acc
 export type AuthProfileBlockedReason = "subscription_limit";
 export type AuthProfileBlockedSource = "codex_rate_limits" | "wham";
 
+/** A deadline and the newest evidence that confirms this kind of model wait. */
+export type ModelCooldown = { until: number; observedAt?: number } & (
+  | { reason: "rate_limit" }
+  | {
+      reason: "subscription_limit";
+      source?: AuthProfileBlockedSource;
+    }
+);
+
 /** Per-profile usage statistics for round-robin and cooldown tracking */
 export type ProfileUsageStats = {
   lastUsed?: number;
   blockedUntil?: number;
+  /** Latest settled account-quota observation, including confirmed recovery. */
+  lastAccountQuotaAt?: number;
   blockedReason?: AuthProfileBlockedReason;
   blockedSource?: AuthProfileBlockedSource;
+  /** @deprecated Legacy model scope; use modelCooldowns. */
   blockedModel?: string;
+  /** @deprecated Legacy model scope; use modelCooldowns. */
   blockedScope?: "model";
   cooldownUntil?: number;
   cooldownReason?: AuthProfileFailureReason;
   cooldownClassification?: AuthProfileCooldownClassification;
+  /** @deprecated Legacy input; persisted model windows are stored in modelCooldowns. */
   cooldownModel?: string;
+  modelCooldowns?: Record<string, ModelCooldown>;
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
   /** Counts only locally timed failures; provider timing alone bounds rate limits. */
@@ -127,7 +142,11 @@ export type ProfileUsageStats = {
   lastFailureAt?: number;
   /** Latest provider rate limit since this profile's last successful request. */
   lastRateLimitAt?: number;
-  /** Most recent quota probe or successful provider use. */
+  /** Latest inference success, including inherited use that cannot change ordering. */
+  lastSuccessAt?: number;
+  /** Recent model successes used to discard older, still-settling retry hints. */
+  lastSuccessByModel?: Record<string, number>;
+  /** Latest WHAM probe attempt; successful inference does not postpone another probe. */
   lastProbeAt?: number;
 };
 

@@ -3,6 +3,7 @@ import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { modelCooldownKey } from "./model-cooldowns.js";
 import type {
   AuthProfileCooldownClassification,
   AuthProfileCredential,
@@ -13,7 +14,9 @@ import { computeNextProfileUsageStats, resolveUsageWindowUntil } from "./usage-f
 import {
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
-  isProviderManagedCooldownReason,
+  isRetiredLocalCooldownReason,
+  readModelSuccessAt,
+  withoutProviderManagedCooldowns,
 } from "./usage-state.js";
 
 export type WhamCooldownProbeResult = {
@@ -21,7 +24,36 @@ export type WhamCooldownProbeResult = {
   cooldownMs: number;
   cooldownClassification?: AuthProfileCooldownClassification;
   blockedUntil?: number;
+  additionalOnly?: true;
 };
+
+export function isWhamAccountResultApplicable(
+  result: WhamCooldownProbeResult,
+  stats: ProfileUsageStats | undefined,
+  now: number,
+): boolean {
+  // Supplemental-only results can renew an existing account hold, not create one.
+  return (
+    !result.additionalOnly ||
+    (stats !== undefined && isBlockedWindowActiveForModel(stats, now, null))
+  );
+}
+
+export function hasNewerWhamObservation(
+  stats: ProfileUsageStats | undefined,
+  observedAt: number,
+  result: WhamCooldownProbeResult,
+): boolean {
+  // Ordinary observations outrank supplemental renewals and probe scheduling.
+  const ordinary = result.available || (result.blockedUntil && !result.additionalOnly);
+  return (
+    Math.max(
+      stats?.lastSuccessAt ?? 0,
+      stats?.lastAccountQuotaAt ?? 0,
+      ordinary ? 0 : (stats?.lastProbeAt ?? 0),
+    ) > observedAt
+  );
+}
 
 export function isSameWhamCredential(
   expected: AuthProfileCredential,
@@ -46,26 +78,23 @@ function applyWhamCooldownResult(params: {
   computed: ProfileUsageStats;
   now: number;
   reason: AuthProfileFailureReason;
+  modelId?: string;
   whamResult: WhamCooldownProbeResult;
+  whamObservedAt: number;
 }): ProfileUsageStats {
+  const lastProbeAt = Math.max(params.computed.lastProbeAt ?? 0, params.whamObservedAt);
   const existingActiveCooldownUntil = resolveActiveWindowUntil(
     params.existing.cooldownUntil,
     params.now,
   );
   if (params.whamResult.blockedUntil) {
+    // The confirmed reset owns the account's rate-limit clock, not its model windows.
     return {
       ...params.computed,
-      lastProbeAt: params.now,
-      // The authenticated quota snapshot supersedes an older reset, even if earlier.
-      blockedUntil: params.whamResult.blockedUntil,
-      blockedReason: "subscription_limit",
-      blockedSource: "wham",
-      blockedModel: undefined,
-      blockedScope: undefined,
-      cooldownUntil: undefined,
-      cooldownReason: undefined,
-      cooldownClassification: undefined,
-      cooldownModel: undefined,
+      lastProbeAt,
+      ...(params.computed.cooldownReason === "rate_limit"
+        ? { cooldownUntil: undefined, cooldownReason: undefined, cooldownModel: undefined }
+        : {}),
     };
   }
   const { cooldownClassification } = params.whamResult;
@@ -74,18 +103,18 @@ function applyWhamCooldownResult(params: {
     (params.reason === "rate_limit" ||
       (!params.whamResult.available &&
         params.computed.blockedReason === "subscription_limit" &&
-        isBlockedWindowActiveForModel(params.computed, params.now)))
+        isBlockedWindowActiveForModel(params.computed, params.now, params.modelId ?? null)))
   ) {
     // A probe without an exhausted window or auth evidence adds no local delay:
     // a rate limit keeps only its provider deadline and a block keeps its reset.
     return {
       ...params.computed,
-      lastProbeAt: params.now,
+      lastProbeAt,
     };
   }
   return {
     ...params.computed,
-    lastProbeAt: params.now,
+    lastProbeAt,
     cooldownUntil: Math.max(
       existingActiveCooldownUntil,
       resolveUsageWindowUntil(params.now, params.whamResult.cooldownMs),
@@ -104,14 +133,18 @@ export function reconcileWhamBlock(
   stats: ProfileUsageStats,
   result: WhamCooldownProbeResult,
   now: number,
+  observedAt = now,
 ): ProfileUsageStats {
+  // WHAM reports on the account. An explicitly scoped wait remains independent.
   return {
     ...stats,
     blockedUntil: result.blockedUntil,
     blockedReason: result.available ? undefined : "subscription_limit",
     blockedSource: result.available ? undefined : "wham",
-    blockedModel: result.available ? undefined : stats.blockedModel,
-    blockedScope: result.available ? undefined : stats.blockedScope,
+    // A supplemental renewal is not an observation of ordinary account quota.
+    lastAccountQuotaAt: result.additionalOnly ? stats.lastAccountQuotaAt : observedAt,
+    blockedModel: undefined,
+    blockedScope: undefined,
     ...(stats.cooldownReason === "rate_limit" &&
     isBlockedWindowActiveForModel(stats, now, stats.cooldownModel ?? null)
       ? {
@@ -131,6 +164,7 @@ export type AuthProfileFailureReduction = {
   modelId?: string;
   retryAfterMs?: number;
   whamResult: WhamCooldownProbeResult | null;
+  whamObservedAt?: number;
   probeEligible: boolean;
   /** Resolved by the caller: workers cannot read plugin metadata. */
   providerManagesAvailability?: boolean;
@@ -147,41 +181,84 @@ export function reduceAuthProfileFailure(
   input: AuthProfileFailureReduction,
   now: number,
 ): ProfileUsageStats | undefined {
-  if (!profile || profile.setup?.replacement) {
+  if (!profile || profile.setup?.replacement || isRetiredLocalCooldownReason(input.reason)) {
     return undefined;
   }
   const { expectedProfile, reason, modelId, retryAfterMs, whamResult } = input;
-  const currentWhamResult =
+  const whamObservedAt = input.whamObservedAt ?? input.observedAt;
+  let currentWhamResult =
     whamResult &&
+    isWhamAccountResultApplicable(whamResult, previousStats, now) &&
     input.probeEligible &&
     profile.type === "oauth" &&
     isFutureDateTimestampMs(profile.expires, { nowMs: now }) &&
     isSameWhamCredential(expectedProfile, profile)
       ? whamResult
       : null;
-  // Successful use also advances lastProbeAt, including inherited profiles.
-  if (currentWhamResult && (previousStats?.lastProbeAt ?? 0) > input.observedAt) {
-    return undefined;
+  // A newer success or probe invalidates the prepared account result, not the
+  // original model's independent, still-live provider Retry-After.
+  const modelKey = modelId ? modelCooldownKey(modelId) : "";
+  const retrySuperseded =
+    reason === "rate_limit" && readModelSuccessAt(previousStats, modelKey) > input.observedAt;
+  if (
+    currentWhamResult &&
+    hasNewerWhamObservation(previousStats, whamObservedAt, currentWhamResult)
+  ) {
+    if (
+      reason !== "rate_limit" ||
+      !modelId ||
+      resolveUsageWindowUntil(input.observedAt, retryAfterMs ?? 0) <= now
+    ) {
+      return undefined;
+    }
+    currentWhamResult = null;
   }
-  if (reason === "no_error_details" && !currentWhamResult) {
+  if ((retrySuperseded || reason === "no_error_details") && !currentWhamResult) {
     return undefined;
   }
   // Readers never enforce a provider-managed capacity window (for example one stored
   // before the provider opted in). Treat it as already expired, so a later failure
   // neither inherits its deadline nor escalates from its stale failure count.
   const stored =
-    previousStats &&
-    input.providerManagesAvailability &&
-    isProviderManagedCooldownReason(previousStats.cooldownReason) &&
-    isActiveUnusableWindow(previousStats.cooldownUntil, now)
-      ? { ...previousStats, cooldownUntil: now }
+    previousStats && input.providerManagesAvailability
+      ? withoutProviderManagedCooldowns(previousStats)
       : previousStats;
+  if (
+    stored &&
+    stored !== previousStats &&
+    stored.cooldownUntil === undefined &&
+    !isActiveUnusableWindow(stored.disabledUntil, now) &&
+    !isBlockedWindowActiveForModel(stored, now, null)
+  ) {
+    stored.errorCount = undefined;
+    stored.failureCounts = undefined;
+  }
   const existing =
-    currentWhamResult?.available && stored?.blockedReason === "subscription_limit"
-      ? reconcileWhamBlock(stored, currentWhamResult, now)
+    currentWhamResult && (currentWhamResult.available || currentWhamResult.blockedUntil)
+      ? reconcileWhamBlock(stored ?? {}, currentWhamResult, now, whamObservedAt)
       : (stored ?? {});
-  const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
+  // A confirmed reset replaces only backoff for the account; a timed model
+  // failure can outlast that reset or remain blocked after early account recovery.
+  const computed =
+    retrySuperseded || (currentWhamResult?.blockedUntil && !(reason === "rate_limit" && modelId))
+      ? existing
+      : computeNextProfileUsageStats({
+          existing,
+          now,
+          observedAt: input.observedAt,
+          reason,
+          modelId,
+          retryAfterMs,
+        });
   return currentWhamResult
-    ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
+    ? applyWhamCooldownResult({
+        existing,
+        computed,
+        now,
+        reason,
+        modelId,
+        whamResult: currentWhamResult,
+        whamObservedAt,
+      })
     : computed;
 }

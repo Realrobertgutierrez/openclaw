@@ -133,7 +133,7 @@ export async function startCodexAttemptTurn(
         model: params.modelId,
         error: turnStartError,
         errorNotification: state.latestStartupErrorNotification,
-        rateLimitsRevisionBeforeTurnStart: state.rateLimitsRevisionBeforeLastTurnStart,
+        rateLimitsBeforeTurnStart: state.rateLimitsBeforeLastTurnStart,
         timeoutMs: appServer.requestTimeoutMs,
         signal: runAbortController.signal,
       });
@@ -201,7 +201,7 @@ export async function startCodexAttemptTurn(
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits: startupFailure.rateLimitsForProfile,
+        observation: startupFailure.rateLimitsForProfile,
       });
       return {
         result: buildCodexTurnStartFailureResult({

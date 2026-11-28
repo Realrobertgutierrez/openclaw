@@ -12,8 +12,11 @@ import {
   coercePersistedAuthProfileStore,
   mergeAuthProfileStores,
 } from "./persisted.js";
+import { resolveAuthStoreReadOnlyValidUntil } from "./read-only-availability.js";
+import { runtimeAuthMetadataState } from "./runtime-snapshot-owner.js";
 import { buildPersistedAuthProfileState, coerceAuthProfileState } from "./state.js";
 import type { AuthProfileStore, RuntimeAuthProfileStore } from "./types.js";
+import { clearExpiredCooldowns, isProfileInCooldown } from "./usage-state.js";
 
 function oauth(access: string, refresh: string, expires: number, provider = "openai") {
   return oauthCred({ provider, access, refresh, expires });
@@ -170,6 +173,82 @@ describe("persisted auth profile boundary", () => {
     expect(store?.profiles["openai:default"]).not.toHaveProperty("copyToAgents");
     expect(store?.profiles["openai:oauth"]).not.toHaveProperty("oauthRef");
     expect(store?.profiles["xai:oauth"]).not.toHaveProperty("deviceAuthorizationEndpoint");
+  });
+
+  it("lifts a valid scoped provider deadline without widening or keeping retired waits", () => {
+    const now = 1_900_000_000_000;
+    const id = "example:legacy";
+    const profiles = { [id]: apiKey("example", "synthetic-key") };
+    const store = makeStore(
+      profiles,
+      coerceAuthProfileState({
+        usageStats: {
+          [id]: {
+            cooldownUntil: now + 400,
+            cooldownReason: "rate_limit",
+            cooldownModel: "long",
+            blockedUntil: now + 700,
+            blockedReason: "subscription_limit",
+            blockedModel: "quota",
+            blockedScope: "model",
+            modelCooldowns: {
+              short: { until: now + 200, reason: "rate_limit" },
+              retired: { until: now + 900, reason: "timeout" },
+              invalid: { until: "later", reason: "rate_limit" },
+            },
+          },
+        },
+      }),
+    );
+    const reloaded = makeStore(profiles, buildPersistedAuthProfileState(store) ?? {});
+    expect(resolveAuthStoreReadOnlyValidUntil(reloaded, now)).toBe(now + 200);
+    expect(runtimeAuthMetadataState(reloaded)).toEqual(runtimeAuthMetadataState(store));
+    expect(clearExpiredCooldowns(reloaded, now + 200)).toBe(true);
+    expect(runtimeAuthMetadataState(reloaded)).not.toEqual(runtimeAuthMetadataState(store));
+    expect(resolveAuthStoreReadOnlyValidUntil(reloaded, now + 200)).toBe(now + 400);
+    expect(
+      ["short", "long", "quota", "retired", "invalid", "healthy"].map((model) =>
+        isProfileInCooldown(reloaded, id, now + 200, model),
+      ),
+    ).toEqual([false, true, true, false, false, false]);
+
+    const unscoped = makeStore(
+      profiles,
+      coerceAuthProfileState({
+        usageStats: { [id]: { cooldownUntil: now + 400, cooldownReason: "rate_limit" } },
+      }),
+    );
+    expect(isProfileInCooldown(unscoped, id, now, "healthy")).toBe(true);
+  });
+
+  it("lifts the live model throttle when the stable quota expired before that 429", () => {
+    const now = 1_900_000_000_000;
+    const id = "example:legacy";
+    const model = "model-a";
+    const store = makeStore(
+      { [id]: apiKey("example", "synthetic-key") },
+      coerceAuthProfileState({
+        usageStats: {
+          [id]: {
+            blockedUntil: now - 1,
+            blockedModel: model,
+            blockedScope: "model",
+            blockedReason: "subscription_limit",
+            blockedSource: "codex_rate_limits",
+            cooldownUntil: now + 60_000,
+            cooldownModel: model,
+            cooldownReason: "rate_limit",
+            lastRateLimitAt: now,
+          },
+        },
+      }),
+    );
+    expect(store.usageStats?.[id]?.modelCooldowns?.[model]).toEqual({
+      until: now + 60_000,
+      reason: "rate_limit",
+    });
+    expect(isProfileInCooldown(store, id, now, model)).toBe(true);
+    expect(isProfileInCooldown(store, id, now, "model-b")).toBe(false);
   });
 
   it("lets authoritative runtime external metadata remove stale base profiles", () => {

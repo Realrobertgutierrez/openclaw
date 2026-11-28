@@ -550,14 +550,15 @@ it.each(["success", "update-failure", "insert-failure"] as const)(
           [targetId]: {
             errorCount: 4,
             failureCounts: { auth_permanent: 4 },
-            blockedUntil: Date.now() + 60_000,
-            blockedReason: "subscription_limit",
-            blockedSource: "wham",
-            blockedModel: "gpt-5.6",
-            blockedScope: "model",
+            modelCooldowns: {
+              "gpt-5.6": {
+                until: Date.now() + 60_000,
+                reason: "subscription_limit",
+                source: "wham",
+              },
+            },
             cooldownUntil: Date.now() + 60_000,
             cooldownReason: "auth_permanent",
-            cooldownModel: "gpt-5.6",
             disabledUntil: Date.now() + 60_000,
             disabledReason: "auth_permanent",
             ...history,

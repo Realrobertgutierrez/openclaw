@@ -385,11 +385,11 @@ module.exports = {
                 const { shared, local } = await readPersistedHealth(agentId, agentDir);
                 const failed = shared.usageStats?.[primaryId];
                 expect(failed?.lastRateLimitAt).toBeGreaterThanOrEqual(started);
-                expect(failed).toMatchObject({
-                  cooldownReason: "rate_limit",
-                  cooldownModel: "completion-model",
-                });
-                expect(failed?.cooldownUntil).toBeGreaterThanOrEqual(started + 60_000);
+                const cooldown = failed?.modelCooldowns?.["completion-model"];
+                expect(cooldown?.reason).toBe("rate_limit");
+                expect(cooldown?.until).toBeGreaterThanOrEqual(started + 60_000);
+                expect(failed?.cooldownUntil).toBeUndefined();
+                expect(failed?.cooldownReason).toBeUndefined();
                 expect(failed?.errorCount).toBeUndefined();
                 expect(failed?.failureCounts).toBeUndefined();
                 expect(shared.profiles[backupId]).toBeUndefined();
@@ -402,7 +402,7 @@ module.exports = {
                 } else {
                   const success = local.usageStats?.[backupId];
                   expect(success?.lastUsed).toBeGreaterThanOrEqual(started);
-                  expect(success?.lastProbeAt).toBeGreaterThanOrEqual(started);
+                  expect(success?.lastSuccessAt).toBeGreaterThanOrEqual(started);
                   expect(success?.errorCount).toBe(0);
                   expect(local.lastGood?.[selected.providerId]).toBe(backupId);
                 }

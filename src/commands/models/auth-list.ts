@@ -41,15 +41,42 @@ export async function modelsAuthListCommand(
     const expiresAt =
       profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expires);
     const now = Date.now();
-    const blockedActive = isActiveUnusableWindow(usage?.blockedUntil, now);
-    const blockedUntil = blockedActive ? timestampMsToIsoString(usage?.blockedUntil) : undefined;
-    const blockedModel = usage?.blockedScope === "model" ? usage.blockedModel : undefined;
+    const profileBlockedUntil = isActiveUnusableWindow(usage?.blockedUntil, now)
+      ? timestampMsToIsoString(usage?.blockedUntil)
+      : undefined;
     const cooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
       ? timestampMsToIsoString(usage?.cooldownUntil)
       : undefined;
     const disabledUntil = isActiveUnusableWindow(usage?.disabledUntil, now)
       ? timestampMsToIsoString(usage?.disabledUntil)
       : undefined;
+    const modelCooldowns = Object.entries(usage?.modelCooldowns ?? {}).flatMap(
+      ([modelId, entry]) => {
+        const until = entry.until > now ? timestampMsToIsoString(entry.until) : undefined;
+        return until
+          ? [
+              {
+                modelId,
+                reason: entry.reason,
+                until,
+                ...(entry.reason === "subscription_limit" && entry.source
+                  ? { source: entry.source }
+                  : {}),
+              },
+            ]
+          : [];
+      },
+    );
+    // The old JSON shape can describe one scoped subscription block, not a ledger.
+    const modelBlocks = modelCooldowns.filter((entry) => entry.reason === "subscription_limit");
+    const legacyModelBlock =
+      !profileBlockedUntil && modelBlocks.length === 1 ? modelBlocks[0] : undefined;
+    const blockedUntil = profileBlockedUntil ?? legacyModelBlock?.until;
+    const blockedModel =
+      legacyModelBlock?.modelId ??
+      (usage?.blockedScope === "model" ? usage.blockedModel : undefined);
+    const blockedReason = legacyModelBlock?.reason ?? usage?.blockedReason;
+    const blockedSource = legacyModelBlock ? legacyModelBlock.source : usage?.blockedSource;
     const disabledActive = Boolean(disabledUntil);
     const reason = disabledActive
       ? usage?.disabledReason
@@ -76,14 +103,15 @@ export async function modelsAuthListCommand(
       ...(blockedUntil
         ? {
             blockedUntil,
-            ...(usage?.blockedReason ? { blockedReason: usage.blockedReason } : {}),
-            ...(usage?.blockedSource ? { blockedSource: usage.blockedSource } : {}),
+            ...(blockedReason ? { blockedReason } : {}),
+            ...(blockedSource ? { blockedSource } : {}),
             blockedScope: blockedModel ? "model" : "profile",
             ...(blockedModel ? { blockedModel } : {}),
           }
         : {}),
       ...(cooldownUntil ? { cooldownUntil } : {}),
       ...(disabledUntil ? { disabledUntil } : {}),
+      ...(modelCooldowns.length ? { modelCooldowns } : {}),
       ...(cooldownUntil && usage?.cooldownReason ? { cooldownReason: usage.cooldownReason } : {}),
       ...(cooldownUntil && usage?.cooldownClassification
         ? { cooldownClassification: usage.cooldownClassification }
@@ -132,6 +160,18 @@ export async function modelsAuthListCommand(
           ? ` for model${profile.blockedModel ? ` ${profile.blockedModel}` : ""}`
           : " for profile";
       details.push(`blocked${reason}${source}${scope} until ${profile.blockedUntil}`);
+    }
+    for (const entry of profile.modelCooldowns ?? []) {
+      if (entry.reason === "subscription_limit") {
+        if (profile.blockedModel !== entry.modelId) {
+          const source = entry.source ? ` via ${entry.source}` : "";
+          details.push(
+            `blocked:subscription_limit${source} for model ${entry.modelId} until ${entry.until}`,
+          );
+        }
+      } else {
+        details.push(`cooldown:${entry.reason} for model ${entry.modelId} until ${entry.until}`);
+      }
     }
     if (profile.cooldownUntil) {
       const diagnostic = profile.cooldownClassification ?? profile.cooldownReason;

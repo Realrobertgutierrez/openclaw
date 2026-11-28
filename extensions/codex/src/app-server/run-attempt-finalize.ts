@@ -17,7 +17,7 @@ import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-termin
 import { buildCodexContinuityCalibration } from "./context-engine-projection.js";
 import { applyCodexAssistantTerminalOutcome } from "./event-projector-assistant-message.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
-import { readCodexRateLimitsRevision, readRecentCodexRateLimits } from "./rate-limit-cache.js";
+import { readCodexRateLimitsRevision, readRecentCodexRateLimitState } from "./rate-limit-cache.js";
 import type { CodexAttemptActiveTurn } from "./run-attempt-active-turn.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import {
@@ -231,19 +231,19 @@ export async function finalizeCodexAttempt(
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits: refreshedUsageLimitPromptError.rateLimitsForProfile,
+        observation: refreshedUsageLimitPromptError.rateLimitsForProfile,
       });
       enrichedPromptError = refreshedUsageLimitPromptError.promptError;
     } else if (
       enrichedPromptError instanceof CodexUsageLimitPromptError &&
-      state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
+      state.rateLimitsBeforeLastTurnStart !== undefined &&
       readCodexRateLimitsRevision(resourceState.client) >
-        state.rateLimitsRevisionBeforeLastTurnStart
+        state.rateLimitsBeforeLastTurnStart.revision
     ) {
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
-        rateLimits: readRecentCodexRateLimits(resourceState.client),
+        observation: readRecentCodexRateLimitState(resourceState.client)?.accountObservation,
       });
     }
     const projectTerminalOutcome = () => {

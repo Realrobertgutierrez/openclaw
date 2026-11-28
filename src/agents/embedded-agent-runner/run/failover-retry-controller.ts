@@ -143,6 +143,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     reason?: AuthProfileFailureReason | null;
     modelId?: string;
     retryAfterMs?: number;
+    observedAt?: number;
   }) => {
     const { profileId, reason } = failure;
     if (
@@ -169,6 +170,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       runId: params.runId,
       modelId: failure.modelId,
       retryAfterMs: failure.retryAfterMs,
+      observedAt: failure.observedAt,
     };
     if (profileId) {
       await markAuthProfileFailure({
@@ -314,6 +316,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       message?: string;
       code?: string;
       retryAfterMs?: number;
+      observedAt?: number;
       /** Saved retry.provider.maxRetryDelayMs; undefined or 0 disables the cap. */
       maxRetryDelayMs?: number;
       /** False when the attempt cannot fail over (replay-unsafe tool activity). */
@@ -477,6 +480,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
             reason: resolveProfileFailureReason("rate_limit", { transientRateLimit: true }),
             modelId,
             retryAfterMs: retry.retryAfterMs,
+            observedAt: retry.observedAt,
           });
         } catch (error) {
           log.warn(`profile failure mark failed: ${String(error)}`);

@@ -25,18 +25,26 @@ type ReadOnlyCredentialAvailability = boolean | undefined;
 
 /** Store revisions do not advance when a token or failure window expires. */
 export function resolveAuthStoreReadOnlyValidUntil(store: AuthProfileStore, now: number): number {
-  return Math.min(
-    ...[
-      ...Object.values(store.profiles).map((profile) =>
-        profile.type === "token" ? profile.expires : undefined,
-      ),
-      ...Object.values(store.usageStats ?? {}).flatMap((stats) => [
-        stats.blockedUntil,
-        stats.cooldownUntil,
-        stats.disabledUntil,
-      ]),
-    ].filter((deadline): deadline is number => deadline !== undefined && deadline > now),
-  );
+  let validUntil = Infinity;
+  const include = (deadline: number | undefined) => {
+    if (deadline !== undefined && deadline > now && deadline < validUntil) {
+      validUntil = deadline;
+    }
+  };
+  for (const profile of Object.values(store.profiles)) {
+    if (profile.type === "token") {
+      include(profile.expires);
+    }
+  }
+  for (const stats of Object.values(store.usageStats ?? {})) {
+    include(stats.blockedUntil);
+    include(stats.cooldownUntil);
+    include(stats.disabledUntil);
+    for (const entry of Object.values(stats.modelCooldowns ?? {})) {
+      include(entry.until);
+    }
+  }
+  return validUntil;
 }
 
 export function hasMalformedSecretInputSyntax(value: unknown): boolean {

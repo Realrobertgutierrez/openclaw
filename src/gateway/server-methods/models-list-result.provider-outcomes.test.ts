@@ -118,7 +118,6 @@ it("discloses failed acquisition scopes on retained configured models", async ()
     ],
     providerOutcomes: [{ provider: "openai", status: "ready" }],
   });
-  expect(projector.snapshot.refreshFailures).toEqual(snapshot.refreshFailures);
   expect(JSON.stringify(prepared.read())).not.toContain("private");
   const respond = await requestModelsList(
     createModelsListTestContext({
@@ -146,7 +145,6 @@ it("discloses failed acquisition scopes on retained configured models", async ()
   reporter.published(undefined, "native");
   expect(prepared.read()).not.toHaveProperty("refreshFailed");
   expect(prepared.read()).not.toHaveProperty("refreshFailures");
-  expect(projector.snapshot.refreshFailures).toBeUndefined();
 });
 
 it("omits endpoint-shaped acquisition identifiers even from the all view", async () => {
@@ -290,18 +288,14 @@ it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (mana
     plugins: [{ ...bundled.manifest, managesOwnAvailability: managed }],
   });
   const limited = "anthropic/limited";
+  const quota = "openai/quota";
   const sibling = "openai/healthy";
-  const catalog = [limited, sibling].map((id) => ({ id, name: id, provider: "clawrouter" }));
+  const catalog = [limited, quota, sibling].map((id) => ({ id, name: id, provider: "clawrouter" }));
   const now = Date.now();
   const until = now + 15 * 60 * 60_000;
+  const quotaUntil = now + 2 * 60 * 60_000;
   const keyUntil = now + 60_000;
-  for (const [cooldownReason, disabledUntil] of [
-    ["rate_limit", keyUntil],
-    ["rate_limit", now - 1],
-    ["timeout", keyUntil],
-    ["timeout", now - 1],
-  ] as const) {
-    const localCooldown = !managed || cooldownReason === "timeout";
+  for (const disabledUntil of [keyUntil, undefined]) {
     const context = createModelsListTestContext({
       catalog,
       metadataSnapshot: scopedMetadataSnapshot,
@@ -310,50 +304,43 @@ it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (mana
         profiles: { shared: { provider: "clawrouter", type: "api_key", key: "fixture" } },
         usageStats: {
           shared: {
-            // ClawRouter owns rate-limit recovery; timeouts remain locally enforced.
-            cooldownReason,
-            cooldownModel: limited,
-            cooldownUntil: until,
+            modelCooldowns: {
+              [limited]: { reason: "rate_limit", until },
+              [quota]: { reason: "subscription_limit", until: quotaUntil },
+            },
             disabledReason: "billing",
             disabledUntil,
           },
         },
       },
     });
-    // Keep ambient availability policy on the prepared catalog's metadata generation.
     const respond = await withPluginMetadataSnapshotScope(
       scopedMetadataSnapshot,
       () => requestModelsList(context, { view: "all" }),
       { trustConfigIdentity: true },
     );
+    const availability = (deadline?: number) =>
+      deadline === undefined
+        ? { available: true }
+        : { available: false, unavailableReason: "cooldown", unavailableUntil: deadline };
     expect(respond).toHaveBeenCalledWith(
       true,
       expect.objectContaining({
         models: expect.arrayContaining([
           expect.objectContaining({
             id: limited,
-            ...(!localCooldown && disabledUntil !== keyUntil
-              ? { available: true }
-              : {
-                  available: false,
-                  unavailableReason: "cooldown",
-                  unavailableUntil: localCooldown ? until : keyUntil,
-                }),
+            ...availability(managed ? disabledUntil : until),
           }),
-          expect.objectContaining({
-            id: sibling,
-            ...(disabledUntil === keyUntil
-              ? { available: false, unavailableReason: "cooldown", unavailableUntil: keyUntil }
-              : { available: true }),
-          }),
+          expect.objectContaining({ id: quota, ...availability(quotaUntil) }),
+          expect.objectContaining({ id: sibling, ...availability(disabledUntil) }),
         ]),
       }),
       undefined,
     );
-    if (!localCooldown && disabledUntil !== keyUntil) {
-      const serialized = JSON.stringify(respond.mock.calls[0]?.[1]);
-      expect(serialized).not.toContain('"unavailableUntil"');
-      expect(serialized).not.toContain('"unavailableReason"');
+    const payload = respond.mock.calls[0]?.[1] as { models: { available: boolean }[] };
+    for (const row of payload.models.filter((model) => model.available)) {
+      expect(row).not.toHaveProperty("unavailableReason");
+      expect(row).not.toHaveProperty("unavailableUntil");
     }
   }
 });

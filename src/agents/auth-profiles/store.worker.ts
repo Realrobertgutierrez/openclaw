@@ -200,9 +200,10 @@ export const authProfileOperations = {
                 previous ?? {},
                 {
                   lastUsed: input.reduction.lastUsed,
-                  lastProbeAt: now,
+                  lastSuccessAt: input.reduction.lastUsed,
                 },
-                input.reduction.modelId,
+                input.reduction.modelId ?? null,
+                now,
               )
             : reduceAuthProfileFailure(profile.credential, previous, input.reduction, now);
         if (!next) {

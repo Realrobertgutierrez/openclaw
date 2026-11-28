@@ -368,11 +368,11 @@ Use a user-pinned profile to make one account/key the durable first preference f
 
 When a profile fails due to auth or rate-limit errors, OpenClaw moves to the next profile. Auth failures put the profile in cooldown. A timeout that looks like rate limiting counts as a rate-limit failure.
 
-OpenClaw does not invent rate-limit cooldowns. A rate-limited profile enters cooldown only when the provider says how long to wait, and the cooldown lasts exactly that long. Provider timing comes from `retry-after-ms`, `Retry-After` (seconds or an HTTP date), retry text such as OpenAI's `Please try again in 6s` or Gemini's `Please retry in 32s`, or Google `RetryInfo.retryDelay`, read from the full error body. When the provider sends no explicit retry instruction, the reset time of an exhausted bucket applies instead: OpenAI `x-ratelimit-reset-*` or Anthropic `anthropic-ratelimit-*-reset`. Without any provider timing, the profile stays available for the next turn; the current turn still rotates to another profile or model. Repeated or concurrent rate limits never lengthen a cooldown. A later provider deadline extends it, and an earlier one cannot shorten it. Provider-reported usage-window resets, such as Codex subscription limits, remain separate blocks. Rate-limit cooldowns left by older releases' local backoff are released on upgrade.
+OpenClaw does not invent rate-limit cooldowns. A rate-limited profile enters cooldown only when the provider says how long to wait, and the cooldown lasts exactly that long. Provider timing comes from `retry-after-ms`, `Retry-After` (seconds or an HTTP date), retry text such as OpenAI's `Please try again in 6s` or Gemini's `Please retry in 32s`, or Google `RetryInfo.retryDelay`, read from the full error body. When the provider sends no explicit retry instruction, the reset time of an exhausted bucket applies instead: OpenAI `x-ratelimit-reset-*` or Anthropic `anthropic-ratelimit-*-reset`. Without any provider timing, the profile stays available for the next turn; the current turn still rotates to another profile or model. Only a later provider deadline can extend a cooldown; an earlier one cannot shorten it. Provider-reported usage-window resets, such as Codex subscription limits, remain separate blocks and are authoritative: a rate limit cannot shorten or replace one. A quota the provider reports for one model blocks only that model; a quota reported for the whole account blocks every model on the profile. Rate-limit cooldowns left by older releases' local backoff are released on upgrade.
 
 Same-model rate-limit retries also record the failed profile before waiting, using the same provider timing. Later runs see that cooldown through normal profile selection and status. A quota probe that finds capacity available adds no delay of its own. Model-scoped cooldowns still allow other models on the same profile. After a rate limit, an automatic session fallback returns to an earlier profile in an explicit `auth.order` as soon as that profile is usable again; a successful request clears its rate-limit record.
 
-After bounded recovery, a model-silent or request timeout records profile cooldown only when an authorized replacement profile is selected or a model fallback is configured; otherwise the profile stays available for the next turn.
+Timeouts, missing models (`model_not_found`), and provider overload never store a profile pause, including a retryable OAuth refresh failure. The current turn still retries, rotates to another eligible profile, or falls back to another model as before; these failures add no pause for the next turn.
 
 A provider plugin can declare `managesOwnAvailability: true` in `openclaw.plugin.json` when its upstream gateway owns capacity recovery. This applies to the plugin's declared providers and skips only rate-limit and overload cooldowns (`rate_limit` and `overloaded`). ClawRouter, OpenRouter, and Kilo Gateway use this declaration. Billing, authentication, permanent credential failures, and provider-reported subscription blocks remain enforced. Routing and auth status use the same policy, including before the provider runtime loads. A rate-limit or overload window stored before the declaration is ignored, and a later failure of another kind starts its own window. Its failure count restarts too, unless another active restriction, such as a billing disable or subscription block, keeps the count. There is no user configuration setting.
 
@@ -403,16 +403,16 @@ A successful authenticated ChatGPT quota check replaces the saved subscription r
     Some provider SDKs may otherwise sleep for a long `Retry-After` window before returning control to OpenClaw. For Stainless-based SDKs such as Anthropic and OpenAI, OpenClaw caps SDK-internal `retry-after-ms` and `retry-after` waits at 60 seconds by default. It surfaces longer retryable responses immediately, so this failover path can run. Tune or disable the cap with `OPENCLAW_SDK_RETRY_MAX_WAIT_SECONDS`. See [Retry behavior](/concepts/retry).
   </Accordion>
   <Accordion title="Model-scoped cooldowns">
-    Rate-limit cooldowns can also be model-scoped:
+    Rate limits and subscription limits can be scoped to one model:
 
-    - OpenClaw records `cooldownModel` for rate-limit failures when the failing model id is known.
-    - A sibling model on the same provider can still be tried when the cooldown is scoped to a different model.
-    - Billing/disabled windows still block the whole profile across models.
+    - When the failing model id is known, OpenClaw records the provider's window under that model in `modelCooldowns`. Each model keeps its own window and expires on its own, so two rate-limited models on one profile leave a third sibling model eligible.
+    - A sibling model on the same provider can still be tried while another model's window is active. Status, retry copy, and skip-or-check decisions for a model report only that model's windows plus the profile-wide ones.
+    - Profile-wide windows, such as authentication, billing, disabled, and account-wide subscription limits, still block every model on the profile.
 
   </Accordion>
 </AccordionGroup>
 
-Other cooldowns, apart from rate limits, billing and permanent auth failures, scale with the profile's recent error count:
+Other cooldowns, apart from rate limits, billing, permanent auth failures, and the reasons above that store no pause, scale with the profile's recent error count:
 
 - 1st failure: 30 seconds
 - 2nd failure: 1 minute
@@ -428,11 +428,22 @@ State is stored in the per-agent SQLite auth state under `usageStats`:
     "provider:profile": {
       "lastUsed": 1736160000000,
       "cooldownUntil": 1736160600000,
-      "errorCount": 2
+      "cooldownReason": "auth",
+      "errorCount": 2,
+      "modelCooldowns": {
+        "model-a": { "until": 1736160300000, "reason": "rate_limit" },
+        "model-b": {
+          "until": 1736200000000,
+          "reason": "subscription_limit",
+          "source": "codex_rate_limits"
+        }
+      }
     }
   }
 }
 ```
+
+`cooldownUntil` is a profile-wide window. Each `modelCooldowns` entry applies only to its model and has `until` (epoch milliseconds), `reason` (`rate_limit` or `subscription_limit`), and an optional `source` naming the provider quota report. The scalar `cooldownModel` field is deprecated: OpenClaw still reads it from older rows, but new model-scoped windows are written only to `modelCooldowns`.
 
 ### Rate-limit fallback stickiness
 
@@ -598,6 +609,7 @@ When every auth profile for a provider is already in cooldown, OpenClaw does not
     - Billing disables usually skip, but the primary candidate can still be checked on a throttle so recovery is possible without restarting.
     - The primary candidate may be checked near cooldown expiry, with a per-provider throttle.
     - Same-provider fallback siblings can be attempted despite cooldown when the failure looks transient (`rate_limit`, `overloaded`, or unknown). This is especially relevant when a rate limit is model-scoped and a sibling model may still recover immediately.
+    - Each decision uses the candidate model's own reason. Another model's window on the same profile does not change it.
     - Transient cooldown checks are limited to one per provider per fallback run so a single provider does not stall cross-provider fallback.
 
   </Accordion>

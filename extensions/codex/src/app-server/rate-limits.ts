@@ -214,12 +214,12 @@ export function summarizeCodexAccountRateLimits(
   ];
 }
 
-export function resolveCodexUsageLimitResetAtMs(
+export function resolveCodexAccountUsageLimitResetAtMs(
   value: JsonValue | undefined,
   nowMs = Date.now(),
 ): number | undefined {
   const blockingSnapshot = selectBlockingRateLimitSnapshot(
-    collectCodexRateLimitSnapshots(value),
+    collectCodexRateLimitSnapshots(value).filter(isCodexLimitSnapshot),
     readOrdinaryUsageAllowed(value),
   );
   return blockingSnapshot
@@ -372,13 +372,19 @@ function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
     return [rateLimitSnapshotSchema.parse(value)];
   }
   const byLimitId = value.rateLimitsByLimitId;
-  const snapshots = isJsonObject(byLimitId)
-    ? sortedRateLimitKeys(Object.keys(byLimitId)).map((key) => byLimitId[key])
-    : [value.rateLimits];
-  return snapshots
-    .filter(isJsonObject)
-    .filter(isRateLimitSnapshot)
-    .map((snapshot) => rateLimitSnapshotSchema.parse(snapshot));
+  if (isJsonObject(byLimitId)) {
+    return sortedRateLimitKeys(Object.keys(byLimitId)).flatMap((key) => {
+      const raw = byLimitId[key];
+      if (!isJsonObject(raw) || !isRateLimitSnapshot(raw)) {
+        return [];
+      }
+      const snapshot = rateLimitSnapshotSchema.parse(raw);
+      return [{ ...snapshot, limitId: snapshot.limitId ?? key }];
+    });
+  }
+  return isJsonObject(value.rateLimits) && isRateLimitSnapshot(value.rateLimits)
+    ? [rateLimitSnapshotSchema.parse(value.rateLimits)]
+    : [];
 }
 
 function readOrdinaryUsageAllowed(value: JsonValue | undefined): boolean | null | undefined {
@@ -460,7 +466,7 @@ function snapshotHasLimitBlock(snapshot: RateLimitSnapshot): boolean {
 }
 
 function isCodexLimitSnapshot(snapshot: RateLimitSnapshot): boolean {
-  return !snapshot.limitId || snapshot.limitId === CODEX_LIMIT_ID;
+  return !isReserveSnapshot(snapshot) && (!snapshot.limitId || snapshot.limitId === CODEX_LIMIT_ID);
 }
 
 function readProviderUsageWindow(

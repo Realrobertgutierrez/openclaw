@@ -23,6 +23,7 @@ import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
+import { modelCooldownKey, writeModelCooldown } from "./model-cooldowns.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
@@ -46,7 +47,9 @@ import type {
 import { resolveUsageWindowUntil } from "./usage-failure-state.js";
 import { runAuthProfileUsage } from "./usage-lifecycle.js";
 import {
+  hasNewerWhamObservation,
   isSameWhamCredential,
+  isWhamAccountResultApplicable,
   reconcileWhamBlock,
   resolveActiveWindowUntil,
   type WhamCooldownProbeResult,
@@ -55,7 +58,9 @@ import {
   isActiveUnusableWindow,
   isAuthCooldownBypassedForProvider,
   isBlockedWindowActiveForModel,
+  readModelSuccessAt,
   isCooldownScopedToDifferentModel,
+  isRetiredLocalCooldownReason,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
 import { withAuthProfileUsage } from "./usage-write.js";
@@ -260,13 +265,13 @@ async function probeWhamForCooldown(
     }
     const limits = [
       parsed.data.rate_limit,
-      ...(parsed.data.additional_rate_limits ?? []).flatMap((entry) =>
-        entry.rate_limit ? [entry.rate_limit] : [],
+      ...(parsed.data.additional_rate_limits ?? []).flatMap(({ rate_limit }) =>
+        rate_limit ? [rate_limit] : [],
       ),
     ];
     const now = Date.now();
-    let resetMs = 0;
-    for (const limit of limits) {
+    let supplementalResetMs = 0;
+    for (const [index, limit] of limits.entries()) {
       const windows = [limit.primary_window, limit.secondary_window].filter(isWhamWindowExhausted);
       if (limit.limit_reached === false && windows.length === 0) {
         continue;
@@ -278,6 +283,7 @@ async function probeWhamForCooldown(
       if (windows.length === 0) {
         return failedProbe;
       }
+      let resetMs = 0;
       for (const window of windows) {
         const remainingMs = resolveWhamResetMs(window, now);
         if (remainingMs === null || remainingMs <= 0) {
@@ -285,20 +291,35 @@ async function probeWhamForCooldown(
         }
         resetMs = Math.max(resetMs, remainingMs);
       }
-    }
-    const reachedType = parsed.data.rate_limit_reached_type?.type;
-    if (resetMs === 0 && reachedType && reachedType !== "unknown") {
-      return failedProbe;
-    }
-    return resetMs > 0
-      ? {
+      // An ordinary reset is authoritative; a feature meter cannot lengthen it.
+      if (index === 0) {
+        return {
           cooldownMs: WHAM_BURST_COOLDOWN_MS,
           blockedUntil: resolveUsageWindowUntil(now, resetMs),
-        }
+        };
+      }
+      supplementalResetMs = Math.max(supplementalResetMs, resetMs);
+    }
+    if (supplementalResetMs > 0) {
+      return {
+        cooldownMs: WHAM_BURST_COOLDOWN_MS,
+        blockedUntil: resolveUsageWindowUntil(now, supplementalResetMs),
+        additionalOnly: true,
+      };
+    }
+    const reachedType = parsed.data.rate_limit_reached_type?.type;
+    return reachedType && reachedType !== "unknown"
+      ? failedProbe
       : { available: true, cooldownMs: WHAM_BURST_COOLDOWN_MS };
   } catch {
     return { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
   }
+}
+
+function hasWhamAccountBlock(stats: ProfileUsageStats, now: number) {
+  return (
+    stats.blockedReason === "subscription_limit" && isBlockedWindowActiveForModel(stats, now, null)
+  );
 }
 
 function shouldHalfOpenProbeWhamBlock(params: {
@@ -311,8 +332,7 @@ function shouldHalfOpenProbeWhamBlock(params: {
   const stats = params.store.usageStats?.[params.profileId];
   if (
     !stats ||
-    stats.blockedReason !== "subscription_limit" ||
-    !isBlockedWindowActiveForModel(stats, params.now, params.forModel) ||
+    !hasWhamAccountBlock(stats, params.now) ||
     (isActiveUnusableWindow(stats.cooldownUntil, params.now) &&
       !isCooldownScopedToDifferentModel(stats, params.forModel) &&
       !(
@@ -380,10 +400,11 @@ async function runWhamHalfOpenReprobe(params: {
   if (claimed === null) {
     logDroppedAuthProfileBookkeeping("wham_half_open_claim", params.profileId);
   }
-  const claimedStats = claimed?.usageStats?.[params.profileId];
-  if (!didClaim || !claimedStats) {
+  if (!didClaim || !claimed?.usageStats?.[params.profileId]) {
     return undefined;
   }
+  // The claim schedules probes; only the request can start observing quota.
+  const observedAt = Date.now();
   const result = await probeWhamForCooldown(expectedProfile, params.profileId);
   if (!result.available && !result.blockedUntil) {
     return undefined;
@@ -395,12 +416,14 @@ async function runWhamHalfOpenReprobe(params: {
       const currentStats = freshStore.usageStats?.[params.profileId];
       if (
         !currentStats ||
-        currentStats.blockedReason !== "subscription_limit" ||
+        hasNewerWhamObservation(currentStats, observedAt, result) ||
+        !isWhamAccountResultApplicable(result, currentStats, Date.now()) ||
+        !hasWhamAccountBlock(currentStats, params.startedAt) ||
         !isSameWhamCredential(expectedProfile, currentProfile)
       ) {
         return false;
       }
-      Object.assign(currentStats, reconcileWhamBlock(currentStats, result, params.startedAt));
+      Object.assign(currentStats, reconcileWhamBlock(currentStats, result, Date.now(), observedAt));
       return true;
     },
   });
@@ -559,12 +582,15 @@ export async function markAuthProfileFailure(params: {
   runId?: string;
   modelId?: string;
   retryAfterMs?: number;
+  observedAt?: number;
 }): Promise<void> {
+  const observedAt = params.observedAt ?? Date.now();
   const { store, profileId, reason, agentDir, modelId } = params;
   const profile = store.profiles[profileId];
   if (
     !profile ||
     profile.setup?.replacement ||
+    isRetiredLocalCooldownReason(reason) ||
     isAuthCooldownBypassedForProvider(profile.provider, reason)
   ) {
     return;
@@ -587,7 +613,7 @@ export async function markAuthProfileFailure(params: {
         reduction: import("./usage-reduction.js").PersonalAuthProfileUsageReduction,
       ) => Promise<ProfileUsageStats | null | undefined>,
     ) => {
-      const observedAt = Date.now();
+      const whamObservedAt = shouldProbeWham ? Date.now() : undefined;
       const whamResult = shouldProbeWham ? await probeWhamForCooldown(profile, profileId) : null;
       return persist({
         kind: "failure",
@@ -597,6 +623,7 @@ export async function markAuthProfileFailure(params: {
         modelId,
         retryAfterMs: params.retryAfterMs,
         whamResult,
+        whamObservedAt,
         probeEligible: shouldProbeWham,
         providerManagesAvailability,
       });
@@ -622,10 +649,14 @@ export async function markAuthProfileBlockedUntil(params: {
   profileId: string;
   blockedUntil: number;
   source: AuthProfileBlockedSource;
+  /** Quota observation time, compared with persisted inference success. */
+  observedAt?: number;
   agentDir?: string;
   runId?: string;
+  /** Supply only when the provider identifies this quota as belonging to the model. */
   modelId?: string;
 }): Promise<void> {
+  const observedAt = params.observedAt ?? Date.now();
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
   const profile = store.profiles[profileId];
   if (!profile || !isFutureDateTimestampMs(blockedUntil)) {
@@ -640,31 +671,45 @@ export async function markAuthProfileBlockedUntil(params: {
         return false;
       }
       const now = asDateTimestampMs(Date.now());
-      if (now === undefined) {
+      if (now === undefined || blockedUntil <= now) {
         return false;
       }
       const previousStats = freshStore.usageStats?.[profileId];
-      const activeBlockedUntil = resolveActiveWindowUntil(previousStats?.blockedUntil, now);
-      // Mixed or unknown model observations widen an existing block to the profile.
-      const blockedModel =
-        activeBlockedUntil === 0
-          ? modelId
-          : previousStats?.blockedScope === "model" &&
-              previousStats.blockedModel === modelId &&
-              modelId
-            ? modelId
-            : undefined;
+      const existing = previousStats ?? {};
+      const key = modelId ? modelCooldownKey(modelId) : "";
+      const latest = key
+        ? readModelSuccessAt(existing, key)
+        : Math.max(existing.lastSuccessAt ?? 0, existing.lastAccountQuotaAt ?? 0);
+      if (latest > observedAt) {
+        return false;
+      }
       const nextStats: ProfileUsageStats = {
-        ...previousStats,
-        blockedUntil: Math.max(activeBlockedUntil, blockedUntil),
-        blockedReason: "subscription_limit",
-        blockedSource: source,
-        blockedModel,
-        blockedScope: blockedModel ? "model" : undefined,
-        cooldownUntil: undefined,
-        cooldownReason: undefined,
-        cooldownClassification: undefined,
-        cooldownModel: undefined,
+        ...existing,
+        ...(key
+          ? {
+              modelCooldowns: writeModelCooldown(
+                existing,
+                key,
+                { until: blockedUntil, reason: "subscription_limit", source, observedAt },
+                now,
+              ),
+            }
+          : {
+              // A newer ordinary account snapshot replaces earlier guidance.
+              // At the same observation time, retain the more conservative reset.
+              blockedUntil:
+                existing.lastAccountQuotaAt === observedAt
+                  ? Math.max(resolveActiveWindowUntil(existing.blockedUntil, now), blockedUntil)
+                  : blockedUntil,
+              blockedReason: "subscription_limit",
+              blockedSource: source,
+              lastAccountQuotaAt: observedAt,
+              blockedModel: undefined,
+              blockedScope: undefined,
+              ...(existing.cooldownReason === "rate_limit"
+                ? { cooldownUntil: undefined, cooldownReason: undefined, cooldownModel: undefined }
+                : {}),
+            }),
         lastFailureAt: now,
         lastRateLimitAt: now,
       };

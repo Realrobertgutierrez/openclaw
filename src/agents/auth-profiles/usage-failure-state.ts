@@ -1,9 +1,9 @@
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
+import { writeModelCooldown } from "./model-cooldowns.js";
 import type { AuthProfileFailureReason, ProfileUsageStats } from "./types.js";
 import {
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
-  isModelScopedCooldownReason,
   resolveProfileUnusableUntil,
 } from "./usage-state.js";
 
@@ -59,61 +59,47 @@ function calculateCappedExponentialBackoffMs(params: {
   return Math.min(maxMs, raw);
 }
 
-function resolveNextCooldownModel(
-  existing: ProfileUsageStats,
-  now: number,
-  reason: AuthProfileFailureReason,
-  modelId: string | undefined,
-): string | undefined {
-  if (!isModelScopedCooldownReason(reason)) {
-    return undefined;
-  }
-  if (!isActiveUnusableWindow(existing.cooldownUntil, now)) {
-    return modelId;
-  }
-  const previousModel = existing.cooldownModel;
-  // Missing models do not establish shared profile failure. This single-model
-  // window retains the latest miss rather than blocking unrelated fallbacks.
-  if (
-    reason === "model_not_found" &&
-    existing.cooldownReason === "model_not_found" &&
-    previousModel &&
-    modelId
-  ) {
-    return modelId;
-  }
-  // Other active scopes stay narrow only while every failure names the same model.
-  // An already profile-wide window cannot narrow until it expires.
-  return !previousModel || previousModel === modelId ? previousModel : undefined;
-}
-
-/**
- * Provider timing alone bounds a rate limit: there is no local counter, backoff or
- * cap. A later provider deadline extends the shared window; an earlier one cannot
- * shorten it. Without usable timing the profile stays available, and
- * lastRateLimitAt lets session recovery return to it after a fallback.
- */
+/** A rate limit records the provider's deadline, not a local backoff. */
 function computeRateLimitUsageStats(params: {
   existing: ProfileUsageStats;
   now: number;
+  observedAt?: number;
   modelId?: string;
   retryAfterMs?: number;
 }): ProfileUsageStats {
-  const { existing, now } = params;
-  const providerUntil = resolveUsageWindowUntil(now, params.retryAfterMs ?? 0);
-  if (providerUntil <= now) {
-    return { ...existing, lastRateLimitAt: now };
-  }
-  const activeUntil = isActiveUnusableWindow(existing.cooldownUntil, now)
-    ? (existing.cooldownUntil ?? 0)
-    : 0;
-  return {
+  const { existing, now, modelId } = params;
+  const observedAt = params.observedAt ?? now;
+  const providerUntil = resolveUsageWindowUntil(observedAt, params.retryAfterMs ?? 0);
+  const next = {
     ...existing,
-    lastRateLimitAt: now,
-    cooldownUntil: Math.max(activeUntil, providerUntil),
+    lastRateLimitAt: Math.max(existing.lastRateLimitAt ?? 0, observedAt),
+  };
+  if (providerUntil <= now) {
+    return next;
+  }
+  if (modelId) {
+    return {
+      ...next,
+      modelCooldowns: writeModelCooldown(
+        existing,
+        modelId,
+        { until: providerUntil, reason: "rate_limit", observedAt },
+        now,
+      ),
+    };
+  }
+  // A signal without a model may be profile-wide, but cannot replace an active
+  // auth failure or inherit timing from any model window.
+  const active = isActiveUnusableWindow(existing.cooldownUntil, now);
+  if (active && existing.cooldownReason !== "rate_limit") {
+    return next;
+  }
+  return {
+    ...next,
+    cooldownUntil: Math.max(active ? (existing.cooldownUntil ?? 0) : 0, providerUntil),
     cooldownReason: "rate_limit",
     cooldownClassification: undefined,
-    cooldownModel: resolveNextCooldownModel(existing, now, "rate_limit", params.modelId),
+    cooldownModel: undefined,
   };
 }
 
@@ -121,13 +107,13 @@ export function computeNextProfileUsageStats(params: {
   existing: ProfileUsageStats;
   now: number;
   reason: AuthProfileFailureReason;
+  observedAt?: number;
   modelId?: string;
   retryAfterMs?: number;
 }): ProfileUsageStats {
   if (params.reason === "rate_limit") {
-    // The provider quota writer already recorded this failure and its retry deadline.
-    return params.existing.blockedReason === "subscription_limit" &&
-      isBlockedWindowActiveForModel(params.existing, params.now, params.modelId ?? null)
+    // An account hold cannot erase a separate Retry-After from an in-flight model.
+    return !params.modelId && isBlockedWindowActiveForModel(params.existing, params.now, null)
       ? params.existing
       : computeRateLimitUsageStats(params);
   }
@@ -142,7 +128,7 @@ export function computeNextProfileUsageStats(params: {
   // the old counters when the lock-based updater reads a fresh store. Without
   // this check, stale error counts from an expired cooldown cause the next
   // failure to escalate to a much longer cooldown (e.g. 1 min → 25 min).
-  const unusableUntil = resolveProfileUnusableUntil(params.existing);
+  const unusableUntil = resolveProfileUnusableUntil(params.existing, null);
   const previousCooldownExpired = typeof unusableUntil === "number" && params.now >= unusableUntil;
 
   const shouldResetCounters = windowExpired || previousCooldownExpired;
@@ -153,9 +139,6 @@ export function computeNextProfileUsageStats(params: {
 
   const updatedStats: ProfileUsageStats = {
     ...params.existing,
-    // Exact provider diagnostics describe only the cooldown generation that
-    // produced them; every ordinary failure replaces that diagnostic state.
-    cooldownClassification: undefined,
     errorCount: nextErrorCount,
     failureCounts,
     lastFailureAt: params.now,
@@ -181,12 +164,8 @@ export function computeNextProfileUsageStats(params: {
     updatedStats.disabledReason = disabledFailureReason;
   } else {
     updatedStats.cooldownReason = params.reason;
-    updatedStats.cooldownModel = resolveNextCooldownModel(
-      params.existing,
-      params.now,
-      params.reason,
-      params.modelId,
-    );
+    updatedStats.cooldownClassification = undefined;
+    updatedStats.cooldownModel = undefined;
   }
 
   return updatedStats;

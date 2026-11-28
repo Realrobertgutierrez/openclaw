@@ -14,6 +14,7 @@ import {
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import * as oauth from "./oauth.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
+import { coerceProfileUsageStats } from "./profile-usage-stats.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./types.js";
 import {
   mockLockedUpdateForStore,
@@ -184,12 +185,12 @@ describe("failure retry windows (#23516)", () => {
     const store = makeStore(undefined);
     await markFailureAt(store, "rate_limit", testNow);
     await markFailureAt(store, "rate_limit", testNow + 1);
-    await markFailureAt(store, "timeout", testNow + 2);
+    await markFailureAt(store, "auth", testNow + 2);
     expect(store.usageStats?.[anthropicId]).toMatchObject({
-      cooldownReason: "timeout",
+      cooldownReason: "auth",
       cooldownUntil: testNow + 2 + 30_000,
       errorCount: 1,
-      failureCounts: { timeout: 1 },
+      failureCounts: { auth: 1 },
       lastRateLimitAt: testNow + 1,
     });
   });
@@ -213,48 +214,99 @@ describe("failure retry windows (#23516)", () => {
   });
 
   it.each([
-    ["cooldownUntil", "timeout"],
+    ["cooldownUntil", "auth"],
     ["disabledUntil", "billing"],
   ] as const)("keeps recomputed %s inside the valid Date range", async (field, reason) => {
     const store = makeStore({});
     await markFailureAt(store, reason, MAX_DATE_TIMESTAMP_MS);
     expect(store.usageStats?.[anthropicId]?.[field]).toBe(MAX_DATE_TIMESTAMP_MS);
   });
+
+  it.each(["timeout", "model_not_found", "overloaded"] as const)(
+    "records no local cooldown or WHAM probe for %s, leaving the model and its fallbacks usable (#116464)",
+    async (reason) => {
+      const stats = { lastUsed: testNow - 1_000 };
+      const store = makeStore({ [anthropicId]: { ...stats }, [codexId]: { ...stats } });
+      for (const profileId of [anthropicId, codexId]) {
+        await atTime(testNow, () =>
+          markAuthProfileFailure({ store, profileId, reason, modelId: "missing-model" }),
+        );
+      }
+      expect(store.usageStats).toEqual({ [anthropicId]: stats, [codexId]: stats });
+      expect(usageMocks.withAuthProfileUsage).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("markAuthProfileBlockedUntil", () => {
   const model = "gpt-5.4";
   const sibling = "gpt-5.4-mini";
-  it.each([
-    ["same model stays scoped", false, model, model, [true, false]],
-    ["different model widens", false, sibling, undefined, [true]],
-    ["profile-wide never narrows", true, model, undefined, [true]],
-  ] as const)("%s", async (_name, wide, incomingModel, expectedModel, checks) => {
-    const now = Date.parse("2026-05-30T18:00:00.000Z");
-    const store = codexStore({
-      blockedUntil: now + (wide ? 120_000 : 60_000),
-      ...(!wide ? { blockedModel: model, blockedScope: "model" as const } : {}),
-      ...(checks.length === 2 ? { cooldownClassification: "wham_token_expired" as const } : {}),
-    });
+  const now = Date.parse("2026-05-30T18:00:00.000Z");
+  const block = (until: number) => ({
+    until,
+    reason: "subscription_limit" as const,
+    source: "codex_rate_limits" as const,
+  });
+  async function blockAt(store: AuthProfileStore, blockedUntil: number, modelId?: string) {
     mockLockedUpdateForStore(store);
     await atTime(now, () =>
       markAuthProfileBlockedUntil({
         store,
         profileId: codexId,
-        blockedUntil: now + (wide ? 60_000 : 120_000),
+        blockedUntil,
         source: "codex_rate_limits",
-        modelId: incomingModel,
+        modelId,
       }),
     );
-    expect(store.usageStats?.[codexId]).toMatchObject({
-      blockedModel: expectedModel,
-      blockedScope: expectedModel ? "model" : undefined,
+  }
+  const inCooldown = (store: AuthProfileStore, at: number, models: string[]) =>
+    models.map((id) => isProfileInCooldown(store, codexId, at, id));
+
+  it("keeps model blocks independent, never shortened, and expiring on their own resets", async () => {
+    const store = codexStore();
+    await blockAt(store, now + 60_000, model);
+    await blockAt(store, now + 120_000, sibling);
+    await blockAt(store, now + 30_000, sibling);
+    const recorded = (wait: number) => ({ ...block(now + wait), observedAt: now });
+    expect(store.usageStats?.[codexId]).toEqual({
+      modelCooldowns: { [model]: recorded(60_000), [sibling]: recorded(120_000) },
+      lastFailureAt: now,
       lastRateLimitAt: now,
-      ...(wide ? { blockedUntil: now + 120_000 } : {}),
-      ...(checks.length === 2 ? { cooldownClassification: undefined } : {}),
     });
-    const models = checks.length === 2 ? [model, sibling] : [sibling];
-    expect(models.map((id) => isProfileInCooldown(store, codexId, now, id))).toEqual(checks);
+    expect(inCooldown(store, now, [model, sibling, "gpt-5.5"])).toEqual([true, true, false]);
+    expect(inCooldown(store, now + 60_000, [model, sibling])).toEqual([false, true]);
+  });
+
+  it("adds a model block without narrowing or clearing profile-wide state", async () => {
+    const profileWide = {
+      blockedUntil: now + 120_000,
+      blockedReason: "subscription_limit" as const,
+      blockedSource: "wham" as const,
+      cooldownUntil: now + 30_000,
+      cooldownReason: "auth" as const,
+      cooldownClassification: "wham_token_expired" as const,
+    };
+    const store = codexStore({ ...profileWide });
+    await blockAt(store, now + 60_000, model);
+    expect(store.usageStats?.[codexId]).toMatchObject({
+      ...profileWide,
+      modelCooldowns: { [model]: block(now + 60_000) },
+    });
+    expect(inCooldown(store, now + 60_000, [model, sibling])).toEqual([true, true]);
+  });
+
+  it("blocks the whole profile when the observation names no model", async () => {
+    const store = codexStore({ modelCooldowns: { [model]: block(now + 300_000) } });
+    await blockAt(store, now + 60_000);
+    expect(store.usageStats?.[codexId]).toMatchObject({
+      blockedUntil: now + 60_000,
+      blockedReason: "subscription_limit",
+      blockedSource: "codex_rate_limits",
+      modelCooldowns: { [model]: block(now + 300_000) },
+    });
+    expect(inCooldown(store, now, [sibling])).toEqual([true]);
+    expect(inCooldown(store, now + 60_000, [model, sibling])).toEqual([true, false]);
   });
 
   it("ignores blocked-until updates outside the valid Date range", async () => {
@@ -569,42 +621,110 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     },
   );
 
-  it("re-arms a stale WHAM block from the latest blocked snapshot", async () => {
+  const supplementalOnly = {
+    ...whamResponse(false),
+    additional_rate_limits: [{ rate_limit: whamResponse(true, whamWindow(100, 3_600)).rate_limit }],
+  };
+  const accountUntil = testNow + 6 * 3_600_000;
+  it.each([
+    ["wham", "has quota", whamResponse(false), undefined],
+    ["codex_rate_limits", "has quota", whamResponse(false), undefined],
+    [
+      "wham",
+      "has a sooner ordinary reset",
+      { ...supplementalOnly, rate_limit: whamResponse(true, whamWindow(100, 60)).rate_limit },
+      testNow + 60_000,
+    ],
+    ["wham", "is inconclusive", {}, accountUntil],
+    ["wham", "has only an exhausted additional meter", supplementalOnly, testNow + 3_600_000],
+  ] as const)(
+    "rechecks a %s account hold when WHAM %s without clearing independent model waits",
+    async (source, _scenario, response, blockedUntil) => {
+      const now = testNow;
+      const modelId = "gpt-5.5";
+      prepareSharedAuthStoreOwnershipForNative();
+      const independent = {
+        [modelId]: { until: accountUntil, reason: "subscription_limit", source: "wham" },
+        "gpt-5.5-mini": { until: accountUntil, reason: "rate_limit" },
+      } as const;
+      const store = codexStore({
+        blockedUntil: accountUntil,
+        blockedReason: "subscription_limit",
+        blockedSource: source,
+        lastProbeAt: now - 600_000,
+        modelCooldowns: independent,
+      });
+      expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(true);
+      mockWhamResponse(200, response);
+      mockLockedUpdatesForStore(store);
+      await atTime(now, () => reprobe(store, { forModel: modelId, now }));
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const stats = store.usageStats?.[codexId];
+      expect(stats?.lastProbeAt).toBe(now);
+      expect(stats?.blockedUntil).toBe(blockedUntil);
+      expect(stats?.modelCooldowns).toEqual(independent);
+      expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(blockedUntil !== undefined);
+    },
+  );
+
+  it("does not use an account probe to recheck an explicitly scoped legacy model quota", async () => {
     const now = testNow;
-    prepareSharedAuthStoreOwnershipForNative();
-    const store = codexStore({
-      blockedUntil: now + 6 * 24 * 60 * 60 * 1000,
-      blockedReason: "subscription_limit",
-      blockedSource: "wham",
-      blockedModel: "gpt-5.5",
-      blockedScope: "model",
-    });
-    mockWhamResponse(200, whamResponse(true, whamWindow(100, 3_600)));
+    const lastProbeAt = now - 600_000;
+    const until = now + 3_600_000;
+    const modelId = "gpt-5.5";
+    const store = codexStore(
+      coerceProfileUsageStats({
+        blockedUntil: until,
+        blockedReason: "subscription_limit",
+        blockedSource: "wham",
+        blockedScope: "model",
+        blockedModel: modelId,
+        lastProbeAt,
+      }),
+    );
+    mockWhamResponse(200, whamResponse(false));
     mockLockedUpdatesForStore(store);
-    await atTime(now, async () => {
-      await maybeReprobeWhamBlockedProfiles({
-        store,
-        profileIds: [codexId],
-        forModel: "gpt-5.5",
-        now,
-      });
-      await vi.waitFor(() => {
-        expect(store.usageStats?.[codexId]?.blockedUntil).toBe(now + 3_600_000);
-      });
-    });
-    expect(store.usageStats?.[codexId]?.lastProbeAt).toBe(now);
-    expect(store.usageStats?.[codexId]?.blockedModel).toBe("gpt-5.5");
-    expect(store.usageStats?.[codexId]?.blockedScope).toBe("model");
+    await atTime(now, () => reprobe(store, { forModel: modelId, now }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(store.usageStats?.[codexId]?.lastProbeAt).toBe(lastProbeAt);
+    expect(isProfileInCooldown(store, codexId, now, modelId)).toBe(true);
+    expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(false);
   });
 
   const available = whamResponse(false, whamWindow(45, 9_000));
-  it("preserves Retry-After when WHAM reports available quota", async () => {
-    mockWhamResponse(200, available);
-    const store = await markCodexFailureAt({ retryAfterMs: 60_000 });
+  it.each([
+    ["available quota", undefined, available],
+    ["available quota", "gpt-5.5", available],
+    ["supplemental exhaustion", "gpt-5.5", supplementalOnly],
+  ] as const)(
+    "preserves Retry-After with WHAM %s (model: %s)",
+    async (_scenario, modelId, response) => {
+      mockWhamResponse(200, response);
+      const store = await markCodexFailureAt({ modelId, retryAfterMs: 60_000 });
+      const window = { reason: "rate_limit", until: testNow + 60_000 };
+      expect(store.usageStats?.[codexId]).toMatchObject(
+        modelId
+          ? { modelCooldowns: { [modelId]: window } }
+          : { cooldownReason: window.reason, cooldownUntil: window.until },
+      );
+      expect(store.usageStats?.[codexId]?.blockedUntil).toBeUndefined();
+      expect(isProfileInCooldown(store, codexId, testNow, "gpt-5.5-mini")).toBe(!modelId);
+    },
+  );
+
+  it("keeps a WHAM-reported exhaustion profile-wide when the failure names a model", async () => {
+    mockWhamResponse(200, whamResponse(true, whamWindow(90, 7_200), whamWindow(100, 28_800)));
+    const store = await markCodexFailureAt({ modelId: "gpt-5.5", retryAfterMs: 60_000 });
     expect(store.usageStats?.[codexId]).toMatchObject({
-      cooldownReason: "rate_limit",
-      cooldownUntil: testNow + 60_000,
+      blockedUntil: testNow + 28_800_000,
+      blockedReason: "subscription_limit",
+      blockedSource: "wham",
     });
+    // A shorter model deadline still applies if account capacity returns early.
+    expect(store.usageStats?.[codexId]?.modelCooldowns).toEqual({
+      "gpt-5.5": { until: testNow + 60_000, reason: "rate_limit", observedAt: testNow },
+    });
+    expect(isProfileInCooldown(store, codexId, testNow, "gpt-5.5-mini")).toBe(true);
   });
 
   it.each([
@@ -691,9 +811,16 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
         cooldownUntil: now + hours * 3_600_000,
         cooldownReason: reason,
         cooldownClassification: classification,
-        cooldownModel: undefined,
       });
-      expect(resolveProfilesUnavailableReason({ store, profileIds: [codexId], now })).toBe(reason);
+      // Credential health is profile-wide: a sibling model falls back for the same reason.
+      expect(
+        resolveProfilesUnavailableReason({
+          store,
+          profileIds: [codexId],
+          now,
+          forModel: "gpt-5.5",
+        }),
+      ).toBe(reason);
     },
   );
 
@@ -771,94 +898,101 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
   );
 });
 
-describe("markAuthProfileFailure — per-model cooldown metadata", () => {
+describe("markAuthProfileFailure — per-model cooldowns", () => {
   const now = 1_000_000;
   const sonnet = "claude-sonnet-4.6";
-  const activeStats = (reason: FailureReason): ProfileUsageStats => ({
-    cooldownUntil: now + 30_000,
-    cooldownReason: reason,
-    cooldownModel: sonnet,
-    errorCount: 1,
-    lastFailureAt: now - 1_000,
-  });
-  it.each([
-    ["rate_limit", undefined, sonnet, sonnet, undefined, false],
-    ["model_not_found", "model_not_found", sonnet, sonnet, now + 30_000, false],
-    ["model_not_found", undefined, sonnet, sonnet, undefined, true], // #116464
-    ["rate_limit", "rate_limit", "gpt-4.1", undefined, undefined, false],
-    ["auth", "rate_limit", "claude-opus-4.6", undefined, undefined, false],
-  ] as const)(
-    "%s after %s on %s",
-    async (reason, previousReason, modelId, expectedModel, until, checkSibling) => {
-      const store = makeStore({ [copilotId]: previousReason ? activeStats(previousReason) : {} });
-      store.profiles[copilotId] = createApiKeyCredential("github-copilot", "ghu_test");
-      if (reason !== "auth") {
-        vi.useFakeTimers();
-        vi.setSystemTime(now);
-      }
-      mockLockedUpdateForStore(store);
-      await markAuthProfileFailure({
-        store,
-        profileId: copilotId,
-        reason,
-        modelId,
-        retryAfterMs: 30_000,
-      });
-      expect(store.usageStats?.[copilotId]).toMatchObject({
-        cooldownReason: reason,
-        cooldownModel: expectedModel,
-        ...(until !== undefined ? { cooldownUntil: until } : {}),
-      });
-      if (checkSibling) {
-        expect(
-          [sonnet, "gpt-4.1"].map((id) => isProfileInCooldown(store, copilotId, now, id)),
-        ).toEqual([true, false]);
-      }
-    },
-  );
+  const opus = "claude-opus-4.6";
+  const rateLimit = (until: number) => ({ until, reason: "rate_limit" as const });
+  function copilotStore(stats?: ProfileUsageStats) {
+    const store = makeStore(stats === undefined ? undefined : { [copilotId]: stats });
+    store.profiles[copilotId] = createApiKeyCredential("github-copilot", "ghu_test");
+    return store;
+  }
+  async function failCopilot(
+    store: AuthProfileStore,
+    reason: FailureReason,
+    modelId: string,
+    retryAfterMs?: number,
+  ) {
+    await atTime(now, () =>
+      markAuthProfileFailure({ store, profileId: copilotId, reason, modelId, retryAfterMs }),
+    );
+  }
+  const inCooldown = (store: AuthProfileStore, at: number, models: string[]) =>
+    models.map((id) => isProfileInCooldown(store, copilotId, at, id));
 
-  it("keeps a healthy fallback available after two different missing models", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(now);
-    const store = makeStore(undefined);
-    mockLockedUpdateForStore(store);
-
-    for (const modelId of ["missing-primary", "missing-fallback"]) {
-      await markAuthProfileFailure({
-        store,
-        profileId: anthropicId,
-        reason: "model_not_found",
-        modelId,
-      });
-      expect(isProfileInCooldown(store, anthropicId, now, modelId)).toBe(true);
-      expect(isProfileInCooldown(store, anthropicId, now, "healthy-fallback")).toBe(false);
-    }
-    expect(store.usageStats?.[anthropicId]).toMatchObject({
-      cooldownReason: "model_not_found",
-      cooldownModel: "missing-fallback",
-      cooldownUntil: now + 30_000,
-      errorCount: 2,
-      failureCounts: { model_not_found: 2 },
+  it("gives each rate-limited model its own provider window that an earlier hint cannot shorten", async () => {
+    const store = copilotStore();
+    await failCopilot(store, "rate_limit", sonnet, 30_000);
+    await failCopilot(store, "rate_limit", opus, 90_000);
+    await failCopilot(store, "rate_limit", opus, 10_000);
+    const recorded = (wait: number) => ({ ...rateLimit(now + wait), observedAt: now });
+    expect(store.usageStats?.[copilotId]).toEqual({
+      lastRateLimitAt: now,
+      modelCooldowns: { [sonnet]: recorded(30_000), [opus]: recorded(90_000) },
     });
+    expect(inCooldown(store, now, [sonnet, opus, "gpt-4.1"])).toEqual([true, true, false]);
+    expect(inCooldown(store, now + 30_000, [sonnet, opus])).toEqual([false, true]);
+    expect(
+      resolveProfilesUnavailableReason({
+        store,
+        profileIds: [copilotId],
+        now,
+        forModel: "gpt-4.1",
+      }),
+    ).toBeNull();
   });
 
-  it.each(["auth", "rate_limit", "model_not_found"] as const)(
-    "does not narrow an active profile-wide %s window after a model miss",
+  it("does not replace an active model quota with a later Retry-After", async () => {
+    const quota = { until: now + 30_000, reason: "subscription_limit" as const };
+    const store = copilotStore({ modelCooldowns: { [sonnet]: quota } });
+    await failCopilot(store, "rate_limit", sonnet, 90_000);
+    expect(store.usageStats?.[copilotId]?.modelCooldowns).toEqual({ [sonnet]: quota });
+    expect(inCooldown(store, now + 30_000, [sonnet, opus])).toEqual([false, false]);
+  });
+
+  it("records recoverable auth failure without shortening a profile-wide Retry-After", async () => {
+    const cooldownUntil = now + 3_600_000;
+    const store = copilotStore({ cooldownReason: "rate_limit", cooldownUntil });
+    await failCopilot(store, "auth", sonnet);
+    expect(store.usageStats?.[copilotId]).toMatchObject({
+      cooldownReason: "auth",
+      cooldownUntil,
+      failureCounts: { auth: 1 },
+    });
+    expect(inCooldown(store, now + 30_000, [sonnet, opus])).toEqual([true, true]);
+  });
+
+  it.each(["auth", "rate_limit"] as const)(
+    "does not narrow an active profile-wide %s window after a model rate limit",
     async (cooldownReason) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(now);
-      const store = makeStore({
-        [anthropicId]: { cooldownReason, cooldownUntil: now + 30_000 },
+      const store = copilotStore({ cooldownReason, cooldownUntil: now + 60_000 });
+      await failCopilot(store, "rate_limit", sonnet, 30_000);
+      expect(store.usageStats?.[copilotId]).toMatchObject({
+        cooldownReason,
+        cooldownUntil: now + 60_000,
+        modelCooldowns: { [sonnet]: rateLimit(now + 30_000) },
       });
-      mockLockedUpdateForStore(store);
-      await markAuthProfileFailure({
-        store,
-        profileId: anthropicId,
-        reason: "model_not_found",
-        modelId: "missing-model",
-      });
-      expect(store.usageStats?.[anthropicId]?.cooldownModel).toBeUndefined();
-      expect(isProfileInCooldown(store, anthropicId, now, "healthy-model")).toBe(true);
+      expect(inCooldown(store, now + 30_000, [sonnet, opus])).toEqual([true, true]);
     },
   );
+
+  it("applies an auth failure on one model to the whole profile", async () => {
+    const store = copilotStore({ modelCooldowns: { [sonnet]: rateLimit(now + 90_000) } });
+    await failCopilot(store, "auth", opus);
+    expect(store.usageStats?.[copilotId]).toMatchObject({
+      cooldownReason: "auth",
+      cooldownUntil: now + 30_000,
+      modelCooldowns: { [sonnet]: rateLimit(now + 90_000) },
+    });
+    expect(
+      resolveProfilesUnavailableReason({
+        store,
+        profileIds: [copilotId],
+        now,
+        forModel: "gpt-4.1",
+      }),
+    ).toBe("auth");
+    expect(inCooldown(store, now + 30_000, [sonnet, "gpt-4.1"])).toEqual([true, false]);
+  });
 });

@@ -11,7 +11,6 @@ import {
 import { clearRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
 import {
   readPersistedAuthProfileStateRaw,
-  readPersistedAuthProfileStoreRaw,
   writePersistedAuthProfileStateRaw,
 } from "./auth-profiles/sqlite.js";
 import {
@@ -129,9 +128,10 @@ describe("provider-driven rate-limit cooldowns", () => {
     await markFailure({ ...auth, profileId, reason: "rate_limit", modelId: model, retryAfterMs });
     const after = Date.now();
     const stats = reload(auth.agentDir).usageStats?.[profileId];
-    expect(stats).toMatchObject({ cooldownReason: "rate_limit", cooldownModel: model });
-    expect(stats?.cooldownUntil).toBeGreaterThanOrEqual(before + retryAfterMs);
-    expect(stats?.cooldownUntil).toBeLessThanOrEqual(after + retryAfterMs);
+    const cooldown = stats?.modelCooldowns?.[model];
+    expect(cooldown?.reason).toBe("rate_limit");
+    expect(cooldown?.until).toBeGreaterThanOrEqual(before + retryAfterMs);
+    expect(cooldown?.until).toBeLessThanOrEqual(after + retryAfterMs);
     expect(stats?.failureCounts).toBeUndefined();
     expect(stats?.errorCount).toBeUndefined();
   });
@@ -145,7 +145,7 @@ describe("provider-driven rate-limit cooldowns", () => {
     );
     const store = reload(auth.agentDir);
     expect(isProfileInCooldown(store, profileId, Date.now(), model)).toBe(false);
-    expect(store.usageStats?.[profileId]?.cooldownUntil).toBeUndefined();
+    expect(store.usageStats?.[profileId]?.modelCooldowns).toBeUndefined();
     expect(store.usageStats?.[profileId]?.failureCounts).toBeUndefined();
     expect(store.usageStats?.[profileId]?.lastRateLimitAt).toEqual(expect.any(Number));
   });
@@ -158,16 +158,18 @@ describe("provider-driven rate-limit cooldowns", () => {
       await fail(60_000);
     }
     const repeated = reload(auth.agentDir).usageStats?.[profileId];
-    expect(repeated?.cooldownUntil).toBeLessThanOrEqual(Date.now() + 60_000);
+    expect(repeated?.modelCooldowns?.[model]?.until).toBeLessThanOrEqual(Date.now() + 60_000);
     expect(repeated?.failureCounts).toBeUndefined();
 
     const before = Date.now();
     await fail(2 * hour);
-    const extended = reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil;
+    const extended = reload(auth.agentDir).usageStats?.[profileId]?.modelCooldowns?.[model]?.until;
     expect(extended).toBeGreaterThanOrEqual(before + 2 * hour);
     // A shorter answer for another concurrent request cannot reopen the window early.
     await fail(1_000);
-    expect(reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil).toBe(extended);
+    expect(reload(auth.agentDir).usageStats?.[profileId]?.modelCooldowns?.[model]?.until).toBe(
+      extended,
+    );
   });
 
   it("releases a profile locked by the retired local rate-limit backoff on upgrade", async () => {
@@ -202,9 +204,44 @@ describe("provider-driven rate-limit cooldowns", () => {
       modelId: model,
       retryAfterMs: 5_000,
     });
-    const persisted = reload(auth.agentDir).usageStats;
-    expect(persisted?.[profileId]?.cooldownUntil).toBeLessThanOrEqual(Date.now() + 5_000);
-    expect(persisted?.["local:default"]?.cooldownUntil).toBeUndefined();
+    const persisted = reload(auth.agentDir);
+    expect(persisted.usageStats?.[profileId]?.modelCooldowns?.[model]?.until).toBeLessThanOrEqual(
+      Date.now() + 5_000,
+    );
+    expect(isProfileInCooldown(persisted, "local:default", now, model)).toBe(false);
+  });
+
+  it("retains an authoritative model quota over a later Retry-After", async () => {
+    const auth = fixture();
+    const observedAt = Date.now();
+    const until = observedAt + hour;
+    await blockUntil({
+      ...auth,
+      profileId,
+      modelId: model,
+      blockedUntil: until,
+      source: "wham",
+      observedAt,
+    });
+    for (const modelId of [model, "sibling"]) {
+      await markFailure({
+        ...auth,
+        profileId,
+        reason: "rate_limit",
+        modelId,
+        retryAfterMs: 2 * hour,
+      });
+    }
+    const store = reload(auth.agentDir);
+    expect(store.usageStats?.[profileId]?.modelCooldowns?.[model]).toEqual({
+      reason: "subscription_limit",
+      source: "wham",
+      until,
+      observedAt,
+    });
+    expect(isProfileInCooldown(store, profileId, until - 1, model)).toBe(true);
+    expect(isProfileInCooldown(store, profileId, until, model)).toBe(false);
+    expect(isProfileInCooldown(store, profileId, until, "sibling")).toBe(true);
   });
 });
 
@@ -214,16 +251,18 @@ const managedSnapshot = createPluginMetadataSnapshotFixture({
 const withManagedProvider = (run: () => Promise<void>) =>
   withPluginMetadataSnapshotScope(managedSnapshot, run, { trustConfigIdentity: true });
 
-it("does not persist direct overload failures for self-managed providers", async () => {
-  const auth = fixture();
-  await withManagedProvider(() =>
-    markFailure({ ...auth, profileId: "local:default", reason: "overloaded" }),
-  );
-  expect(readPersistedAuthProfileStoreRaw(auth.agentDir)).toMatchObject({
-    profiles: { "local:default": { provider: "local" } },
-  });
-  expect(readPersistedAuthProfileStateRaw(auth.agentDir)).toBeNull();
-});
+it.each(["timeout", "model_not_found", "overloaded"] as const)(
+  "does not persist a usage row for %s without provider timing",
+  async (reason) => {
+    const auth = fixture();
+    await markFailure({ ...auth, profileId, reason, modelId: "failed" });
+    expect(readPersistedAuthProfileStateRaw(auth.agentDir)).toBeNull();
+    const store = loadStore(auth.agentDir);
+    const now = Date.now();
+    expect(isProfileInCooldown(store, profileId, now, "failed")).toBe(false);
+    expect(isProfileInCooldown(store, profileId, now, "healthy")).toBe(false);
+  },
+);
 
 it("keeps subscription blocks and inline-key billing on self-managed providers", async () => {
   const auth = fixture();
@@ -334,20 +373,42 @@ describe("ClawRouter capacity ownership", () => {
     });
   });
 
-  // A timeout counted two failures before a capacity failure took over the shared window.
+  // Earlier versions left shared counters behind when capacity took over a window.
   it.each([
-    { stored: "active rate-limit", reason: "rate_limit", untilOffsetMs: 98_971_000 },
-    { stored: "active overload", reason: "overloaded", untilOffsetMs: 5 * 60_000 },
-    { stored: "expired rate-limit", reason: "rate_limit", untilOffsetMs: -1_000 },
+    {
+      stored: "active rate-limit",
+      reason: "rate_limit",
+      untilOffsetMs: 98_971_000,
+      modelId: undefined,
+    },
+    {
+      stored: "migrated model rate-limit",
+      reason: "rate_limit",
+      untilOffsetMs: 98_971_000,
+      modelId: models[0],
+    },
+    {
+      stored: "active overload",
+      reason: "overloaded",
+      untilOffsetMs: 5 * 60_000,
+      modelId: undefined,
+    },
+    {
+      stored: "expired rate-limit",
+      reason: "rate_limit",
+      untilOffsetMs: -1_000,
+      modelId: undefined,
+    },
   ] as const)(
     "gives a router-key failure its own first window after a stored $stored window",
-    async ({ reason, untilOffsetMs }) => {
+    async ({ reason, untilOffsetMs, modelId }) => {
       const now = Date.now();
       const agentDir = storedClawRouterFixture({
         cooldownUntil: now + untilOffsetMs,
         cooldownReason: reason,
+        cooldownModel: modelId,
         errorCount: 2,
-        failureCounts: { timeout: 2 },
+        failureCounts: reason === "rate_limit" ? { server_error: 2 } : { timeout: 2 },
         lastFailureAt: now - 60_000,
       });
       await withBundledClawRouter(async () => {
@@ -358,6 +419,7 @@ describe("ClawRouter capacity ownership", () => {
           errorCount: 1,
           failureCounts: { auth: 1 },
         });
+        expect(stats?.modelCooldowns).toBeUndefined();
         expect(stats?.cooldownUntil).toBeLessThanOrEqual(Date.now() + 30_000);
         expect(stats?.cooldownUntil).toBeGreaterThanOrEqual(failedAt + 30_000);
       });

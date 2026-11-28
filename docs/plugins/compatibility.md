@@ -234,6 +234,27 @@ this field must keep a default or fallback for future optional classifications.
 Host failover uses `resolveProfilesUnavailableReason`; the diagnostic is
 presentation state only and must never be used as authorization.
 
+Model-scoped windows live in the additive
+`AuthProfileStore.usageStats[*].modelCooldowns` map, keyed by model id. Each
+entry has `until` (epoch milliseconds), `reason` (`rate_limit` or
+`subscription_limit`), and an optional `source`. `cooldownUntil` and
+`blockedUntil` without a model scope stay profile-wide. The legacy model scope
+fields (`cooldownModel`, `blockedModel`, and `blockedScope`) are accepted on
+persisted input but no longer returned by the SDK for model-scoped windows.
+This is a maintainer-approved immediate readback cutover: one legacy scalar
+cannot represent independent windows. The host lifts older rows to the map.
+Plugins that ask
+whether a profile can serve a model should pass that model as `forModel` to
+`isProfileInCooldown` and `resolveProfilesUnavailableReason` instead of
+reading these fields directly. Omitting `forModel` keeps the conservative
+answer for every model; `null` counts only profile-wide windows.
+
+`openclaw models auth list --json` reports every active entry with its model id, deadline, reason, and
+provider quota source when available. It keeps the older `blockedUntil`,
+`blockedScope`, and `blockedModel` output for a single model-specific
+subscription block when there is no profile-wide block. With multiple scoped
+blocks, use the entries rather than treating the profile as blocked.
+
 ### Channel prompt-context identifier aliases
 
 New channel plugins should use `MsgContext.ChannelPromptContext`,

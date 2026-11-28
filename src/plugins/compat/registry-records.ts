@@ -45,6 +45,20 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   ...PLUGIN_SDK_REMOVED_EXPORT_RECORDS,
   ...AGENT_HARNESS_COMPAT_RECORDS,
   AUTH_ASYNC_COMPAT_RECORD,
+  {
+    code: "auth-profile-model-cooldown-scalars",
+    status: "removed",
+    owner: "agent-runtime",
+    replacement:
+      "Pass the model id to isProfileInCooldown or resolveProfilesUnavailableReason. Model-specific provider windows are written to ProfileUsageStats.modelCooldowns; the host lifts legacy scoped scalars when loading persisted state.",
+    docsPath: "/plugins/compatibility#auth-profile-cooldown-classifications",
+    surfaces: [
+      "ProfileUsageStats.cooldownModel",
+      "ProfileUsageStats.blockedModel",
+      "ProfileUsageStats.blockedScope",
+    ],
+    diagnostics: ["Legacy scope is accepted on persisted input, not projected from SDK reads"],
+  },
   ...ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS,
   ...BINDING_PERSISTENCE_COMPAT_RECORDS,
   CHANNEL_PAIRING_COMPAT_RECORD,

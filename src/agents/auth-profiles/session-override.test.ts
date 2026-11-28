@@ -297,45 +297,68 @@ describe("resolveSessionAuthProfileOverride", () => {
       expect(sessionEntry.authProfileOverrideSource).toBeUndefined();
     }));
 
+  it.each([
+    { storedModel: "model-x", requestedModel: "model-y", expected: PRIMARY },
+    { storedModel: undefined, requestedModel: "model-y", expected: PRIMARY },
+    { storedModel: "model-y", requestedModel: "model-x", expected: SECONDARY },
+  ])("uses $requestedModel for sticky auth when the stored model is $storedModel", (testCase) =>
+    withAuthState(async (state) => {
+      const agentDir = await prepareCooldownAuthState(state, {
+        profileIds: [PRIMARY, SECONDARY],
+        usageStats: {
+          [PRIMARY]: {
+            modelCooldowns: { "model-x": { until: Date.now() + 60_000, reason: "rate_limit" } },
+          },
+        },
+      });
+      const sessionEntry = automaticSession({ model: testCase.storedModel });
+
+      expect(
+        await resolveSession({ agentDir, sessionEntry, modelId: testCase.requestedModel }),
+      ).toBe(testCase.expected);
+      expect(sessionEntry.authProfileOverride).toBe(testCase.expected);
+    }),
+  );
+
   it("keeps an automatic pin for a sibling of a managed provider's blocked model", () =>
     withAuthState(async (state) => {
       const profileId = "openrouter:manual";
+      const backupId = "openrouter:backup";
       const agentDir = await prepareCooldownAuthState(state, { profileIds: [profileId] });
       authStoreMocks.state.store = {
         version: 1,
-        profiles: { [profileId]: createApiKeyCredential("openrouter", "sk-test") },
-        order: { openrouter: [profileId] },
+        profiles: {
+          [profileId]: createApiKeyCredential("openrouter", "sk-test"),
+          [backupId]: createApiKeyCredential("openrouter", "sk-backup"),
+        },
+        order: { openrouter: [profileId, backupId] },
         usageStats: {
           [profileId]: {
-            cooldownUntil: Date.now() + 60_000,
-            cooldownReason: "rate_limit",
-            blockedUntil: Date.now() + 60_000,
-            blockedScope: "model",
-            blockedModel: "model-x",
-            blockedReason: "subscription_limit",
+            modelCooldowns: {
+              "model-x": { until: Date.now() + 60_000, reason: "subscription_limit" },
+            },
           },
         },
       };
-      const sessionEntry = automaticSession({
-        authProfileOverride: profileId,
-        model: "model-y",
-      });
       const snapshot = createPluginMetadataSnapshotFixture({
         plugins: [{ id: "openrouter", providers: ["openrouter"], managesOwnAvailability: true }],
       });
-      const resolved = await withPluginMetadataSnapshotScope(
+      await withPluginMetadataSnapshotScope(
         snapshot,
-        () =>
-          resolveSession({
-            agentDir,
-            provider: "openrouter",
-            sessionEntry,
-            sessionStore: { "agent:main:main": sessionEntry },
-          }),
+        async () => {
+          for (const [model, expected] of [
+            ["model-y", profileId],
+            ["model-x", backupId],
+          ]) {
+            const sessionEntry = automaticSession({ authProfileOverride: profileId, model });
+            expect(await resolveSession({ agentDir, provider: "openrouter", sessionEntry })).toBe(
+              expected,
+            );
+            expect(sessionEntry.authProfileOverride).toBe(expected);
+          }
+        },
         { trustConfigIdentity: true },
       );
-      expect(resolved).toBe(profileId);
-      expect(sessionEntry.authProfileOverride).toBe(profileId);
     }));
 
   it("does not persist an automatic override when every auth profile is in cooldown", () =>

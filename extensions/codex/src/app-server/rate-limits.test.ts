@@ -3,7 +3,7 @@ import type { JsonObject } from "./protocol.js";
 import {
   buildCodexAppServerUsageSnapshot,
   formatCodexUsageLimitErrorMessage,
-  resolveCodexUsageLimitResetAtMs,
+  resolveCodexAccountUsageLimitResetAtMs,
   shouldRefreshCodexRateLimitsForUsageLimitMessage,
   summarizeCodexAccountRateLimits,
   summarizeCodexAccountUsage,
@@ -138,7 +138,7 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     expect(summarizeCodexAccountUsage(payload, nowMs)?.usageLine).toBe(
       "weekly 100% \u00b7 short-term 100%",
     );
-    expect(resolveCodexUsageLimitResetAtMs(payload, nowMs)).toBe(weeklyReset * 1000);
+    expect(resolveCodexAccountUsageLimitResetAtMs(payload, nowMs)).toBe(weeklyReset * 1000);
     expect(summarizeCodexRateLimits(payload, nowMs)).toContain("secondary 0% left");
   });
 
@@ -177,7 +177,8 @@ describe("summarizeCodexRateLimits", () => {
       };
 
       expect(summarizeCodexAccountRateLimits(payload, nowMs)).toEqual(expectedAvailability);
-      expect(resolveCodexUsageLimitResetAtMs(payload, nowMs)).toBe(resetsAt * 1000);
+      // An extra meter can explain this failure, but gives no reset for the account.
+      expect(resolveCodexAccountUsageLimitResetAtMs(payload, nowMs)).toBeUndefined();
       expect(summarizeCodexRateLimits(payload, nowMs)).toContain(
         "Extra quota: primary 0% left ⏱1h",
       );
@@ -192,6 +193,37 @@ describe("summarizeCodexRateLimits", () => {
       );
     },
   );
+
+  it("reports a sparse Reserve meter without blocking the ordinary account", () => {
+    const payload = {
+      rateLimits: {
+        limitName: "gpt-reserve",
+        primary: window(100, nowSeconds + 3600),
+      },
+    };
+    expect(summarizeCodexRateLimits(payload, nowMs)).toContain(
+      "Luna Reserve (separate route): primary 0% left ⏱1h",
+    );
+    expect(resolveCodexAccountUsageLimitResetAtMs(payload, nowMs)).toBeUndefined();
+    expect(summarizeCodexAccountUsage(payload, nowMs)).toBeUndefined();
+  });
+
+  it("uses the keyed meter identity when an exhausted snapshot has no inner id", () => {
+    const payload = byLimitId(
+      { primary: window(20, nowSeconds + 3600) },
+      {
+        codex_other: { primary: window(100, nowSeconds + 7200) },
+      },
+    );
+    expect(resolveCodexAccountUsageLimitResetAtMs(payload, nowMs)).toBeUndefined();
+    expect(summarizeCodexRateLimits(payload, nowMs)).toContain("codex other: primary 0% left ⏱2h");
+    expect(
+      resolveCodexAccountUsageLimitResetAtMs(
+        byLimitId({ primary: window(100, nowSeconds + 3600) }),
+        nowMs,
+      ),
+    ).toBe(nowMs + 3_600_000);
+  });
 
   it("ignores empty named buckets instead of showing them as available limits", () => {
     const payload = byLimitId(namedBucket({ primary: window(5, nowSeconds + 3600) }), {

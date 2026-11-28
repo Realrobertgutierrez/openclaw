@@ -59,6 +59,7 @@ export function formatModelCatalogAuthLabel(
     cfg,
     store,
     provider: label.provider,
+    cooldownScope: "all-models",
     authAliasLookupParams: { metadataSnapshot },
   }).filter((id) => {
     if (!label.apiKeyOnly) {

@@ -19,6 +19,7 @@ import {
   CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS,
 } from "./native-hook-relay.js";
 import type { CodexServerNotification, CodexDynamicToolCallParams } from "./protocol.js";
+import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-cache.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { createCodexUserInputBridge } from "./user-input-bridge.js";
 
@@ -26,7 +27,7 @@ const CODEX_NATIVE_HOOK_RELAY_RENEW_INTERVAL_MS = 60_000;
 
 class CodexAttemptState {
   latestStartupErrorNotification?: CodexServerNotification;
-  rateLimitsRevisionBeforeLastTurnStart?: number;
+  rateLimitsBeforeLastTurnStart?: CodexTurnRateLimitCheckpoint;
   completed = false;
   abortCleanup = Promise.resolve();
   nativeCancellationConfirmed = false;

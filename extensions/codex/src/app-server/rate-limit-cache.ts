@@ -6,10 +6,14 @@ import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 
+export type CodexRateLimitObservation = { value: JsonValue; observedAt: number };
+export type CodexTurnRateLimitCheckpoint = { revision: number; requestedAt: number };
+
 type CodexRateLimitCacheState = {
   value: JsonValue;
   updatedAtMs: number;
   revision: number;
+  accountObservation?: CodexRateLimitObservation;
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -22,13 +26,16 @@ const rateLimitsByClient = defineCodexBuildState(
 export function rememberCodexRateLimitsRead(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
+  observedAt = Date.now(),
 ): void {
   if (value !== undefined) {
     const currentState = rateLimitsByClient.get(client);
+    const hasAccount = hasCodexRateLimit(value);
     rateLimitsByClient.set(client, {
       value,
       updatedAtMs: Date.now(),
-      revision: (currentState?.revision ?? 0) + Number(hasCodexRateLimit(value)),
+      revision: (currentState?.revision ?? 0) + Number(hasAccount),
+      accountObservation: hasAccount ? { value, observedAt } : undefined,
     });
   }
 }
@@ -44,12 +51,16 @@ export function mergeCodexRateLimitsUpdate(
     return;
   }
   const currentState = rateLimitsByClient.get(client);
-  const current = currentState?.value;
   const limitId = readLimitId(update);
+  const valueNow = mergeRateLimitUpdate(currentState?.value, update);
+  const now = Date.now();
   rateLimitsByClient.set(client, {
-    value: mergeRateLimitUpdate(current, update),
-    updatedAtMs: Date.now(),
+    value: valueNow,
+    updatedAtMs: now,
     revision: (currentState?.revision ?? 0) + Number(limitId === "codex"),
+    // A supplemental meter does not refresh the account observation.
+    accountObservation:
+      limitId === "codex" ? { value: valueNow, observedAt: now } : currentState?.accountObservation,
   });
 }
 
@@ -61,13 +72,20 @@ export function readCodexRateLimitsRevision(client: CodexAppServerClient): numbe
 /** Reads one physical client's cached rate-limit payload within the max-age window. */
 export function readRecentCodexRateLimits(
   client: CodexAppServerClient,
-  maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
+  maxAgeMs?: number,
 ): JsonValue | undefined {
+  return readRecentCodexRateLimitState(client, maxAgeMs)?.value;
+}
+
+export function readRecentCodexRateLimitState(
+  client: CodexAppServerClient,
+  maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
+): CodexRateLimitCacheState | undefined {
   const state = rateLimitsByClient.get(client);
   if (!state) {
     return undefined;
   }
-  return maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs ? undefined : state.value;
+  return maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs ? undefined : state;
 }
 
 function mergeRateLimitUpdate(current: JsonValue | undefined, update: JsonObject): JsonObject {

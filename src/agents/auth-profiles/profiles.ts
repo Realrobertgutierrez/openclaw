@@ -692,6 +692,7 @@ export async function markAuthProfileSuccess(params: {
   modelId?: string;
   agentDir?: string;
 }): Promise<void> {
+  const succeededAt = Date.now();
   const { store, provider, profileId, agentDir } = params;
   const providerKey = resolveProviderIdForAuth(provider);
   const profile = structuredClone(store.profiles[profileId]);
@@ -706,7 +707,7 @@ export async function markAuthProfileSuccess(params: {
     const reduction = {
       kind: "success" as const,
       expectedProfile: profile,
-      lastUsed: Date.now(),
+      lastUsed: succeededAt,
       modelId: params.modelId,
     };
     if (isUserModelAuthProfileId(profileId)) {

@@ -8,14 +8,16 @@ import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transactio
 import { openTrackedStateDatabase } from "../../state/openclaw-state-db-handle.js";
 import { writeAuthProfileJsonCell } from "./sqlite-json-write.js";
 import { readAuthProfileJsonCellText } from "./sqlite-json.js";
+import { coerceAuthProfileState } from "./state-normalization.js";
 import { AuthProfileStoreUnreadableError } from "./store-unreadable-error.js";
 import type { AuthProfileUsageInput } from "./store.worker-contract.js";
 import { recordAuthProfileUsageInDatabase } from "./usage-kernel.js";
+import { isProfileInCooldown } from "./usage-state.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const profileId = "example:synthetic";
 const credential = { type: "api_key", provider: "example", key: "synthetic-key" } as const;
-const input: AuthProfileUsageInput = {
+const input = {
   profileId,
   expectedCredential: credential,
   inherited: false,
@@ -23,11 +25,11 @@ const input: AuthProfileUsageInput = {
     kind: "failure",
     expectedProfile: credential,
     observedAt: 1,
-    reason: "timeout",
+    reason: "auth",
     whamResult: null,
     probeEligible: false,
   },
-};
+} satisfies AuthProfileUsageInput;
 
 it.each(["agent", "shared-state"] as const)(
   "reads both %s usage cells once and reduces the latest committed health",
@@ -59,7 +61,7 @@ it.each(["agent", "shared-state"] as const)(
           usageStats: {
             [profileId]: {
               errorCount: failures,
-              failureCounts: { timeout: failures },
+              failureCounts: { auth: failures },
               lastFailureAt: Date.now(),
             },
           },
@@ -72,12 +74,75 @@ it.each(["agent", "shared-state"] as const)(
         usageStats: {
           [profileId]: {
             errorCount: failures + 1,
-            failureCounts: { timeout: failures + 1 },
+            failureCounts: { auth: failures + 1 },
           },
         },
       });
       expect(readAuthProfileJsonCellText(database, "store", kind)).toBe(credentials);
     }
+    transact(() => writeAuthProfileJsonCell(database, "state", kind, {}));
+    const now = Date.now();
+    for (const [modelId, retryAfterMs] of [
+      ["long", 45_000],
+      ["short", 20_000],
+    ] as const) {
+      transact(() =>
+        recordAuthProfileUsageInDatabase(database, databasePath, kind, {
+          ...input,
+          reduction: {
+            ...input.reduction,
+            observedAt: now,
+            reason: "rate_limit",
+            modelId,
+            retryAfterMs,
+          },
+        }),
+      );
+    }
+    const readStore = () => ({
+      version: 1,
+      profiles: { [profileId]: credential },
+      ...coerceAuthProfileState(JSON.parse(readAuthProfileJsonCellText(database, "state", kind)!)),
+    });
+    const confirmShortThrottle = (retryAfterMs: number) =>
+      transact(() =>
+        recordAuthProfileUsageInDatabase(database, databasePath, kind, {
+          ...input,
+          reduction: {
+            ...input.reduction,
+            observedAt: now + 5_000,
+            reason: "rate_limit",
+            modelId: "short",
+            retryAfterMs,
+          },
+        }),
+      );
+    expect(confirmShortThrottle(15_000)?.publication.selectionChanged).toBe(false);
+    expect(readStore().usageStats?.[profileId]?.modelCooldowns?.short).toMatchObject({
+      observedAt: now + 5_000,
+      until: now + 20_000,
+    });
+    expect(confirmShortThrottle(20_000)?.publication.selectionChanged).toBe(true);
+    expect(readStore().usageStats?.[profileId]?.modelCooldowns?.short?.until).toBe(now + 25_000);
+    expect(isProfileInCooldown(readStore(), profileId, now + 10_000, "healthy")).toBe(false);
+    transact(() =>
+      recordAuthProfileUsageInDatabase(database, databasePath, kind, {
+        ...input,
+        providerKey: "example",
+        reduction: {
+          kind: "success",
+          expectedProfile: credential,
+          lastUsed: now,
+          modelId: "healthy",
+        },
+      }),
+    );
+    const store = readStore();
+    expect(store.usageStats?.[profileId]?.lastUsed).toBe(now);
+    expect(isProfileInCooldown(store, profileId, now + 10_000, "healthy")).toBe(false);
+    expect(isProfileInCooldown(store, profileId, now + 10_000, "short")).toBe(true);
+    expect(isProfileInCooldown(store, profileId, now + 30_000, "short")).toBe(false);
+    expect(isProfileInCooldown(store, profileId, now + 30_000, "long")).toBe(true);
     const table = kind === "agent" ? "auth_profile_state" : "config_machine_state";
     const column = kind === "agent" ? "state_json" : "value_json";
     const key = kind === "agent" ? "primary" : "authProfiles.state";

@@ -269,7 +269,8 @@ export async function maybeRepairCronInferenceBindings(params: {
           agentDir: selected.owner.agentDir,
           workspaceDir: selected.owner.workspaceDir,
           // A rate-limit cooldown only defers the usual account; recording around it would make
-          // a temporary fallback permanent. Disabled and blocked accounts stay excluded.
+          // a temporary fallback permanent. Disabled and blocked accounts, including
+          // model-scoped subscription limits, stay excluded.
           authProfileStore: {
             ...store,
             usageStats: Object.fromEntries(
@@ -280,9 +281,20 @@ export async function maybeRepairCronInferenceBindings(params: {
                     cooldownUntil: _until,
                     cooldownReason: _reason,
                     cooldownModel: _model,
+                    modelCooldowns,
                     ...stats
                   },
-                ]) => [profileId, stats],
+                ]) => {
+                  const blockedModels = Object.entries(modelCooldowns ?? {}).filter(
+                    ([, entry]) => entry.reason !== "rate_limit",
+                  );
+                  return [
+                    profileId,
+                    blockedModels.length > 0
+                      ? { ...stats, modelCooldowns: Object.fromEntries(blockedModels) }
+                      : stats,
+                  ];
+                },
               ),
             ),
           },

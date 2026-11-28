@@ -65,10 +65,11 @@ export function recordAuthProfileUsageInDatabase(
         ? resetAuthProfileFailureState(
             previous ?? {},
             {
-              lastProbeAt: now,
+              lastSuccessAt: reduction.lastUsed,
               ...(input.inherited ? {} : { lastUsed: reduction.lastUsed }),
             },
-            reduction.modelId,
+            reduction.modelId ?? null,
+            now,
           )
         : undefined
       : reduceAuthProfileFailure(profile, previous, reduction, now);

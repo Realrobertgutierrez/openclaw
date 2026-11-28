@@ -81,11 +81,13 @@ export async function completeWithAuthProfileFailover(params: {
     };
     try {
       if (reason) {
+        const { retryAfterMs, observedAt } = buildAssistantFailoverSignal(result);
         await markAuthProfileFailure({
           ...health,
           reason,
           cfg: params.cfg,
-          retryAfterMs: buildAssistantFailoverSignal(result).retryAfterMs,
+          retryAfterMs,
+          observedAt,
         });
       } else if (["stop", "length", "toolUse"].includes(result.stopReason)) {
         await markAuthProfileSuccess(health);

@@ -1,7 +1,4 @@
 import "../../auth-profiles/external-auth.test-support.js";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { beforeAll, beforeEach, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
@@ -13,16 +10,15 @@ import {
   resolveSecretSentinel,
 } from "../../../secrets/sentinel.js";
 import { createOAuthRefreshError } from "../../../shared/oauth-refresh-outcome.js";
-import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
-import { withEnvAsync } from "../../../test-utils/env.js";
-import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
+import { createOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { createOAuthManager } from "../../auth-profiles/oauth-manager.js";
 import { mockOAuthProviderOperations } from "../../auth-profiles/oauth-native-provider.test-support.js";
 import { OAuthRefreshFailureError } from "../../auth-profiles/oauth-refresh-failure.js";
+import { isFailedOAuthRefreshFence } from "../../auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileOrder } from "../../auth-profiles/order.js";
 import { loadPersistedAuthProfileStore } from "../../auth-profiles/persisted.js";
-import { ensureAuthProfileStore, saveAuthProfileStore } from "../../auth-profiles/store-runtime.js";
+import { saveAuthProfileStore } from "../../auth-profiles/store-runtime.js";
 import { FailoverError } from "../../failover-error.js";
 import { isNonSecretApiKeyMarker } from "../../model-auth-markers.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
@@ -515,7 +511,7 @@ it("exhausts the remaining auth profile after a non-cooling failure", async () =
 
 it.each([
   ["initial candidate", ["expired", "healthy"], ["healthy", "expired"], false, false],
-  ["transient initial candidate", ["expired", "healthy"], ["healthy", "expired"], false, true],
+  ["transient initial candidate", ["expired", "healthy"], ["expired", "healthy"], false, true],
   [
     "rotated candidate",
     ["current", "expired", "healthy"],
@@ -524,10 +520,11 @@ it.each([
     false,
   ],
 ] satisfies [string, string[], string[], boolean, boolean][])(
-  "records a failed OAuth refresh for the %s and prefers the healthy profile next",
+  "rotates past a failed OAuth refresh for the %s without cooling retryable failures",
   async (_label, profileCandidates, expectedOrder, advanceAfterInitialization, retryable) => {
-    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
-    onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+    const state = await createOpenClawTestState({ label: "auth-controller", scenario: "minimal" });
+    onTestFinished(state.cleanup);
+    const agentDir = state.agentDir();
     const authStore: AuthProfileStore = {
       version: 1,
       profiles: {
@@ -572,17 +569,10 @@ it.each([
     }
 
     expect(harness.lastProfileId).toBe("healthy");
-    const persistedStore = ensureAuthProfileStore(agentDir, { syncExternalCli: false });
+    const persistedStore = loadPersistedAuthProfileStore(agentDir)!;
     if (retryable) {
-      expect(persistedStore.usageStats?.expired).toMatchObject({
-        cooldownReason: "timeout",
-        failureCounts: { timeout: 1 },
-      });
-      expect(persistedStore.usageStats?.expired?.disabledUntil).toBeUndefined();
-      expect(persistedStore.usageStats?.expired?.cooldownUntil).toBeGreaterThan(Date.now());
-      expect(persistedStore.usageStats?.expired?.cooldownUntil).toBeLessThanOrEqual(
-        Date.now() + 30_000,
-      );
+      expect(persistedStore.usageStats?.expired).toBeUndefined();
+      expect(authStore.usageStats?.expired).toBeUndefined();
     } else {
       expect(persistedStore.usageStats?.expired).toMatchObject({
         disabledReason: "auth_permanent",
@@ -953,14 +943,20 @@ it.each([false, true, "provider-abort"])(
 );
 
 it.each([
-  { authProfileStateMode: "read-only" as const },
-  { authProfileFailurePolicy: "local" as const },
-  { authProfileStateMode: "read-write" as const },
-])("keeps refresh health writes at the caller policy boundary: %j", async (policy) => {
-  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "oauth-policy-"));
-  const agentDir = path.join(stateDir, "agents/main/agent");
-  await fs.mkdir(agentDir, { recursive: true });
-  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir, OPENCLAW_AGENT_DIR: agentDir }, async () => {
+  { label: "retryable read-write", retryable: true, authProfileStateMode: "read-write" },
+  { label: "rejected read-only", retryable: false, authProfileStateMode: "read-only" },
+  { label: "rejected local", retryable: false, authProfileFailurePolicy: "local" },
+  { label: "rejected read-write", retryable: false, authProfileStateMode: "read-write" },
+] as const)(
+  "keeps refresh health writes at the caller policy boundary: $label",
+  async ({ label: _label, retryable, ...policy }) => {
+    const state = await createOpenClawTestState({
+      label: "oauth-policy",
+      scenario: "minimal",
+      agentEnv: "main",
+    });
+    onTestFinished(state.cleanup);
+    const agentDir = state.agentDir();
     const profileId = "expired";
     const credential = {
       type: "oauth" as const,
@@ -971,44 +967,62 @@ it.each([
     };
     const authStore: AuthProfileStore = { version: 1, profiles: { [profileId]: credential } };
     saveAuthProfileStore(authStore, agentDir, { filterExternalAuthProfiles: false });
-    mockOAuthProviderOperations({
-      // Only provider-owned evidence restores the claimed grant; the caller policy owns health writes.
-      refreshCredential: async () => {
-        throw createOAuthRefreshError("token endpoint unavailable", {
-          version: 1,
-          phase: "token-response",
-          outcome: "unchanged",
-          status: 503,
-          recovery: { kind: "later", evidence: "documented-reusable-grant" },
-        });
-      },
+    const message = retryable
+      ? "token endpoint unavailable"
+      : "token endpoint rejected invalid_grant";
+    // Provider evidence decides grant settlement; caller policy decides health writes.
+    const refreshCredential = vi.fn(async () => {
+      throw createOAuthRefreshError(message, {
+        version: 1,
+        phase: "token-response",
+        ...(retryable
+          ? {
+              outcome: "unchanged",
+              status: 503,
+              recovery: { kind: "later", evidence: "documented-reusable-grant" },
+            }
+          : { outcome: "rejected", status: 400, reason: "invalid_grant" }),
+      });
     });
+    mockOAuthProviderOperations({ refreshCredential });
+    onTestFinished(() => vi.restoreAllMocks());
     const manager = createOAuthManager();
     mocks.getApiKeyForModelCore.mockImplementation(async () =>
       manager.resolveOAuthAccess({ store: authStore, profileId, credential, agentDir }),
     );
     const controller = createController({
       agentDir,
-      workspaceDir: stateDir,
+      workspaceDir: state.workspaceDir,
       authStore,
       profileCandidates: [profileId],
       fallbackConfigured: true,
       ...policy,
     });
-    try {
-      await expect(controller.initializeAuthProfile()).rejects.toThrow();
-      const persisted = loadPersistedAuthProfileStore(agentDir)!;
+    await expect(controller.initializeAuthProfile()).rejects.toMatchObject({
+      name: "FailoverError",
+      provider: credential.provider,
+      authProfileFailure: { allInCooldown: false },
+      cause: { retryable, message: expect.stringContaining(message) },
+    });
+    expect(refreshCredential).toHaveBeenCalledOnce();
+    const persisted = loadPersistedAuthProfileStore(agentDir)!;
+    if (retryable) {
       expect(persisted.profiles[profileId]).toEqual(credential);
-      if (policy.authProfileStateMode === "read-write") {
-        expect(persisted.usageStats?.[profileId]?.failureCounts).toEqual({ timeout: 1 });
-      } else {
-        expect(persisted.usageStats?.[profileId]).toBeUndefined();
-      }
-    } finally {
-      vi.restoreAllMocks();
-      await cleanupSessionStateForTest({ stateDir });
-      closeOpenClawStateDatabaseForTest();
+    } else {
+      const rejected = persisted.profiles[profileId];
+      expect(rejected?.type === "oauth" && isFailedOAuthRefreshFence(rejected)).toBe(true);
     }
-  });
-  await fs.rm(stateDir, { recursive: true, force: true });
-});
+    const stats = persisted.usageStats?.[profileId];
+    if (
+      !retryable &&
+      "authProfileStateMode" in policy &&
+      policy.authProfileStateMode === "read-write"
+    ) {
+      expect(stats?.failureCounts).toEqual({ auth_permanent: 1 });
+      expect(stats?.disabledReason).toBe("auth_permanent");
+      expect(stats?.disabledUntil).toBeGreaterThan(Date.now());
+    } else {
+      expect(stats).toBeUndefined();
+    }
+  },
+);

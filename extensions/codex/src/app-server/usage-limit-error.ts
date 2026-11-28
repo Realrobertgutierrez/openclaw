@@ -13,13 +13,16 @@ import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.j
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
   readCodexRateLimitsRevision,
+  readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
+  type CodexRateLimitObservation,
+  type CodexTurnRateLimitCheckpoint,
 } from "./rate-limit-cache.js";
 import {
   formatCodexUsageLimitErrorMessage,
   readCodexRateLimitReachedType,
-  resolveCodexUsageLimitResetAtMs,
+  resolveCodexAccountUsageLimitResetAtMs,
   shouldRefreshCodexRateLimitsForUsageLimitMessage,
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
@@ -77,13 +80,13 @@ type CodexUsageLimitErrorSource = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  rateLimitsTrustedForProfile?: boolean;
+  rateLimitsForProfile?: CodexRateLimitObservation;
 };
 
 type CodexUsageLimitErrorResult = {
   message: string;
   promptError: Error;
-  rateLimitsForProfile?: JsonValue;
+  rateLimitsForProfile?: CodexRateLimitObservation;
 };
 
 // HTTP 429 alone is not subscription exhaustion and must not inherit its reset cooldown.
@@ -232,13 +235,13 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   params: EmbeddedRunAttemptParams;
   authProfileId?: string;
-  rateLimits?: JsonValue;
+  observation?: CodexRateLimitObservation;
 }): Promise<void> {
   const authProfileId = params.authProfileId?.trim();
-  if (!authProfileId || !params.params.authProfileStore) {
+  if (!authProfileId || !params.params.authProfileStore || !params.observation) {
     return;
   }
-  const blockedUntil = resolveCodexUsageLimitResetAtMs(params.rateLimits);
+  const blockedUntil = resolveCodexAccountUsageLimitResetAtMs(params.observation.value);
   if (!blockedUntil) {
     return;
   }
@@ -248,9 +251,9 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       profileId: authProfileId,
       blockedUntil,
       source: "codex_rate_limits",
+      observedAt: params.observation.observedAt,
       agentDir: params.params.agentDir,
       runId: params.params.runId,
-      modelId: params.params.modelId,
     });
   } catch (error) {
     embeddedAgentLog.debug("failed to mark Codex auth profile blocked from app-server limits", {
@@ -265,7 +268,7 @@ export async function resolveCodexTurnStartError(params: {
   model: string;
   error: unknown;
   errorNotification?: CodexServerNotification;
-  rateLimitsRevisionBeforeTurnStart?: number;
+  rateLimitsBeforeTurnStart?: CodexTurnRateLimitCheckpoint;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
@@ -273,7 +276,7 @@ export async function resolveCodexTurnStartError(params: {
     params.client,
     params.error,
     params.errorNotification,
-    params.rateLimitsRevisionBeforeTurnStart,
+    params.rateLimitsBeforeTurnStart,
   );
   const usageLimit = await refreshCodexUsageLimitError({ ...params, source });
   if (usageLimit) {
@@ -318,9 +321,10 @@ async function refreshCodexUsageLimitError(params: {
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
   const initialMessage = formatCodexUsageLimitErrorMessage(params.source);
-  const rateLimits = shouldRefreshCodexRateLimitsForUsageLimitMessage(initialMessage)
+  const refreshed = shouldRefreshCodexRateLimitsForUsageLimitMessage(initialMessage)
     ? await readCodexRateLimitsFromAppServerForUsageLimitError(params)
     : undefined;
+  const rateLimits = refreshed?.value;
   const message = rateLimits
     ? (formatCodexUsageLimitErrorMessage({
         ...params.source,
@@ -337,9 +341,7 @@ async function refreshCodexUsageLimitError(params: {
           readCodexRateLimitReachedType(params.source.rateLimits) ??
             readCodexRateLimitReachedType(rateLimits),
         ),
-        ...(rateLimits || params.source.rateLimitsTrustedForProfile
-          ? { rateLimitsForProfile: rateLimits || params.source.rateLimits }
-          : {}),
+        rateLimitsForProfile: refreshed ?? params.source.rateLimitsForProfile,
       }
     : undefined;
 }
@@ -348,17 +350,19 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   client: CodexAppServerClient;
   timeoutMs?: number;
   signal?: AbortSignal;
-}): Promise<JsonValue | undefined> {
+}): Promise<CodexRateLimitObservation | undefined> {
   if (params.signal?.aborted) {
     return undefined;
   }
   try {
+    // The backend can sample quota before the app-server's read reply arrives.
+    const observedAt = Date.now();
     const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
       timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
       signal: params.signal,
     });
-    rememberCodexRateLimitsRead(params.client, rateLimits);
-    return rateLimits;
+    rememberCodexRateLimitsRead(params.client, rateLimits, observedAt);
+    return rateLimits === undefined ? undefined : { value: rateLimits, observedAt };
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {
       error: formatErrorMessage(error),
@@ -378,11 +382,11 @@ function readCodexTurnStartUsageLimitErrorSource(
   client: CodexAppServerClient,
   error: unknown,
   errorNotification: CodexServerNotification | undefined,
-  rateLimitsRevisionBeforeTurnStart: number | undefined,
+  beforeTurnStart: CodexTurnRateLimitCheckpoint | undefined,
 ): CodexUsageLimitErrorSource {
   const notificationError = readCodexErrorNotification(errorNotification);
   const errorPayload = readCodexErrorPayload(error);
-  const rateLimits = errorPayload.rateLimits ?? readRecentCodexRateLimits(client);
+  const cached = readRecentCodexRateLimitState(client);
   // Explicit RPC failures own their facts; unbound notices only enrich a matching local error.
   const source =
     !(error instanceof CodexAppServerRpcError) &&
@@ -395,14 +399,18 @@ function readCodexTurnStartUsageLimitErrorSource(
   // the same process. Trust it for the auth profile only when this client saw
   // a primary update after this turn's startup began.
   const cacheUpdatedDuringTurnStart =
-    rateLimitsRevisionBeforeTurnStart !== undefined &&
-    readCodexRateLimitsRevision(client) > rateLimitsRevisionBeforeTurnStart;
+    beforeTurnStart !== undefined && readCodexRateLimitsRevision(client) > beforeTurnStart.revision;
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
-    rateLimits,
-    rateLimitsTrustedForProfile:
-      errorPayload.rateLimits !== undefined || cacheUpdatedDuringTurnStart,
+    rateLimits: errorPayload.rateLimits ?? cached?.value,
+    rateLimitsForProfile:
+      // The error can carry a snapshot gathered before the reply arrived.
+      errorPayload.rateLimits !== undefined && beforeTurnStart
+        ? { value: errorPayload.rateLimits, observedAt: beforeTurnStart.requestedAt }
+        : cacheUpdatedDuringTurnStart
+          ? cached?.accountObservation
+          : undefined,
   };
 }
 

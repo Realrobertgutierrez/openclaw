@@ -384,6 +384,14 @@ export function runtimeAuthMetadataState(
               cooldownUntil: stats.cooldownUntil,
               cooldownReason: stats.cooldownReason,
               cooldownModel: stats.cooldownModel,
+              modelCooldowns: stats.modelCooldowns
+                ? Object.fromEntries(
+                    Object.entries(stats.modelCooldowns).map(([model, { until, reason }]) => [
+                      model,
+                      { until, reason },
+                    ]),
+                  )
+                : undefined,
               disabledUntil: stats.disabledUntil,
               disabledReason: stats.disabledReason,
             };

@@ -15,8 +15,9 @@ import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string },
-): FailoverSignal {
-  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, Date.now(), msg.errorBody);
+): FailoverSignal & { observedAt: number } {
+  const observedAt = Date.now();
+  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, observedAt, msg.errorBody);
   const retryAfterMs =
     msg.retryAfterMs === null
       ? Infinity
@@ -24,6 +25,7 @@ export function buildAssistantFailoverSignal(
         ? textRetryAfterMs
         : Math.max(msg.retryAfterMs, textRetryAfterMs ?? 0);
   return {
+    observedAt,
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     code: msg.errorCode,

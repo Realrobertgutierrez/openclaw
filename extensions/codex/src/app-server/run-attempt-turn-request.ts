@@ -132,6 +132,7 @@ export async function prepareCodexAttemptTurnRequest(
     return references;
   };
   const startCodexTurn = async (): Promise<CodexStartedTurn> => {
+    state.rateLimitsBeforeLastTurnStart = undefined;
     const activeTurnRoute = await ensureCurrentThreadRoute();
     // Resume may observe a newer native tuple after host auth was prepared. Keep
     // that truthful binding, but never infer with credentials selected for the old tuple.
@@ -359,7 +360,6 @@ export async function prepareCodexAttemptTurnRequest(
       tools: toolBridge.availableSpecs,
     });
     state.latestStartupErrorNotification = undefined;
-    state.rateLimitsRevisionBeforeLastTurnStart = readCodexRateLimitsRevision(resourceState.client);
     activeTurnRoute.armTurn();
     void emitCodexAppServerEvent(params, {
       stream: "codex_app_server.lifecycle",
@@ -401,6 +401,10 @@ export async function prepareCodexAttemptTurnRequest(
           builtPrompt.slice(promptInputRange.end);
         await recorder.captureModelPromptProjection(text, assertTurnCurrent);
       }
+      state.rateLimitsBeforeLastTurnStart = {
+        revision: readCodexRateLimitsRevision(turnClient),
+        requestedAt: Date.now(),
+      };
       const startedTurn = assertCodexTurnStartResponse(
         await turnClient.request("turn/start", turnStartParams, {
           timeoutMs: params.timeoutMs,

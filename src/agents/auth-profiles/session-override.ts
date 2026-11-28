@@ -22,11 +22,6 @@ import {
   isStoredCredentialCompatibleWithAuthProvider,
   resolveAuthProfileOrderWithMetadata,
 } from "../auth-profiles/order.js";
-import {
-  isActiveUnusableWindow,
-  isModelScopedCooldownReason,
-  readAuthProfileUsageStats,
-} from "../auth-profiles/usage-state.js";
 import { isProfileInCooldown } from "../auth-profiles/usage.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
@@ -271,24 +266,6 @@ export async function resolveUserLinkedAuthProfile(params: {
     : undefined;
 }
 
-function isProfileGloballyInCooldown(store: AuthProfileStore, profileId: string): boolean {
-  if (!isProfileInCooldown(store, profileId)) {
-    return false;
-  }
-  const usage = readAuthProfileUsageStats(store, profileId);
-  if (!usage) {
-    return true;
-  }
-  const now = Date.now();
-  return (
-    isActiveUnusableWindow(usage.disabledUntil, now) ||
-    (isActiveUnusableWindow(usage.blockedUntil, now) &&
-      (usage.blockedScope !== "model" || !usage.blockedModel)) ||
-    (isActiveUnusableWindow(usage.cooldownUntil, now) &&
-      (!isModelScopedCooldownReason(usage.cooldownReason) || !usage.cooldownModel))
-  );
-}
-
 /** Clears an auth-profile override from a session and persists it when possible. */
 export async function clearSessionAuthProfileOverride(params: {
   agentId: string;
@@ -365,7 +342,7 @@ async function resolveSessionAuthProfileOverride(
       cfg,
       store,
       provider: candidateProvider,
-      forModel: sessionEntry.model,
+      forModel: params.modelId,
     }),
   );
   const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];
@@ -450,7 +427,7 @@ async function resolveSessionAuthProfileOverride(
     return { profileId: undefined, store };
   }
 
-  if (order.every((profileId) => isProfileGloballyInCooldown(store, profileId))) {
+  if (order.every((profileId) => isProfileInCooldown(store, profileId, undefined, null))) {
     // An automatic pin must not trap later turns on an unavailable provider.
     if (current) {
       const latest = await persistSessionAuthProfileOverrideState({
@@ -483,7 +460,7 @@ async function resolveSessionAuthProfileOverride(
   }
 
   const isProfileUnavailableForSessionModel = (profileId: string) =>
-    isProfileInCooldown(store, profileId, undefined, sessionEntry.model);
+    isProfileInCooldown(store, profileId, undefined, params.modelId);
   const currentUnavailable = current ? isProfileUnavailableForSessionModel(current) : false;
   const compactionCount = sessionEntry.compactionCount ?? 0;
   // Compaction is a context-lifecycle event, not an auth-health transition.
