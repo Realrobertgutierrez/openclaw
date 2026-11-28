@@ -102,6 +102,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
+  turnReserveRateLimits?: JsonValue;
   knownSpendControlReached?: boolean;
   rateLimitsAuthoritative?: boolean;
   nowMs?: number;
@@ -113,6 +114,14 @@ export function formatCodexUsageLimitErrorMessage(params: {
   const nowMs = params.nowMs ?? Date.now();
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
+  if (!allSnapshots.some(isReserveSnapshot)) {
+    const reserve = collectCodexRateLimitSnapshots(params.turnReserveRateLimits).find(
+      isReserveSnapshot,
+    );
+    if (reserve && selectSnapshotBlockingReset(reserve, nowMs)) {
+      allSnapshots.push(reserve);
+    }
+  }
   const spendControlReached = isCodexSpendControlReached(
     allSnapshots,
     params.knownSpendControlReached,

@@ -300,7 +300,11 @@ export async function resolveCodexTurnStartError(params: {
     params.errorNotification,
     params.rateLimitsBeforeTurnStart,
   );
-  const usageLimit = await refreshCodexUsageLimitError({ ...params, source });
+  const usageLimit = await refreshCodexUsageLimitError({
+    ...params,
+    checkpoint: params.rateLimitsBeforeTurnStart,
+    source,
+  });
   if (usageLimit) {
     return usageLimit;
   }
@@ -316,7 +320,7 @@ export async function resolveCodexTurnStartError(params: {
 export async function refreshCodexUsageLimitPromptError(params: {
   client: CodexAppServerClient;
   promptError: unknown;
-  rateLimitsForProfile?: CodexRateLimitObservation;
+  checkpoint?: CodexTurnRateLimitCheckpoint;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
@@ -330,7 +334,6 @@ export async function refreshCodexUsageLimitPromptError(params: {
       message: params.promptError.nativeMessage,
       nativeRateLimitReachedType: params.promptError.code,
       codexErrorInfo: "usageLimitExceeded",
-      rateLimitsForProfile: params.rateLimitsForProfile,
     },
   });
 }
@@ -338,24 +341,23 @@ export async function refreshCodexUsageLimitPromptError(params: {
 async function refreshCodexUsageLimitError(params: {
   client: CodexAppServerClient;
   source: CodexUsageLimitErrorSource;
+  checkpoint?: CodexTurnRateLimitCheckpoint;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
-  const sourceObservation = params.source.rateLimitsForProfile;
+  const cached = readRecentCodexRateLimitState(params.client);
+  const sourceObservation =
+    params.source.rateLimitsForProfile ??
+    selectCodexTurnAccountObservation(cached, params.checkpoint);
   const priorSpendControlReached =
     sourceObservation?.spendControlReached ??
-    readRecentCodexRateLimitState(params.client)?.spendControlReached ??
+    cached?.spendControlReached ??
     readCodexAccountSpendControlReached(params.source.rateLimits);
   const initialObservation = sourceObservation && {
     ...sourceObservation,
     spendControlReached: priorSpendControlReached,
   };
-  const initialMessage = formatCodexUsageLimitErrorMessage({
-    ...params.source,
-    rateLimits: initialObservation?.value ?? params.source.rateLimits,
-    knownSpendControlReached: priorSpendControlReached,
-  });
-  if (!initialMessage) {
+  if (params.source.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
   }
   // A Reserve reset can explain the failed request without settling account quota.
@@ -369,14 +371,20 @@ async function refreshCodexUsageLimitError(params: {
     priorSpendControlReached,
   );
   const settledObservation = refreshed ?? initialObservation;
-  const message = rateLimits
-    ? (formatCodexUsageLimitErrorMessage({
-        ...params.source,
-        rateLimits,
-        knownSpendControlReached,
-        rateLimitsAuthoritative: true,
-      }) ?? initialMessage)
-    : initialMessage;
+  const reserve = readRecentCodexRateLimitState(params.client)?.reserveNotification;
+  const message = formatCodexUsageLimitErrorMessage({
+    ...params.source,
+    rateLimits: settledObservation?.value ?? params.source.rateLimits,
+    turnReserveRateLimits:
+      reserve && params.checkpoint && reserve.order > params.checkpoint.order
+        ? reserve.value
+        : params.source.rateLimits,
+    knownSpendControlReached,
+    rateLimitsAuthoritative: rateLimits !== undefined,
+  });
+  if (!message) {
+    return undefined;
+  }
   return {
     message,
     promptError: new CodexUsageLimitPromptError(

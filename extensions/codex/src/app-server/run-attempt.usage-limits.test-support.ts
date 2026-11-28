@@ -405,8 +405,8 @@ export function registerCodexUsageLimitTests() {
         return undefined;
       });
       const params = createUsageParams("startup-inline-reserve");
-      const error = expectUsageLimitPromptError(await runCodexAppServerAttempt(params));
-      expect(error.message).not.toContain("Next reset in");
+      const error = expectResetError(await runCodexAppServerAttempt(params));
+      expect(error.message).toContain("Next reset in 12 minutes");
       expect(error.message).toContain(usageError.message);
       expectRateRead(harness, true);
       expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
@@ -484,8 +484,12 @@ export function registerCodexUsageLimitTests() {
         await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: usageError }));
         const { message } = expectUsageLimitPromptError(await run);
         expectRateRead(harness, true);
-        expect(message).toContain("current account usage does not report an exhausted limit");
-        expect(message).not.toContain("Next reset in");
+        if (reserve) {
+          expect(message).toContain("Next reset in 2 minutes");
+        } else {
+          expect(message).toContain("current account usage does not report an exhausted limit");
+          expect(message).not.toContain("Next reset in");
+        }
         const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
         expect(persisted.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
       },

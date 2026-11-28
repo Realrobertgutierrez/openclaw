@@ -22,6 +22,7 @@ type CodexRateLimitCacheState = {
   updatedAtMs: number;
   accountObservation?: CodexRateLimitObservation;
   accountObservationOrder?: number;
+  reserveNotification?: { value: JsonObject; order: number };
   spendControlReached?: boolean;
   spendControlOrder?: number;
 };
@@ -129,6 +130,7 @@ export function rememberCodexRateLimitsRead(
     updatedAtMs: Date.now(),
     accountObservation: hasAccount ? observation : undefined,
     accountObservationOrder: hasAccount ? checkpoint.order : undefined,
+    reserveNotification: currentState?.reserveNotification,
     spendControlReached,
     spendControlOrder:
       newerSpendControl !== undefined || reportedSpendControlReached === undefined
@@ -182,6 +184,8 @@ export function mergeCodexRateLimitsUpdate(
         }
       : currentState?.accountObservation,
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
+    reserveNotification:
+      limitId === "gpt-reserve" ? { value: update, order } : currentState?.reserveNotification,
   });
 }
 

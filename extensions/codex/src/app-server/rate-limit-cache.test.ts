@@ -6,7 +6,6 @@ import {
   readRecentCodexRateLimitState,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
-  selectCodexTurnAccountObservation,
 } from "./rate-limit-cache.js";
 import { resolveCodexAccountUsageLimitResetAtMs } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
@@ -375,7 +374,7 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
       rateLimits: { limitId: "codex", primary: { usedPercent: 45 } },
     }),
   });
-  rememberCodexRateLimitsRead(client, {
+  mergeCodexRateLimitsUpdate(client, {
     rateLimits: {
       limitId: "gpt-reserve",
       primary: { usedPercent: 100, resetsAt: now / 1_000 + 600 },
@@ -386,7 +385,11 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
     { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
     { model: "chat" },
   );
-  const available = await refreshCodexUsageLimitPromptError({ client, promptError: native });
+  const available = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: native,
+    checkpoint,
+  });
   expect(available?.message).toContain("current account usage does not report an exhausted limit");
   const reset = now + 120_000;
   mergeCodexRateLimitsUpdate(client, {
@@ -395,14 +398,10 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
   mergeCodexRateLimitsUpdate(client, {
     rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
   });
-  const rateLimitsForProfile = selectCodexTurnAccountObservation(
-    readRecentCodexRateLimitState(client),
-    checkpoint,
-  );
   const exhausted = await refreshCodexUsageLimitPromptError({
     client,
     promptError: native,
-    rateLimitsForProfile,
+    checkpoint,
   });
   expect(exhausted?.message).toContain("Next reset in 2 minutes");
   expect(resolveCodexAccountUsageLimitResetAtMs(exhausted?.rateLimitsForProfile?.value, now)).toBe(
