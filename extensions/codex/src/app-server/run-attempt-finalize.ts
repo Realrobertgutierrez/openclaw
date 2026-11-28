@@ -243,6 +243,7 @@ export async function finalizeCodexAttempt(
         params,
         authProfileId: startupAuthProfileId,
         observation: refreshedUsageLimitPromptError.rateLimitsForProfile,
+        promptError: refreshedUsageLimitPromptError.promptError,
       });
       enrichedPromptError = refreshedUsageLimitPromptError.promptError;
     }

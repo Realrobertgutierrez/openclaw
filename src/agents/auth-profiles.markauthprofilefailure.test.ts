@@ -60,6 +60,41 @@ function fixture(usageStats?: AuthProfileStore["usageStats"]) {
   return { store: loadStore(agentDir), agentDir };
 }
 
+it("keeps the account quota and a separate same-model throttle independent", async () => {
+  const now = Date.now();
+  const auth = fixture();
+  const modelId = "chat";
+  const blockedUntil = now + 120_000;
+  const message = "Usage limit reached. Please try again in 30 seconds.";
+  const accountLimitError = new Error(message);
+  const throttle = {
+    ...auth,
+    profileId,
+    reason: "rate_limit" as const,
+    modelId,
+    observedAt: now,
+  };
+  await blockUntil({
+    ...auth,
+    profileId,
+    blockedUntil,
+    source: "codex_rate_limits",
+    observedAt: now,
+    accountLimitError,
+  });
+  await markFailure({ ...throttle, retryAfterMs: 10_000, promptError: new Error(message) });
+  await markFailure({ ...throttle, retryAfterMs: 30_000, promptError: accountLimitError });
+
+  clearRuntimeAuthProfileStoreSnapshots();
+  const stats = loadStore(auth.agentDir).usageStats?.[profileId];
+  expect(stats).toMatchObject({
+    blockedUntil,
+    blockedSource: "codex_rate_limits",
+    blockedReason: "subscription_limit",
+    modelCooldowns: { [modelId]: { until: now + 10_000, reason: "rate_limit" } },
+  });
+});
+
 it("does not overwrite fresher credentials with a stale runtime snapshot", async () => {
   const auth = fixture();
   saveStore(

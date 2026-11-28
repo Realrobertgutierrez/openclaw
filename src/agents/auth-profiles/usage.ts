@@ -64,6 +64,8 @@ import {
 import { withAuthProfileUsage } from "./usage-write.js";
 
 const authProfileUsageLog = createSubsystemLogger("agent/embedded");
+// Only the exact native error for the same credential carries the account scope.
+const nativeAccountLimitFailures = new WeakMap<Error, string>();
 export {
   clearExpiredCooldowns,
   getSoonestCooldownExpiry,
@@ -584,6 +586,7 @@ export async function markAuthProfileFailure(params: {
   modelId?: string;
   retryAfterMs?: number;
   observedAt?: number;
+  promptError?: unknown;
 }): Promise<void> {
   const observedAt = params.observedAt ?? Date.now();
   const { store, profileId, reason, agentDir, modelId } = params;
@@ -591,6 +594,9 @@ export async function markAuthProfileFailure(params: {
   if (
     !profile ||
     profile.setup?.replacement ||
+    (reason === "rate_limit" &&
+      params.promptError instanceof Error &&
+      nativeAccountLimitFailures.get(params.promptError) === profileId) ||
     isRetiredLocalCooldownReason(reason) ||
     isAuthCooldownBypassedForProvider(profile.provider, reason)
   ) {
@@ -657,6 +663,8 @@ export async function markAuthProfileBlockedUntil(params: {
   runId?: string;
   /** Supply only when the provider identifies this quota as belonging to the model. */
   modelId?: string;
+  /** Exact native failure whose authoritative account reset owns the cooldown. */
+  accountLimitError?: Error;
 }): Promise<void> {
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
@@ -669,6 +677,11 @@ export async function markAuthProfileBlockedUntil(params: {
       : !isFutureDateTimestampMs(blockedUntil))
   ) {
     return;
+  }
+
+  if (!modelId && blockedUntil !== null && params.accountLimitError) {
+    // A lost or superseded quota write still does not make this a model throttle.
+    nativeAccountLimitFailures.set(params.accountLimitError, profileId);
   }
 
   const checkCredential =

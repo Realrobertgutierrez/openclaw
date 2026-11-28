@@ -202,6 +202,7 @@ export async function startCodexAttemptTurn(
         params,
         authProfileId: startupAuthProfileId,
         observation: startupFailure.rateLimitsForProfile,
+        promptError: startupFailure.promptError,
       });
       return {
         result: buildCodexTurnStartFailureResult({

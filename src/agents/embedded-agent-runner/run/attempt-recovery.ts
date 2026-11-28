@@ -509,6 +509,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(formatErrorMessage(promptError), retryObservedAt, promptError)
         : assistantSignal?.retryAfterMs,
       observedAt: retryObservedAt,
+      promptError,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       // Fallback and rotation both require a replay-safe attempt; unsafe attempts
       // may only continue the transcript when the retry controller admits the wait.

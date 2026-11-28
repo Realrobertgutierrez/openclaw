@@ -240,6 +240,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   params: EmbeddedRunAttemptParams;
   authProfileId?: string;
   observation?: CodexRateLimitObservation;
+  promptError: Error;
 }): Promise<void> {
   const authProfileId = params.authProfileId?.trim();
   if (!authProfileId || !params.params.authProfileStore || !params.observation) {
@@ -258,6 +259,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       observedAt: params.observation.observedAt,
       agentDir: params.params.agentDir,
       runId: params.params.runId,
+      accountLimitError: blockedUntil === undefined ? undefined : params.promptError,
     });
   } catch (error) {
     embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {

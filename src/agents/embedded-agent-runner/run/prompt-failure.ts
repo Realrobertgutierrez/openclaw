@@ -256,6 +256,7 @@ export async function handleEmbeddedPromptFailure(input: {
           profileId: failedProfileId,
           reason: promptProfileFailureReason,
           modelId: preparedRuntime.modelId,
+          promptError: terminal.promptError,
           retryAfterMs: resolveRetryAfterMs(
             formatErrorMessage(terminal.promptError),
             Date.now(),

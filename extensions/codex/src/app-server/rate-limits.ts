@@ -481,7 +481,7 @@ function isRateLimitSnapshot(value: JsonObject): boolean {
     isJsonObject(value.primary) ||
     isJsonObject(value.secondary) ||
     value.rateLimitReachedType !== undefined ||
-    value.spendControlReached === true ||
+    typeof value.spendControlReached === "boolean" ||
     value.limitId !== undefined ||
     value.limitName !== undefined
   );

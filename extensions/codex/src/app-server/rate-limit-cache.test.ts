@@ -111,7 +111,10 @@ it("retains explicit ordinary spending status across sparse reads and notificati
   rememberCodexRateLimitsRead(client, quota(null));
   mergeCodexRateLimitsUpdate(client, quota(false, "gpt-reserve"));
   expect(status()).toBe(true);
-  const clear = rememberCodexRateLimitsRead(client, quota(false));
+  // Some builds report only the spending bit, without an ID or window data.
+  const clear = rememberCodexRateLimitsRead(client, {
+    rateLimits: { spendControlReached: false },
+  });
   expect(clear?.reportedSpendControlReached).toBe(false);
   mergeCodexRateLimitsUpdate(client, quota(null));
   expect(status()).toBe(false);
