@@ -59,6 +59,7 @@ it.each([
   "older capacity reply",
   "older capacity reply after past-due exhaustion",
   "older capacity reply after exhaustion expires in flight",
+  "newer healthy notice before stale exhaustion",
   "newer confirmed recovery",
   "explicit allowance",
 ])("only settles an account hold with sufficient read evidence: %s", async (scenario) => {
@@ -66,6 +67,7 @@ it.each([
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const identity = {} as CodexAppServerClient;
   const olderCapacity = scenario.startsWith("older capacity reply");
+  const healthyNotice = scenario === "newer healthy notice before stale exhaustion";
   const pastDue = scenario.endsWith("past-due exhaustion");
   const expiresInFlight = scenario.endsWith("expires in flight");
   const failedSparseNotice = scenario.startsWith("sparse timed notice");
@@ -130,6 +132,16 @@ it.each([
             },
           },
         });
+      }
+      if (healthyNotice) {
+        mergeCodexRateLimitsUpdate(identity, { rateLimits: snapshot("codex", 20) });
+        return {
+          rateLimits: {
+            limitId: "codex",
+            primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 },
+            secondary: { usedPercent: 35 },
+          },
+        };
       }
       if (expiresInFlight) {
         clock.mockReturnValue(now + 2_001);

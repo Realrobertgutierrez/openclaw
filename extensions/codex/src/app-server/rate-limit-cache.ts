@@ -10,6 +10,7 @@ import {
   type LimitWindowKey,
   readCodexAccountSpendControlReached,
   readCodexAccountWindows,
+  readCodexRateLimitReachedType,
   readCodexReserveWindows,
   resolveCodexAccountUsageLimitResetAtMs,
   resolveCodexRateLimitId,
@@ -33,6 +34,7 @@ export type CodexTurnRateLimitCheckpoint = { order: number; requestedAt: number 
 
 type AccountMeterEvidence = {
   order: number;
+  value: JsonObject;
   exhausted?: { observation: CodexRateLimitObservation; resetAt: number };
 };
 
@@ -88,12 +90,21 @@ export function rememberCodexInlineSpendControl(
 export function selectCodexTurnAccountObservation(
   state: CodexRateLimitCacheState | undefined,
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
-  reference?: JsonValue,
+  initial?: JsonValue,
 ): CodexRateLimitObservation | undefined {
   if (!state || !checkpoint) {
     return undefined;
   }
   const now = Date.now();
+  const correctedReference =
+    initial === undefined
+      ? undefined
+      : replaceContradictedExhaustion(
+          state.accountMeters,
+          { value: initial, observedAt: checkpoint.requestedAt },
+          checkpoint.order,
+        );
+  const reference = correctedReference?.value ?? initial;
   const referenceReset =
     resolveCodexAccountUsageLimitResetAtMs(reference, now, false, "lower-bound") ?? 0;
   // An unresolved sibling does not invalidate a measured lower bound.
@@ -109,7 +120,11 @@ export function selectCodexTurnAccountObservation(
       ? candidate
       : undefined;
   const measuredOrder = state.accountObservationOrder ?? 0;
-  const measured = measuredOrder > checkpoint.order ? usable(state.accountObservation) : undefined;
+  const cached = state.accountObservation;
+  const measured =
+    measuredOrder > checkpoint.order && cached
+      ? usable(replaceContradictedExhaustion(state.accountMeters, cached, measuredOrder) ?? cached)
+      : undefined;
   // A full reply can still have been sampled before an in-flight observation.
   const newestMeters = Object.values(state.accountMeters ?? {}).filter(
     ({ order, exhausted }) =>
@@ -121,9 +136,26 @@ export function selectCodexTurnAccountObservation(
         coversCodexAccountRateLimitWindows(measured.value, exhausted.observation.value)
       ),
   );
-  let bound = state.accountLowerBounds?.find(
-    ({ order, resetAt }) => order > Math.max(checkpoint.order, measuredOrder) && resetAt > now,
-  );
+  let bound: NonNullable<CodexRateLimitCacheState["accountLowerBounds"]>[number] | undefined;
+  for (const entry of state.accountLowerBounds ?? []) {
+    if (entry.resetAt <= Math.max(now, bound?.resetAt ?? 0)) {
+      break;
+    }
+    if (entry.order <= Math.max(checkpoint.order, measuredOrder)) {
+      continue;
+    }
+    const corrected = replaceContradictedExhaustion(
+      state.accountMeters,
+      entry.observation,
+      entry.order,
+    );
+    const resetAt = corrected
+      ? (resolveCodexAccountUsageLimitResetAtMs(corrected.value, now, false, "lower-bound") ?? 0)
+      : entry.resetAt;
+    if (resetAt > (bound?.resetAt ?? now)) {
+      bound = corrected ? { ...entry, observation: corrected, resetAt } : entry;
+    }
+  }
   for (const { order, exhausted } of newestMeters) {
     if (exhausted && exhausted.resetAt > now && exhausted.resetAt > (bound?.resetAt ?? 0)) {
       bound = { ...exhausted, order };
@@ -153,6 +185,7 @@ export function selectCodexTurnAccountObservation(
           ? { ...observation, minimumResetOnly: true }
           : { ...unresolved.observation, minimumResetOnly: true };
   }
+  observation ??= correctedReference;
   if (!observation) {
     return undefined;
   }
@@ -552,6 +585,7 @@ function recordAccountMeters(
     if (window.usedPercent === undefined || order <= (current?.[key]?.order ?? 0)) {
       continue;
     }
+    const value = encodeCodexAccountMeter(window);
     const exhausted =
       window.usedPercent >= 100
         ? {
@@ -559,24 +593,65 @@ function recordAccountMeters(
             observation: {
               ...observation,
               minimumResetOnly: true as const,
-              value: {
-                rateLimits: {
-                  limitId: "codex",
-                  [key]: {
-                    usedPercent: window.usedPercent,
-                    ...(window.resetsAtMs > 0 ? { resetsAt: window.resetsAtMs / 1_000 } : {}),
-                    ...(window.windowDurationMins !== undefined
-                      ? { windowDurationMins: window.windowDurationMins }
-                      : {}),
-                  },
-                },
-              },
+              value: { rateLimits: { limitId: "codex", [key]: value } },
             },
           }
         : undefined;
-    (next ??= { ...current })[key] = { order, exhausted };
+    (next ??= { ...current })[key] = { order, value, exhausted };
   }
   return next ?? current;
+}
+
+function replaceContradictedExhaustion(
+  meters: CodexRateLimitCacheState["accountMeters"],
+  observation: CodexRateLimitObservation,
+  order: number,
+): CodexRateLimitObservation | undefined {
+  if (!meters) {
+    return undefined;
+  }
+  const windows = readCodexAccountWindows(observation.value);
+  const replacement: JsonObject = {};
+  for (const { key, window } of windows) {
+    const current = meters[key];
+    if (
+      (window.usedPercent ?? 0) >= 100 &&
+      current &&
+      current.order > order &&
+      !current.exhausted
+    ) {
+      replacement[key] = current.value;
+    }
+  }
+  if (Object.keys(replacement).length === 0) {
+    return undefined;
+  }
+  // Newer measurements can invalidate timing, but a mixed snapshot cannot clear a hold.
+  const rateLimits: JsonObject = { limitId: "codex" };
+  for (const { key, window } of windows) {
+    rateLimits[key] = replacement[key] ?? encodeCodexAccountMeter(window);
+  }
+  const spendControlReached = readCodexAccountSpendControlReached(observation.value);
+  if (spendControlReached !== undefined) {
+    rateLimits.spendControlReached = spendControlReached;
+  }
+  const cause = readCodexRateLimitReachedType(observation.value);
+  if (cause !== undefined) {
+    rateLimits.rateLimitReachedType = cause;
+  }
+  return { ...observation, value: { rateLimits }, minimumResetOnly: true };
+}
+
+function encodeCodexAccountMeter(
+  window: ReturnType<typeof readCodexAccountWindows>[number]["window"],
+): JsonObject {
+  return {
+    ...(window.usedPercent !== undefined ? { usedPercent: window.usedPercent } : {}),
+    ...(window.resetsAtMs > 0 ? { resetsAt: window.resetsAtMs / 1_000 } : {}),
+    ...(window.windowDurationMins !== undefined
+      ? { windowDurationMins: window.windowDurationMins }
+      : {}),
+  };
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {

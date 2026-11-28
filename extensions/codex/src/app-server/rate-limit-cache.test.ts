@@ -576,6 +576,18 @@ it.each([
       });
       return;
     }
+    if (omitted && !complete) {
+      // Newer capacity for the primary invalidates its old timing, not the untimed sibling.
+      expect(result?.message).not.toMatch(
+        /Next reset in|Wait at least|does not report an exhausted limit/,
+      );
+      expect(result?.rateLimitsForProfile).toMatchObject({
+        value: untimedNotice,
+        minimumResetOnly: true,
+      });
+      expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+      return;
+    }
     expect(result?.message).toContain(
       minimum
         ? `Wait at least ${stronger || strongerDuringRead ? 6 : earlier ? 3 : 5} minutes`
@@ -592,7 +604,7 @@ it.each([
           ? earlierMeasured
           : untimedDuringRead
             ? notice
-            : untimed || (omitted && !complete)
+            : untimed
               ? partlyTimed
               : complete && !newer
                 ? reply
