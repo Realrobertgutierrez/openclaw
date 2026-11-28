@@ -15,8 +15,8 @@ import {
 import { z } from "zod";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
-  extractCodexRetryHint,
   formatCalendarResetTime,
+  formatCodexQuotaRetryGuidance,
   formatRelativeDuration,
   formatResetDuration,
   hasWeeklyResetGap,
@@ -31,7 +31,6 @@ const LIMIT_WINDOW_KEYS = ["primary", "secondary"] as const;
 const DAY_WINDOW_MINUTES = 24 * 60;
 const WEEKLY_WINDOW_MINUTES = 7 * DAY_WINDOW_MINUTES;
 // Native usageLimitExceeded also covers API quota and plans without Codex access.
-const CODEX_USAGE_LIMIT_MESSAGE_PREFIX = "Codex reported a usage or quota limit.";
 const CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE =
   "Codex rejected the request with a usage-limit error, but its current account usage does not report an exhausted limit.";
 
@@ -148,42 +147,33 @@ export function formatCodexUsageLimitErrorMessage(params: {
       "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
     ].join(" ");
   }
+  const blockingReset =
+    blockingSnapshot &&
+    selectSnapshotBlockingReset(
+      blockingSnapshot,
+      nowMs,
+      isCodexLimitSnapshot(blockingSnapshot) ? spendControlReached : undefined,
+    );
+  // The measured window can set a hold even when another window has no known reset.
+  const minimumReset =
+    !blockingReset && blockingSnapshot && isCodexLimitSnapshot(blockingSnapshot)
+      ? selectSnapshotBlockingReset(blockingSnapshot, nowMs, spendControlReached, "lower-bound")
+      : undefined;
   const nextReset =
-    (blockingSnapshot &&
-      selectSnapshotBlockingReset(
-        blockingSnapshot,
-        nowMs,
-        isCodexLimitSnapshot(blockingSnapshot) ? spendControlReached : undefined,
-      )) ??
+    blockingReset ??
     (!params.rateLimitsAuthoritative &&
     !spendControlReached &&
     ordinaryUsageAllowed === undefined &&
     !usageSummary?.blocked
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
-  const parts = [CODEX_USAGE_LIMIT_MESSAGE_PREFIX, ...(message ? [message] : [])];
-  let recoveryAction = "Check the active account's usage and billing details";
-  if (nextReset) {
-    parts.push(
-      `Next reset in ${formatRelativeDuration(nextReset.resetsAtMs - nowMs)}, ${formatCalendarResetTime(nextReset.resetsAtMs, nowMs)}.`,
-    );
-    recoveryAction = "Wait until the reset time";
-  } else {
-    const codexRetryHint = extractCodexRetryHint(message);
-    if (codexRetryHint) {
-      parts.push(`Codex says to try again ${codexRetryHint}.`);
-      recoveryAction = "Wait until the retry time";
-    } else {
-      if (usageSummary?.blockingPeriod && usageSummary.blockingReason) {
-        parts.push(`Your ${usageSummary.blockingReason}.`);
-      }
-      parts.push("OpenClaw could not determine a reset time from Codex.");
-    }
-  }
-  parts.push(
-    `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
-  );
-  return parts.join(" ");
+  return formatCodexQuotaRetryGuidance({
+    message,
+    nextResetAt: nextReset?.resetsAtMs,
+    minimumResetAt: minimumReset?.resetsAtMs,
+    blockingReason: usageSummary?.blockingPeriod ? usageSummary.blockingReason : undefined,
+    nowMs,
+  });
 }
 
 export function summarizeCodexRateLimits(

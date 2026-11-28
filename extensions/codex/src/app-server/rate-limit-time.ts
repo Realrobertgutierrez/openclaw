@@ -26,6 +26,46 @@ export function extractCodexRetryHint(message: string | undefined): string | und
   return tryAgainRelative?.[1]?.trim();
 }
 
+/** Render the measured wait without turning a lower bound into a promise. */
+export function formatCodexQuotaRetryGuidance(params: {
+  message: string | undefined;
+  nextResetAt: number | undefined;
+  minimumResetAt: number | undefined;
+  blockingReason: string | undefined;
+  nowMs: number;
+}): string {
+  const { message, nextResetAt, minimumResetAt, blockingReason, nowMs } = params;
+  const codexRetryHint = extractCodexRetryHint(message);
+  const parts = ["Codex reported a usage or quota limit."];
+  if (message && !(minimumResetAt !== undefined && codexRetryHint)) {
+    parts.push(message);
+  }
+  let recoveryAction = "Check the active account's usage and billing details";
+  if (minimumResetAt !== undefined) {
+    parts.push(
+      `Wait at least ${formatRelativeDuration(minimumResetAt - nowMs)}; the full reset time is unknown.`,
+    );
+    recoveryAction = "Check quota again after that time";
+  } else if (nextResetAt !== undefined) {
+    parts.push(
+      `Next reset in ${formatRelativeDuration(nextResetAt - nowMs)}, ${formatCalendarResetTime(nextResetAt, nowMs)}.`,
+    );
+    recoveryAction = "Wait until the reset time";
+  } else if (codexRetryHint) {
+    parts.push(`Codex says to try again ${codexRetryHint}.`);
+    recoveryAction = "Wait until the retry time";
+  } else {
+    if (blockingReason) {
+      parts.push(`Your ${blockingReason}.`);
+    }
+    parts.push("OpenClaw could not determine a reset time from Codex.");
+  }
+  parts.push(
+    `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,
+  );
+  return parts.join(" ");
+}
+
 export function formatCalendarResetTime(resetsAtMs: number, nowMs: number): string {
   const resetDate = new Date(resetsAtMs);
   const resetParts = new Intl.DateTimeFormat("en-US", {

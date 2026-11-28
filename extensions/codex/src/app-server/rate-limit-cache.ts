@@ -12,6 +12,7 @@ import {
 } from "./rate-limits.js";
 
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
+const MAX_ACCOUNT_LOWER_BOUNDS = 16;
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 
 export type CodexRateLimitObservation = {
@@ -30,7 +31,11 @@ type CodexRateLimitCacheState = {
   updatedAtMs: number;
   accountObservation?: CodexRateLimitObservation;
   accountObservationOrder?: number;
-  accountLowerBound?: { observation: CodexRateLimitObservation; order: number };
+  accountLowerBounds?: readonly {
+    observation: CodexRateLimitObservation;
+    order: number;
+    resetAt: number;
+  }[];
   reserveNotification?: { value: JsonObject; order: number };
   spendControlReached?: boolean;
   spendControlOrder?: number;
@@ -87,23 +92,21 @@ export function selectCodexTurnAccountObservation(
       : undefined;
   const measuredOrder = state.accountObservationOrder ?? 0;
   const measured = measuredOrder > checkpoint.order ? usable(state.accountObservation) : undefined;
-  const bound = state.accountLowerBound;
   // Partial replies can describe a different meter. Only a conclusive full
   // reply can supersede a newer, independently measured lower bound.
-  const partial =
-    bound &&
-    bound.order > Math.max(checkpoint.order, measuredOrder) &&
-    !(requiresCoverage && coversCodexAccountRateLimitWindows(reference))
-      ? bound.observation
-      : undefined;
+  const bound = !(requiresCoverage && coversCodexAccountRateLimitWindows(reference))
+    ? state.accountLowerBounds?.find(
+        ({ order, resetAt }) => order > Math.max(checkpoint.order, measuredOrder) && resetAt > now,
+      )
+    : undefined;
   const observation =
-    partial &&
-    (resolveCodexAccountUsageLimitResetAtMs(partial.value, now, false, "lower-bound") ?? 0) >
+    bound &&
+    bound.resetAt >
       Math.max(
         resolveCodexAccountUsageLimitResetAtMs(measured?.value, now, false) ?? 0,
         resolveCodexAccountUsageLimitResetAtMs(reference, now, false, "lower-bound") ?? 0,
       )
-      ? partial
+      ? bound.observation
       : measured;
   if (!observation) {
     return undefined;
@@ -201,7 +204,7 @@ export function rememberCodexRateLimitsRead(
     updatedAtMs: receivedAt,
     accountObservation: hasAccount ? observation : currentState?.accountObservation,
     accountObservationOrder: hasAccount ? checkpoint.order : currentState?.accountObservationOrder,
-    accountLowerBound: hasAccount ? undefined : currentState?.accountLowerBound,
+    accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     reserveNotification: currentState?.reserveNotification,
     spendControlReached,
     spendControlOrder:
@@ -252,17 +255,21 @@ export function mergeCodexRateLimitsUpdate(
     spendControlReached,
     reportedSpendControlReached,
   };
-  const previousBound = currentState?.accountLowerBound;
-  const reset =
+  let accountLowerBounds = ordinaryObservation ? undefined : currentState?.accountLowerBounds;
+  const resetAt =
     limitId === "codex" && !ordinaryObservation
       ? resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false, "lower-bound")
       : undefined;
-  const previousReset = resolveCodexAccountUsageLimitResetAtMs(
-    previousBound?.observation.value,
-    now,
-    false,
-    "lower-bound",
-  );
+  if (resetAt !== undefined) {
+    // A newer, at-least-as-long bound subsumes older ones. Keep shorter newer
+    // evidence for turns that started after the strongest bound arrived.
+    const retained = accountLowerBounds?.filter((bound) => bound.resetAt > resetAt) ?? [];
+    if (retained.length === MAX_ACCOUNT_LOWER_BOUNDS) {
+      // Bound burst memory while retaining the strongest and freshest evidence.
+      retained.splice(1, 1);
+    }
+    accountLowerBounds = [...retained, { observation, order, resetAt }];
+  }
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
@@ -272,11 +279,7 @@ export function mergeCodexRateLimitsUpdate(
     // A partial notice may establish a bound but never replaces the account snapshot.
     accountObservation: ordinaryObservation ? observation : currentState?.accountObservation,
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
-    accountLowerBound: ordinaryObservation
-      ? undefined
-      : reset !== undefined && reset >= (previousReset ?? 0)
-        ? { observation, order }
-        : previousBound,
+    accountLowerBounds,
     reserveNotification:
       limitId === "gpt-reserve" && hasCompleteCodexRateLimitWindows(update, limitId, now)
         ? { value: update, order }

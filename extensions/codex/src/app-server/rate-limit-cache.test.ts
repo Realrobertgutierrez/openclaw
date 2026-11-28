@@ -404,13 +404,18 @@ it.each([
   [true, false, "before"],
   [true, false, "successive"],
   [true, false, "disjoint during read"],
+  [true, false, "before checkpoint"],
+  [true, false, "untimed secondary"],
 ] as const)(
   "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s, ordering: %s)",
   async (warm, complete, ordering) => {
     const now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    const primary = { usedPercent: 100, resetsAt: now / 1_000 + 300 };
+    const earlier = ordering === "before checkpoint";
+    const untimed = ordering === "untimed secondary";
+    const primary = { usedPercent: 100, resetsAt: now / 1_000 + (earlier ? 180 : 300) };
     const notice = { rateLimits: { limitId: "codex", primary } };
+    const partlyTimed = { rateLimits: { ...notice.rateLimits, secondary: { usedPercent: 100 } } };
     const reply = {
       rateLimits: {
         limitId: "codex",
@@ -420,6 +425,9 @@ it.each([
     };
     const client = Object.assign(clientIdentity(), {
       request: vi.fn(async () => {
+        if (untimed) {
+          return partlyTimed;
+        }
         if (ordering !== "disjoint during read") {
           return reply;
         }
@@ -441,9 +449,14 @@ it.each([
         },
       });
     }
+    if (earlier) {
+      mergeCodexRateLimitsUpdate(client, {
+        rateLimits: { ...notice.rateLimits, primary: { ...primary, resetsAt: now / 1_000 + 300 } },
+      });
+    }
     const checkpoint = captureCodexRateLimitCheckpoint();
     clock.mockReturnValue(now + 1);
-    if (ordering !== "disjoint during read") {
+    if (!untimed && ordering !== "disjoint during read") {
       mergeCodexRateLimitsUpdate(client, notice);
     }
     if (ordering === "successive") {
@@ -455,7 +468,11 @@ it.each([
       });
     }
     const error = new CodexAppServerRpcError(
-      { code: -32603, message: "Quota exhausted", data: { codexErrorInfo: "usageLimitExceeded" } },
+      {
+        code: -32603,
+        message: "Quota exhausted. Please try again in 30 seconds.",
+        data: { codexErrorInfo: "usageLimitExceeded" },
+      },
       "turn/start",
     );
     const result = await resolveCodexTurnStartError({
@@ -466,9 +483,16 @@ it.each([
     });
     expect(client.request).toHaveBeenCalledOnce();
     expect(result?.message).toContain(
-      complete ? "Next reset in 2 minutes" : "Next reset in 5 minutes",
+      untimed
+        ? "Wait at least 5 minutes"
+        : `Next reset in ${complete ? 2 : earlier ? 3 : 5} minutes`,
     );
-    expect(result?.rateLimitsForProfile?.value).toEqual(complete ? reply : notice);
+    if (untimed) {
+      expect(result?.message).not.toContain("30 seconds");
+    }
+    expect(result?.rateLimitsForProfile?.value).toEqual(
+      untimed ? partlyTimed : complete ? reply : notice,
+    );
     expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
   },
 );
