@@ -185,7 +185,13 @@ export function rememberCodexInlineAccountObservation(
   const current = rateLimitsByClient.get(client);
   const now = Date.now();
   if (!coversHeldAccountWindows(current, observation.value, now)) {
-    return resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false, "lower-bound")
+    // It cannot replace the cached deadline, but an exhausted meter still
+    // limits what this turn can claim even when it supplies no timing.
+    return readCodexAccountWindows(observation.value).some(({ window }) =>
+      isUntimedCodexAccountWindow(window),
+    ) ||
+      resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false, "lower-bound") !==
+        undefined
       ? observation
       : undefined;
   }

@@ -601,12 +601,14 @@ it.each([
   "separate meters",
   "inline exhaustion",
   "inline before primary notice",
+  "untimed inline on warm cache",
   "sparse capacity notice",
 ] as const)("settles only evidenced account quota after %s", async (scenario) => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
   const primary = { usedPercent: 100, resetsAt: now / 1000 + 300 };
   const inlineBeforeNotice = scenario === "inline before primary notice";
+  const warmInline = scenario === "untimed inline on warm cache";
   const untimed = { usedPercent: 100 };
   const bound = {
     rateLimits: { limitId: "codex", primary: { ...primary, resetsAt: now / 1000 + 360 } },
@@ -620,9 +622,20 @@ it.each([
       if (inlineBeforeNotice) {
         throw new Error("account rate-limit read timed out");
       }
-      return scenario === "inline exhaustion" ? bound : { rateLimits: { planType: "pro" } };
+      return scenario === "inline exhaustion" || warmInline
+        ? bound
+        : { rateLimits: { planType: "pro" } };
     }),
   });
+  if (warmInline) {
+    rememberCodexRateLimitsRead(client, {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 20 },
+        secondary: { usedPercent: 100, resetsAt: now / 1000 + 120 },
+      },
+    });
+  }
   const checkpoint = captureCodexRateLimitCheckpoint();
   if (scenario === "separate meters") {
     const notices: JsonObject[] = [
@@ -647,8 +660,16 @@ it.each([
         message: "Quota exhausted.",
         data: {
           codexErrorInfo: "usageLimitExceeded",
-          ...(scenario === "inline exhaustion" || inlineBeforeNotice
-            ? { rateLimits: { rateLimits: { limitId: "codex", primary, secondary: untimed } } }
+          ...(scenario === "inline exhaustion" || inlineBeforeNotice || warmInline
+            ? {
+                rateLimits: {
+                  rateLimits: {
+                    limitId: "codex",
+                    ...(warmInline ? {} : { primary }),
+                    secondary: untimed,
+                  },
+                },
+              }
             : {}),
         },
       },
