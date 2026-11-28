@@ -646,9 +646,7 @@ function selectSnapshotBlockingReset(
   if (
     authority !== "lower-bound" &&
     isCodexLimitSnapshot(snapshot) &&
-    windows.some(
-      ({ window }) => window.usedPercent === undefined || isUntimedCodexAccountWindow(window),
-    )
+    windows.some(({ window }) => !isMeasuredRateLimitWindow(window, nowMs))
   ) {
     return undefined;
   }

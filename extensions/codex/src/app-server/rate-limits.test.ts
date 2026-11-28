@@ -60,18 +60,20 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     },
   );
 
-  it("keeps a measured exhausted primary as a lower bound when secondary usage is unknown", () => {
+  it.each([
+    ["unmeasured", { resetsAt: nowSeconds + 3600 }],
+    ["exhausted past its reset", window(100, nowSeconds - 10)],
+  ])("treats a %s secondary meter as unresolved", (_kind, secondary) => {
     const rateLimits = {
-      rateLimits: bucket({
-        primary: window(100, nowSeconds + 300),
-        secondary: { resetsAt: nowSeconds + 3600 },
-      }),
+      rateLimits: bucket({ primary: window(100, nowSeconds + 120), secondary }),
     };
     expect(resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs)).toBeUndefined();
     expect(
       resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs, undefined, "lower-bound"),
-    ).toBe(nowMs + 300_000);
-    expect(usageError({ rateLimits, nowMs })).not.toContain("Next reset");
+    ).toBe(nowMs + 120_000);
+    const guidance = usageError({ rateLimits, nowMs });
+    expect(guidance).toContain("Wait at least 2 minutes; the full reset time is unknown");
+    expect(guidance).not.toContain("Next reset in");
   });
 
   it("does not infer a Codex usage limit from unrelated prose", () => {
