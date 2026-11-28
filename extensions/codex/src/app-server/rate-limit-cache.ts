@@ -6,6 +6,7 @@ import {
   confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
   hasCompleteCodexRateLimitWindows,
+  hasUntimedCodexAccountExhaustion,
   readCodexAccountSpendControlReached,
   resolveCodexAccountUsageLimitResetAtMs,
   resolveCodexRateLimitId,
@@ -37,6 +38,7 @@ type CodexRateLimitCacheState = {
     order: number;
     resetAt: number;
   }[];
+  untimedExhaustion?: { observation: CodexRateLimitObservation; order: number };
   reserveNotification?: { value: JsonObject; order: number };
   spendControlReached?: boolean;
   spendControlOrder?: number;
@@ -168,12 +170,30 @@ export function rememberCodexRateLimitsRead(
   checkpoint = captureCodexRateLimitCheckpoint(),
 ): CodexRateLimitObservation | undefined {
   const currentState = rateLimitsByClient.get(client);
-  const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint, value);
+  const measured = selectCodexTurnAccountObservation(currentState, checkpoint, value);
   const newerSpendControl =
     (currentState?.spendControlOrder ?? 0) > checkpoint.order
       ? currentState?.spendControlReached
       : undefined;
   const replySpendControl = readCodexAccountSpendControlReached(value);
+  const untimed = currentState?.untimedExhaustion;
+  // A response sampled before an untimed exhaustion notice cannot prove recovery.
+  const newerObservation =
+    untimed &&
+    untimed.order > checkpoint.order &&
+    value !== undefined &&
+    confirmsCodexAccountCapacity(value, false) &&
+    (!measured || confirmsCodexAccountCapacity(measured.value, false))
+      ? {
+          ...untimed.observation,
+          ...(newerSpendControl === undefined
+            ? {}
+            : {
+                spendControlReached: newerSpendControl,
+                reportedSpendControlReached: newerSpendControl,
+              }),
+        }
+      : measured;
   if (newerObservation && currentState) {
     // Newer windows can win without carrying a newer spending decision.
     let settled = newerObservation;
@@ -229,6 +249,7 @@ export function rememberCodexRateLimitsRead(
     accountObservation: hasAccount ? observation : currentState?.accountObservation,
     accountObservationOrder: hasAccount ? checkpoint.order : currentState?.accountObservationOrder,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
+    untimedExhaustion: currentState?.untimedExhaustion,
     reserveNotification: currentState?.reserveNotification,
     spendControlReached,
     spendControlOrder:
@@ -314,6 +335,10 @@ export function mergeCodexRateLimitsUpdate(
     accountObservation: ordinaryObservation ? observation : currentState?.accountObservation,
     accountObservationOrder: ordinaryObservation ? order : currentState?.accountObservationOrder,
     accountLowerBounds,
+    untimedExhaustion:
+      limitId === "codex" && hasUntimedCodexAccountExhaustion(observation.value)
+        ? { observation, order }
+        : currentState?.untimedExhaustion,
     reserveNotification:
       limitId === "gpt-reserve" && hasCompleteCodexRateLimitWindows(update, limitId, now)
         ? { value: update, order }

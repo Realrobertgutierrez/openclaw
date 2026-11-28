@@ -250,6 +250,13 @@ export function confirmsCodexAccountCapacity(
   );
 }
 
+export function hasUntimedCodexAccountExhaustion(value: JsonValue): boolean {
+  return collectCodexRateLimitSnapshots(value)
+    .filter(isCodexLimitSnapshot)
+    .flatMap(readWindowEntries)
+    .some(({ window }) => (window.usedPercent ?? 0) >= 100 && window.resetsAtMs === 0);
+}
+
 export function hasCompleteCodexRateLimitWindows(value: JsonValue, limitId: string, nowMs: number) {
   const snapshot = collectCodexRateLimitSnapshots(value).find(
     (entry) => resolveCodexRateLimitId(entry) === limitId,

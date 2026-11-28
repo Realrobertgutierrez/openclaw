@@ -413,6 +413,7 @@ it.each([
   [false, false, "stronger partial without sibling"],
   [false, false, "cold same meter"],
   [true, false, "spending notice during failed read"],
+  [true, false, "spending clearance during failed read"],
 ] as const)(
   "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s, ordering: %s)",
   async (warm, complete, ordering) => {
@@ -422,8 +423,9 @@ it.each([
     const untimed = ordering === "untimed secondary";
     const omitted = ordering === "omitted untimed secondary";
     const newer = ordering === "newer bound during read";
-    const failedRead = ordering === "spending notice during failed read";
-    const cap = ordering === "spending cap reply" || failedRead;
+    const clearsCap = ordering === "spending clearance during failed read";
+    const failedRead = ordering === "spending notice during failed read" || clearsCap;
+    const cap = ordering === "spending cap reply" || (failedRead && !clearsCap);
     const stronger = ordering === "stronger partial without sibling";
     const minimum = untimed || stronger || (omitted && !complete);
     const primary = { usedPercent: 100, resetsAt: now / 1_000 + (earlier ? 180 : 300) };
@@ -432,7 +434,7 @@ it.each([
     const strongerNotice = {
       rateLimits: { ...notice.rateLimits, primary: { ...primary, resetsAt: now / 1_000 + 360 } },
     };
-    const spendOnly = { rateLimits: { spendControlReached: true } };
+    const spendOnly = { rateLimits: { spendControlReached: !clearsCap } };
     const reply = {
       rateLimits: {
         limitId: "codex",
@@ -472,6 +474,7 @@ it.each([
       rememberCodexRateLimitsRead(client, {
         rateLimits: {
           limitId: "codex",
+          ...(clearsCap ? { spendControlReached: true } : {}),
           primary: { usedPercent: 20 },
           secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
         },
@@ -543,6 +546,9 @@ it.each([
       stronger ? strongerNotice : minimum ? partlyTimed : complete && !newer ? reply : notice,
     );
     expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+    if (clearsCap) {
+      expect(result?.rateLimitsForProfile?.spendControlReached).toBe(false);
+    }
   },
 );
 
@@ -600,6 +606,7 @@ it.each([
   "missing secondary after inline hold",
   "longer measured primary",
   "measured recovery",
+  "older capacity reply",
   "explicit allowance",
 ])(
   "only settles a known two-window account with sufficient read evidence: %s",
@@ -640,6 +647,11 @@ it.each([
         if (scenario === "missing secondary") {
           mergeCodexRateLimitsUpdate(identity, { rateLimits: snapshot("codex", 20) });
         }
+        if (scenario === "older capacity reply") {
+          mergeCodexRateLimitsUpdate(identity, {
+            rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } },
+          });
+        }
         return {
           ...(scenario === "explicit allowance" ? { ordinaryUsageAllowed: true } : {}),
           rateLimits: {
@@ -649,7 +661,7 @@ it.each([
                   primary: { usedPercent: 100, resetsAt: now / 1_000 + 40 },
                   secondary: { usedPercent: 100 },
                 }
-              : scenario === "measured recovery"
+              : scenario === "measured recovery" || scenario === "older capacity reply"
                 ? { secondary: { usedPercent: 35 } }
                 : scenario === "longer measured primary"
                   ? { primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 } }

@@ -294,11 +294,12 @@ function hasCompleteAccountCoverage(observation: CodexRateLimitObservation): boo
 function resolveObservedAccountReset(
   observation: CodexRateLimitObservation | undefined,
   authority?: "lower-bound",
+  spendControlReached = observation?.spendControlReached,
 ) {
   return resolveCodexAccountUsageLimitResetAtMs(
     observation?.value,
     undefined,
-    observation?.spendControlReached,
+    spendControlReached,
     authority,
   );
 }
@@ -396,13 +397,14 @@ async function refreshCodexUsageLimitError(params: {
   const refreshSettles =
     refreshed &&
     hasCompleteAccountCoverage(refreshed) &&
-    (confirmedCapacity || resolveObservedAccountReset(refreshed) !== undefined);
+    (confirmedCapacity ||
+      resolveObservedAccountReset(refreshed, undefined, knownSpendControlReached) !== undefined);
   // Incomplete refreshes cannot supersede a longer measured bound from this turn.
   const keepInitial =
     !refreshSettles &&
     knownSpendControlReached !== true &&
-    (resolveObservedAccountReset(initialObservation, "lower-bound") ?? 0) >
-      (resolveObservedAccountReset(refreshed, "lower-bound") ?? 0);
+    (resolveObservedAccountReset(initialObservation, "lower-bound", knownSpendControlReached) ??
+      0) > (resolveObservedAccountReset(refreshed, "lower-bound", knownSpendControlReached) ?? 0);
   const settledObservation = keepInitial ? initialObservation : (refreshed ?? initialObservation);
   const reserve = readRecentCodexRateLimitState(params.client)?.reserveNotification;
   const message = formatCodexUsageLimitErrorMessage({
