@@ -47,11 +47,10 @@ import type {
 import { resolveUsageWindowUntil } from "./usage-failure-state.js";
 import { runAuthProfileUsage } from "./usage-lifecycle.js";
 import {
-  hasNewerWhamObservation,
   isSameWhamCredential,
-  isWhamAccountResultApplicable,
-  reconcileAccountQuota,
   reduceAuthProfileQuota,
+  reduceWhamReprobe,
+  resolveWhamReprobeTarget,
   type WhamCooldownProbeResult,
 } from "./usage-reduction.js";
 import {
@@ -317,12 +316,6 @@ async function probeWhamForCooldown(
   }
 }
 
-function hasWhamAccountBlock(stats: ProfileUsageStats, now: number) {
-  return (
-    stats.blockedReason === "subscription_limit" && isBlockedWindowActiveForModel(stats, now, null)
-  );
-}
-
 function shouldHalfOpenProbeWhamBlock(params: {
   store: AuthProfileStore;
   profileId: string;
@@ -333,7 +326,7 @@ function shouldHalfOpenProbeWhamBlock(params: {
   const stats = params.store.usageStats?.[params.profileId];
   if (
     !stats ||
-    !hasWhamAccountBlock(stats, params.now) ||
+    resolveWhamReprobeTarget(stats, params.now, params.forModel) === undefined ||
     (isActiveUnusableWindow(stats.cooldownUntil, params.now) &&
       !isCooldownScopedToDifferentModel(stats, params.forModel) &&
       !(
@@ -401,7 +394,10 @@ async function runWhamHalfOpenReprobe(params: {
   if (claimed === null) {
     logDroppedAuthProfileBookkeeping("wham_half_open_claim", params.profileId);
   }
-  if (!didClaim || !claimed?.usageStats?.[params.profileId]) {
+  const claimedStats = claimed?.usageStats?.[params.profileId];
+  const target =
+    claimedStats && resolveWhamReprobeTarget(claimedStats, params.startedAt, params.forModel);
+  if (!didClaim || target === undefined) {
     return undefined;
   }
   // The claim schedules probes; only the request can start observing quota.
@@ -415,19 +411,21 @@ async function runWhamHalfOpenReprobe(params: {
     updater: (freshStore) => {
       const currentProfile = freshStore.profiles[params.profileId];
       const currentStats = freshStore.usageStats?.[params.profileId];
-      if (
-        !currentStats ||
-        hasNewerWhamObservation(currentStats, observedAt, result) ||
-        !isWhamAccountResultApplicable(result, currentStats, Date.now()) ||
-        !hasWhamAccountBlock(currentStats, params.startedAt) ||
-        !isSameWhamCredential(expectedProfile, currentProfile)
-      ) {
+      if (!currentStats || !isSameWhamCredential(expectedProfile, currentProfile)) {
         return false;
       }
-      Object.assign(
+      const next = reduceWhamReprobe(
         currentStats,
-        reconcileAccountQuota(currentStats, result, Date.now(), observedAt),
+        target,
+        result,
+        params.startedAt,
+        observedAt,
+        Date.now(),
       );
+      if (!next) {
+        return false;
+      }
+      Object.assign(currentStats, next);
       return true;
     },
   });

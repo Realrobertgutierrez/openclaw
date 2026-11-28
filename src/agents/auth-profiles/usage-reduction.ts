@@ -3,7 +3,7 @@ import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
-import { modelCooldownKey, writeModelCooldown } from "./model-cooldowns.js";
+import { modelCooldownKey, readModelCooldown, writeModelCooldown } from "./model-cooldowns.js";
 import type {
   AuthProfileBlockedSource,
   AuthProfileCooldownClassification,
@@ -28,7 +28,67 @@ export type WhamCooldownProbeResult = {
   additionalOnly?: true;
 };
 
-export function isWhamAccountResultApplicable(
+function hasWhamAccountBlock(stats: ProfileUsageStats, now: number) {
+  return (
+    stats.blockedReason === "subscription_limit" && isBlockedWindowActiveForModel(stats, now, null)
+  );
+}
+
+function readWhamModelBlock(stats: ProfileUsageStats, model: string, now: number) {
+  const window = readModelCooldown(stats, model);
+  return window?.reason === "subscription_limit" && window.source === "wham" && window.until > now
+    ? window
+    : undefined;
+}
+
+// Recheck existing account evidence first; a model probe owns only the model
+// requested and never changes account or other models' quota state.
+export function resolveWhamReprobeTarget(stats: ProfileUsageStats, now: number, forModel?: string) {
+  if (hasWhamAccountBlock(stats, now)) {
+    return null;
+  }
+  return forModel && readWhamModelBlock(stats, forModel, now)
+    ? modelCooldownKey(forModel)
+    : undefined;
+}
+
+export function reduceWhamReprobe(
+  stats: ProfileUsageStats,
+  target: string | null,
+  result: WhamCooldownProbeResult,
+  startedAt: number,
+  observedAt: number,
+  now: number,
+): ProfileUsageStats | undefined {
+  if (target === null) {
+    return !hasNewerWhamObservation(stats, observedAt, result) &&
+      isWhamAccountResultApplicable(result, stats, now) &&
+      hasWhamAccountBlock(stats, startedAt)
+      ? reconcileAccountQuota(stats, result, now, observedAt)
+      : undefined;
+  }
+  // The supplemental meter does not identify the model whose hold we claimed.
+  const window = readWhamModelBlock(stats, target, startedAt);
+  if (
+    result.additionalOnly ||
+    !window ||
+    Math.max(window.observedAt ?? 0, readModelSuccessAt(stats, target)) > observedAt
+  ) {
+    return undefined;
+  }
+  const modelCooldowns = { ...stats.modelCooldowns };
+  if (result.blockedUntil) {
+    modelCooldowns[target] = { ...window, until: result.blockedUntil, observedAt };
+  } else {
+    delete modelCooldowns[target];
+  }
+  return {
+    ...stats,
+    modelCooldowns: Object.keys(modelCooldowns).length ? modelCooldowns : undefined,
+  };
+}
+
+function isWhamAccountResultApplicable(
   result: WhamCooldownProbeResult,
   stats: ProfileUsageStats | undefined,
   now: number,
@@ -40,7 +100,7 @@ export function isWhamAccountResultApplicable(
   );
 }
 
-export function hasNewerWhamObservation(
+function hasNewerWhamObservation(
   stats: ProfileUsageStats | undefined,
   observedAt: number,
   result: WhamCooldownProbeResult,
@@ -130,7 +190,7 @@ function applyWhamCooldownResult(params: {
   };
 }
 
-export function reconcileAccountQuota(
+function reconcileAccountQuota(
   stats: ProfileUsageStats,
   result: Pick<WhamCooldownProbeResult, "available" | "blockedUntil" | "additionalOnly">,
   now: number,

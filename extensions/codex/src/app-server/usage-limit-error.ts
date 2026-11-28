@@ -378,7 +378,7 @@ async function refreshCodexUsageLimitError(params: {
     turnReserveRateLimits:
       reserve && params.checkpoint && reserve.order > params.checkpoint.order
         ? reserve.value
-        : params.source.rateLimits,
+        : (params.source.rateLimits ?? null),
     knownSpendControlReached,
     rateLimitsAuthoritative: rateLimits !== undefined,
   });

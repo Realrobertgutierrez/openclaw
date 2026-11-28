@@ -113,8 +113,9 @@ export function formatCodexUsageLimitErrorMessage(params: {
   }
   const nowMs = params.nowMs ?? Date.now();
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
-  const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
-  if (!allSnapshots.some(isReserveSnapshot)) {
+  let allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
+  if (params.turnReserveRateLimits !== undefined) {
+    allSnapshots = allSnapshots.filter((snapshot) => !isReserveSnapshot(snapshot));
     const reserve = collectCodexRateLimitSnapshots(params.turnReserveRateLimits).find(
       isReserveSnapshot,
     );

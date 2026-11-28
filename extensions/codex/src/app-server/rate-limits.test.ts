@@ -65,6 +65,32 @@ describe("formatCodexUsageLimitErrorMessage", () => {
   });
 
   it.each([
+    ["healthy", 0],
+    ["exhausted", 100],
+  ] as const)(
+    "keeps the failed turn's Reserve reset over a %s account-read bucket",
+    (_label, usedPercent) => {
+      const reserve = (used: number, seconds: number) => ({
+        limitId: "gpt-reserve",
+        primary: window(used, nowSeconds + seconds),
+      });
+      const rateLimits = {
+        ordinaryUsageAllowed: true,
+        ...byLimitId(bucket({ primary: window(45, nowSeconds + 300) }), {
+          "gpt-reserve": reserve(usedPercent, 600),
+        }),
+      };
+      const options = { rateLimits, rateLimitsAuthoritative: true, nowMs };
+      expect(
+        usageError({ ...options, turnReserveRateLimits: { rateLimits: reserve(100, 120) } }),
+      ).toContain("Next reset in 2 minutes");
+      expect(usageError({ ...options, turnReserveRateLimits: null })).toContain(
+        "current account usage does not report an exhausted limit",
+      );
+    },
+  );
+
+  it.each([
     {
       name: "preserves provider retry hints",
       options: {

@@ -725,27 +725,24 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     },
   );
 
-  it("does not use an account probe to recheck an explicitly scoped legacy model quota", async () => {
+  it("shortens a migrated WHAM block without widening it to sibling models", async () => {
     const now = testNow;
-    const lastProbeAt = now - 600_000;
-    const until = now + 3_600_000;
     const modelId = "gpt-5.5";
+    prepareSharedAuthStoreOwnershipForNative();
     const store = codexStore(
       coerceProfileUsageStats({
-        blockedUntil: until,
+        blockedUntil: now + 6 * 86_400_000,
         blockedReason: "subscription_limit",
         blockedSource: "wham",
         blockedScope: "model",
         blockedModel: modelId,
-        lastProbeAt,
       }),
     );
-    mockWhamResponse(200, whamResponse(false));
+    mockWhamResponse(200, whamResponse(true, whamWindow(100, 3_600)));
     mockLockedUpdatesForStore(store);
     await atTime(now, () => reprobe(store, { forModel: modelId, now }));
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(store.usageStats?.[codexId]?.lastProbeAt).toBe(lastProbeAt);
-    expect(isProfileInCooldown(store, codexId, now, modelId)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(store.usageStats?.[codexId]?.modelCooldowns?.[modelId]?.until).toBe(now + 3_600_000);
     expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(false);
   });
 
