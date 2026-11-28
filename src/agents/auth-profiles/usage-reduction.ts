@@ -143,6 +143,9 @@ export function reconcileWhamBlock(
     blockedSource: result.available ? undefined : "wham",
     // A supplemental renewal is not an observation of ordinary account quota.
     lastAccountQuotaAt: result.additionalOnly ? stats.lastAccountQuotaAt : observedAt,
+    ...(result.blockedUntil && !result.additionalOnly
+      ? { lastRateLimitAt: Math.max(stats.lastRateLimitAt ?? 0, observedAt) }
+      : {}),
     blockedModel: undefined,
     blockedScope: undefined,
     ...(stats.cooldownReason === "rate_limit" &&
@@ -195,8 +198,10 @@ export function reduceAuthProfileFailure(
     isSameWhamCredential(expectedProfile, profile)
       ? whamResult
       : null;
-  // A newer success or probe invalidates the prepared account result, not the
-  // original model's independent, still-live provider Retry-After.
+  // A confirmed ordinary account block explains this failure's Retry-After.
+  // It gives no evidence of a second, model-specific limit.
+  const confirmedAccountExhaustion =
+    currentWhamResult?.blockedUntil !== undefined && !currentWhamResult.additionalOnly;
   const modelKey = modelId ? modelCooldownKey(modelId) : "";
   const retrySuperseded =
     reason === "rate_limit" && readModelSuccessAt(previousStats, modelKey) > input.observedAt;
@@ -205,6 +210,7 @@ export function reduceAuthProfileFailure(
     hasNewerWhamObservation(previousStats, whamObservedAt, currentWhamResult)
   ) {
     if (
+      confirmedAccountExhaustion ||
       reason !== "rate_limit" ||
       !modelId ||
       resolveUsageWindowUntil(input.observedAt, retryAfterMs ?? 0) <= now
@@ -237,10 +243,11 @@ export function reduceAuthProfileFailure(
     currentWhamResult && (currentWhamResult.available || currentWhamResult.blockedUntil)
       ? reconcileWhamBlock(stored ?? {}, currentWhamResult, now, whamObservedAt)
       : (stored ?? {});
-  // A confirmed reset replaces only backoff for the account; a timed model
-  // failure can outlast that reset or remain blocked after early account recovery.
+  // Reconciliation leaves separately recorded model windows alone.
   const computed =
-    retrySuperseded || (currentWhamResult?.blockedUntil && !(reason === "rate_limit" && modelId))
+    retrySuperseded ||
+    confirmedAccountExhaustion ||
+    (currentWhamResult?.blockedUntil && !(reason === "rate_limit" && modelId))
       ? existing
       : computeNextProfileUsageStats({
           existing,

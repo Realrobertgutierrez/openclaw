@@ -325,6 +325,29 @@ describe("inherited auth-profile usage persistence", () => {
     expect(isProfileInCooldown(reloaded!, PRIMARY_ID, now + 30_000, "gpt-5.5-mini")).toBe(false);
   });
 
+  it("does not shorten an active account hold on a later untimestamped SDK write", async () => {
+    writeMainStore();
+    const store = ensureAuthProfileStore(mainAgentDir);
+    const now = Date.now();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const mark = (blockedUntil: number) =>
+      markAuthProfileBlockedUntil({
+        store,
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+        source: "codex_rate_limits",
+        blockedUntil,
+      });
+    const deadline = now + 90 * 60_000;
+    await mark(deadline);
+    clock.mockReturnValue(now + 1_000);
+    await mark(now + 61_000);
+    const persisted = loadPersistedAuthProfileStore(mainAgentDir)!;
+    expect(persisted.usageStats?.[PRIMARY_ID]?.blockedUntil).toBe(deadline);
+    expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 61_000, "gpt-5.5-mini")).toBe(true);
+    expect(isProfileInCooldown(persisted, PRIMARY_ID, deadline, "gpt-5.5-mini")).toBe(false);
+  });
+
   it("orders confirmed WHAM recovery from request start, not the earlier admission check", async () => {
     writeMainStore();
     const store = ensureAuthProfileStore(mainAgentDir);
@@ -531,7 +554,7 @@ describe("inherited auth-profile usage persistence", () => {
     },
   );
 
-  it("keeps a 90-second model Retry-After alongside a simultaneous 30-second WHAM hold", async () => {
+  it("uses the confirmed account reset instead of inferring a second hold from the same 429", async () => {
     writeMainStore();
     const store = ensureAuthProfileStore(mainAgentDir);
     const now = Date.now();
@@ -556,9 +579,11 @@ describe("inherited auth-profile usage persistence", () => {
       });
       const persisted = loadPersistedAuthProfileStore(mainAgentDir)!;
       expect(persisted.usageStats?.[PRIMARY_ID]?.blockedUntil).toBe(now + 30_000);
-      expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 30_000, "gpt-5.5-mini")).toBe(false);
-      expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 30_000, modelId)).toBe(true);
-      expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 90_000, modelId)).toBe(false);
+      expect(persisted.usageStats?.[PRIMARY_ID]?.modelCooldowns).toBeUndefined();
+      for (const model of [modelId, "gpt-5.5-mini"]) {
+        expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 29_999, model)).toBe(true);
+        expect(isProfileInCooldown(persisted, PRIMARY_ID, now + 30_000, model)).toBe(false);
+      }
     } finally {
       clock.mockRestore();
     }

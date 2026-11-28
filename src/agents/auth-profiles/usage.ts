@@ -649,7 +649,7 @@ export async function markAuthProfileBlockedUntil(params: {
   profileId: string;
   blockedUntil: number;
   source: AuthProfileBlockedSource;
-  /** Quota observation time, compared with persisted inference success. */
+  /** Authoritative quota observation time. Untimestamped reports cannot shorten an active account hold. */
   observedAt?: number;
   agentDir?: string;
   runId?: string;
@@ -695,10 +695,9 @@ export async function markAuthProfileBlockedUntil(params: {
               ),
             }
           : {
-              // A newer ordinary account snapshot replaces earlier guidance.
-              // At the same observation time, retain the more conservative reset.
+              // Only a newer authoritative snapshot can shorten the active reset.
               blockedUntil:
-                existing.lastAccountQuotaAt === observedAt
+                params.observedAt === undefined || existing.lastAccountQuotaAt === observedAt
                   ? Math.max(resolveActiveWindowUntil(existing.blockedUntil, now), blockedUntil)
                   : blockedUntil,
               blockedReason: "subscription_limit",

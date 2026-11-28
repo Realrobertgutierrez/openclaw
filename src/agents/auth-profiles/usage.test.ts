@@ -711,18 +711,22 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     },
   );
 
-  it("keeps a WHAM-reported exhaustion profile-wide when the failure names a model", async () => {
+  it("keeps separately recorded model waits when a 429 is confirmed as account exhaustion", async () => {
     mockWhamResponse(200, whamResponse(true, whamWindow(90, 7_200), whamWindow(100, 28_800)));
-    const store = await markCodexFailureAt({ modelId: "gpt-5.5", retryAfterMs: 60_000 });
+    const independent = {
+      "gpt-5.5-mini": { until: testNow + 90_000, reason: "rate_limit" },
+    } as const;
+    const store = await markCodexFailureAt({
+      store: codexStore({ modelCooldowns: independent }),
+      modelId: "gpt-5.5",
+      retryAfterMs: 60_000,
+    });
     expect(store.usageStats?.[codexId]).toMatchObject({
       blockedUntil: testNow + 28_800_000,
       blockedReason: "subscription_limit",
       blockedSource: "wham",
     });
-    // A shorter model deadline still applies if account capacity returns early.
-    expect(store.usageStats?.[codexId]?.modelCooldowns).toEqual({
-      "gpt-5.5": { until: testNow + 60_000, reason: "rate_limit", observedAt: testNow },
-    });
+    expect(store.usageStats?.[codexId]?.modelCooldowns).toEqual(independent);
     expect(isProfileInCooldown(store, codexId, testNow, "gpt-5.5-mini")).toBe(true);
   });
 
