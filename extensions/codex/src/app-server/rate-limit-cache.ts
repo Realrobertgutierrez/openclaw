@@ -104,7 +104,7 @@ export function selectCodexTurnAccountObservation(
   const bound = state.accountLowerBounds?.find(
     ({ order, resetAt }) => order > Math.max(checkpoint.order, measuredOrder) && resetAt > now,
   );
-  const observation: CodexRateLimitObservation | undefined =
+  let observation: CodexRateLimitObservation | undefined =
     bound &&
     bound.resetAt >
       Math.max(
@@ -127,6 +127,26 @@ export function selectCodexTurnAccountObservation(
             : undefined,
         }
       : measured;
+  const untimed = state.untimedExhaustion;
+  if (
+    untimed &&
+    untimed.order > checkpoint.order &&
+    !(
+      measured &&
+      measuredOrder > untimed.order &&
+      coversCodexAccountRateLimitWindows(measured.value, untimed.observation.value)
+    )
+  ) {
+    // A missing reset forbids capacity and exact reset claims, not a measured lower bound.
+    const reset =
+      resolveCodexAccountUsageLimitResetAtMs(observation?.value, now, false, "lower-bound") ?? 0;
+    observation =
+      reference !== undefined && referenceReset > reset
+        ? { value: reference, observedAt: checkpoint.requestedAt, minimumResetOnly: true }
+        : observation && reset > 0
+          ? { ...observation, minimumResetOnly: true }
+          : untimed.observation;
+  }
   if (!observation) {
     return undefined;
   }
@@ -170,30 +190,12 @@ export function rememberCodexRateLimitsRead(
   checkpoint = captureCodexRateLimitCheckpoint(),
 ): CodexRateLimitObservation | undefined {
   const currentState = rateLimitsByClient.get(client);
-  const measured = selectCodexTurnAccountObservation(currentState, checkpoint, value);
+  const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint, value);
   const newerSpendControl =
     (currentState?.spendControlOrder ?? 0) > checkpoint.order
       ? currentState?.spendControlReached
       : undefined;
   const replySpendControl = readCodexAccountSpendControlReached(value);
-  const untimed = currentState?.untimedExhaustion;
-  // A response sampled before an untimed exhaustion notice cannot prove recovery.
-  const newerObservation =
-    untimed &&
-    untimed.order > checkpoint.order &&
-    value !== undefined &&
-    confirmsCodexAccountCapacity(value, false) &&
-    (!measured || confirmsCodexAccountCapacity(measured.value, false))
-      ? {
-          ...untimed.observation,
-          ...(newerSpendControl === undefined
-            ? {}
-            : {
-                spendControlReached: newerSpendControl,
-                reportedSpendControlReached: newerSpendControl,
-              }),
-        }
-      : measured;
   if (newerObservation && currentState) {
     // Newer windows can win without carrying a newer spending decision.
     let settled = newerObservation;

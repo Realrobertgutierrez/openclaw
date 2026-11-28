@@ -286,8 +286,9 @@ function resolveObservedSpendingState(
 
 function hasCompleteAccountCoverage(observation: CodexRateLimitObservation): boolean {
   return (
-    observation.completeAccountCoverage === true ||
-    coversCodexAccountRateLimitWindows(observation.value)
+    !observation.minimumResetOnly &&
+    (observation.completeAccountCoverage === true ||
+      coversCodexAccountRateLimitWindows(observation.value))
   );
 }
 

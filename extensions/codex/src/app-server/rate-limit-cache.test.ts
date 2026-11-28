@@ -414,6 +414,7 @@ it.each([
   [false, false, "cold same meter"],
   [true, false, "spending notice during failed read"],
   [true, false, "spending clearance during failed read"],
+  [false, false, "untimed notice before error"],
 ] as const)(
   "uses a complete account read or keeps the timed notice when partial (warm: %s, complete: %s, ordering: %s)",
   async (warm, complete, ordering) => {
@@ -427,10 +428,14 @@ it.each([
     const failedRead = ordering === "spending notice during failed read" || clearsCap;
     const cap = ordering === "spending cap reply" || (failedRead && !clearsCap);
     const stronger = ordering === "stronger partial without sibling";
-    const minimum = untimed || stronger || (omitted && !complete);
+    const untimedBeforeError = ordering === "untimed notice before error";
+    const minimum = untimed || stronger || untimedBeforeError || (omitted && !complete);
     const primary = { usedPercent: 100, resetsAt: now / 1_000 + (earlier ? 180 : 300) };
     const notice = { rateLimits: { limitId: "codex", primary } };
     const partlyTimed = { rateLimits: { ...notice.rateLimits, secondary: { usedPercent: 100 } } };
+    const earlierMeasured = {
+      rateLimits: { ...notice.rateLimits, secondary: { usedPercent: 20 } },
+    };
     const strongerNotice = {
       rateLimits: { ...notice.rateLimits, primary: { ...primary, resetsAt: now / 1_000 + 360 } },
     };
@@ -487,7 +492,12 @@ it.each([
     }
     const checkpoint = captureCodexRateLimitCheckpoint();
     clock.mockReturnValue(now + 1);
-    if (omitted) {
+    if (untimedBeforeError) {
+      mergeCodexRateLimitsUpdate(client, earlierMeasured);
+      mergeCodexRateLimitsUpdate(client, {
+        rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } },
+      });
+    } else if (omitted) {
       mergeCodexRateLimitsUpdate(client, partlyTimed);
       mergeCodexRateLimitsUpdate(client, {
         rateLimits: { limitId: "codex", primary: { usedPercent: 20 } },
@@ -543,7 +553,15 @@ it.each([
       expect(result?.message).not.toContain("30 seconds");
     }
     expect(result?.rateLimitsForProfile?.value).toEqual(
-      stronger ? strongerNotice : minimum ? partlyTimed : complete && !newer ? reply : notice,
+      stronger
+        ? strongerNotice
+        : untimedBeforeError
+          ? earlierMeasured
+          : minimum
+            ? partlyTimed
+            : complete && !newer
+              ? reply
+              : notice,
     );
     expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
     if (clearsCap) {
@@ -607,6 +625,7 @@ it.each([
   "longer measured primary",
   "measured recovery",
   "older capacity reply",
+  "newer confirmed recovery",
   "explicit allowance",
 ])(
   "only settles a known two-window account with sufficient read evidence: %s",
@@ -647,12 +666,12 @@ it.each([
         if (scenario === "missing secondary") {
           mergeCodexRateLimitsUpdate(identity, { rateLimits: snapshot("codex", 20) });
         }
-        if (scenario === "older capacity reply") {
+        if (scenario === "older capacity reply" || scenario === "newer confirmed recovery") {
           mergeCodexRateLimitsUpdate(identity, {
             rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } },
           });
         }
-        return {
+        const reply = {
           ...(scenario === "explicit allowance" ? { ordinaryUsageAllowed: true } : {}),
           rateLimits: {
             ...snapshot("codex", 20),
@@ -661,13 +680,19 @@ it.each([
                   primary: { usedPercent: 100, resetsAt: now / 1_000 + 40 },
                   secondary: { usedPercent: 100 },
                 }
-              : scenario === "measured recovery" || scenario === "older capacity reply"
+              : scenario === "measured recovery" ||
+                  scenario === "older capacity reply" ||
+                  scenario === "newer confirmed recovery"
                 ? { secondary: { usedPercent: 35 } }
                 : scenario === "longer measured primary"
                   ? { primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 } }
                   : {}),
           },
         };
+        if (scenario === "newer confirmed recovery") {
+          mergeCodexRateLimitsUpdate(identity, reply);
+        }
+        return reply;
       }),
     });
     const promptError = resolveCodexPromptError(
@@ -675,7 +700,10 @@ it.each([
       { model: "chat" },
     );
     const settled = await refreshCodexUsageLimitPromptError({ client, promptError });
-    const recovered = scenario === "measured recovery" || scenario === "explicit allowance";
+    const recovered =
+      scenario === "measured recovery" ||
+      scenario === "explicit allowance" ||
+      scenario === "newer confirmed recovery";
     expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
       recovered ? true : undefined,
     );
