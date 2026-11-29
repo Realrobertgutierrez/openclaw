@@ -4,6 +4,7 @@ import {
   buildCodexAppServerUsageSnapshot,
   confirmsCodexAccountCapacity,
   formatCodexUsageLimitErrorMessage,
+  resolveCodexTurnReserveBlock,
   resolveCodexAccountUsageLimitResetAtMs,
   summarizeCodexAccountRateLimits,
   summarizeCodexAccountUsage,
@@ -100,10 +101,13 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       expect(
         usageError({
           ...options,
-          turnReserveRateLimits: [
-            { rateLimits: { limitName: "gpt-reserve", secondary: { usedPercent: 35 } } },
-            { rateLimits: reserve(100, 120) },
-          ],
+          turnReserveBlock: resolveCodexTurnReserveBlock(
+            [
+              { rateLimits: { limitName: "gpt-reserve", secondary: { usedPercent: 35 } } },
+              { rateLimits: reserve(100, 120) },
+            ],
+            nowMs,
+          ),
         }),
       ).toContain("Next reset in 2 minutes");
       for (const turnReserveRateLimits of [
@@ -113,7 +117,10 @@ describe("formatCodexUsageLimitErrorMessage", () => {
           { rateLimits: reserve(100, 120) },
         ],
       ]) {
-        const guidance = usageError({ ...options, turnReserveRateLimits });
+        const guidance = usageError({
+          ...options,
+          turnReserveBlock: resolveCodexTurnReserveBlock(turnReserveRateLimits, nowMs),
+        });
         expect(guidance).not.toContain("Next reset in");
         expect(guidance).toContain("current account usage does not report an exhausted limit");
       }

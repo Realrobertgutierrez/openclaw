@@ -9,7 +9,6 @@ import {
   markInlineProviderApiKeyFailure,
 } from "../../auth-profiles.js";
 import { revokeRuntimeAuthMaterializations } from "../../auth-profiles/runtime-materializations.js";
-import { isNativeAccountLimitFailure } from "../../auth-profiles/usage.js";
 import {
   FailoverError,
   resolveFailoverReasonFromError,
@@ -24,6 +23,7 @@ import {
   renderRateLimitRecoveryStopped,
   renderRateLimitRetryExhaustion,
 } from "../../failover/user-copy.js";
+import { isNativeAccountLimitFailure } from "../../harness/errors.js";
 import { isConfigBackedInlineProviderApiKey } from "../../model-auth.js";
 import { log } from "../logger.js";
 import type { TraceAttempt } from "../types.js";
@@ -379,10 +379,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const rateLimit = retry.reason === "rate_limit";
-      if (
-        rateLimit &&
-        isNativeAccountLimitFailure(retry.promptError, preparedRuntime.snapshot().lastProfileId)
-      ) {
+      if (rateLimit && isNativeAccountLimitFailure(retry.promptError)) {
         recordDecision("rejected", "non_transient");
         return false;
       }

@@ -138,6 +138,7 @@ it.each([
   "sparse timed notice contradicted during failed read",
   "sparse timed notice contradicted by successful partial read",
   "sparse timed notice followed by untimed credit depletion",
+  "sparse timed notice followed by untimed credit depletion with current Reserve",
   "older capacity reply",
   "older capacity reply after past-due exhaustion",
   "older capacity reply after exhaustion expires in flight",
@@ -153,6 +154,8 @@ it.each([
   const pastDue = scenario.endsWith("past-due exhaustion");
   const expiresInFlight = scenario.endsWith("expires in flight");
   const failedSparseNotice = scenario.startsWith("sparse timed notice");
+  const depletedCredits = scenario.includes("followed by untimed credit depletion");
+  const reserveBlocked = scenario.endsWith("with current Reserve");
   const warmTwoMeter =
     failedSparseNotice || scenario === "null secondary after warm two-meter capacity";
   const prior = {
@@ -194,9 +197,17 @@ it.each([
       rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: now / 1000 + 120 } },
     });
   }
+  if (reserveBlocked) {
+    mergeCodexRateLimitsUpdate(identity, {
+      rateLimits: {
+        limitId: "gpt-reserve",
+        primary: { usedPercent: 100, resetsAt: now / 1000 + 9 },
+      },
+    });
+  }
   const client = Object.assign(identity, {
     request: vi.fn(async () => {
-      if (scenario === "sparse timed notice followed by untimed credit depletion") {
+      if (depletedCredits) {
         return {
           rateLimits: {
             limitId: "codex",
@@ -288,7 +299,8 @@ it.each([
     resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, Date.now()),
   ).toBe(extended ? now + 300_000 : retained ? now + 120_000 : undefined);
   expect(settled?.message).not.toContain("Next reset in");
-  if (scenario === "sparse timed notice followed by untimed credit depletion") {
+  if (depletedCredits) {
+    expect(settled?.turnReserveBlocked).toBe(reserveBlocked);
     expect(settled?.promptError).toHaveProperty("code", undefined);
     expect(settled?.message).not.toMatch(/Wait at least|does not report an exhausted limit/);
   }

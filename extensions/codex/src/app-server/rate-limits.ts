@@ -97,11 +97,27 @@ export type CodexAccountUsageSummary = {
   blockingReason?: string;
 };
 
+export function resolveCodexTurnReserveBlock(
+  values: ReadonlyArray<JsonValue | undefined>,
+  nowMs: number,
+) {
+  const snapshots = values.flatMap(collectCodexRateLimitSnapshots).filter(isReserveSnapshot);
+  const reserve = snapshots[0];
+  if (!reserve) {
+    return null;
+  }
+  // Newer measurements replace their own meter, including when they have no reset.
+  for (const key of LIMIT_WINDOW_KEYS) {
+    reserve[key] = snapshots.find((entry) => entry[key]?.usedPercent !== undefined)?.[key];
+  }
+  return selectSnapshotBlockingReset(reserve, nowMs) ? reserve : null;
+}
+
 export function formatCodexUsageLimitErrorMessage(params: {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
-  turnReserveRateLimits?: ReadonlyArray<JsonValue | undefined>;
+  turnReserveBlock?: RateLimitSnapshot | null;
   knownSpendControlReached?: boolean;
   rateLimitsAuthoritative?: boolean;
   minimumResetOnly?: boolean;
@@ -114,23 +130,10 @@ export function formatCodexUsageLimitErrorMessage(params: {
   const nowMs = params.nowMs ?? Date.now();
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
   let allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
-  if (params.turnReserveRateLimits !== undefined) {
+  if (params.turnReserveBlock !== undefined) {
     allSnapshots = allSnapshots.filter((snapshot) => !isReserveSnapshot(snapshot));
-    const reserveSnapshots = params.turnReserveRateLimits
-      .flatMap(collectCodexRateLimitSnapshots)
-      .filter(isReserveSnapshot);
-    const first = reserveSnapshots[0];
-    if (first) {
-      // Newer measurements replace their own meter, including when they have no reset.
-      const reserve = { ...first };
-      for (const key of LIMIT_WINDOW_KEYS) {
-        reserve[key] = reserveSnapshots.find((entry) => entry[key]?.usedPercent !== undefined)?.[
-          key
-        ];
-      }
-      if (selectSnapshotBlockingReset(reserve, nowMs)) {
-        allSnapshots.push(reserve);
-      }
+    if (params.turnReserveBlock) {
+      allSnapshots.push(params.turnReserveBlock);
     }
   }
   const spendControlReached = isCodexSpendControlReached(
@@ -172,7 +175,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
       : undefined;
   const nextReset =
     blockingReset ??
-    (params.turnReserveRateLimits === undefined &&
+    (params.turnReserveBlock === undefined &&
     !params.rateLimitsAuthoritative &&
     !spendControlReached &&
     ordinaryUsageAllowed === undefined &&

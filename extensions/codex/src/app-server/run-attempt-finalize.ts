@@ -230,8 +230,7 @@ export async function finalizeCodexAttempt(
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
-        observation: refreshedUsageLimitPromptError.rateLimitsForProfile,
-        promptError: refreshedUsageLimitPromptError.promptError,
+        failure: refreshedUsageLimitPromptError,
       });
       enrichedPromptError = refreshedUsageLimitPromptError.promptError;
     }

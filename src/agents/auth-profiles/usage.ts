@@ -19,6 +19,7 @@ import { sqlitePrimaryResultCode } from "../../infra/sqlite-error-diagnostics.js
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { isNativeAccountLimitFailure } from "../harness/errors.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
@@ -63,19 +64,6 @@ import {
 import { withAuthProfileUsage } from "./usage-write.js";
 
 const authProfileUsageLog = createSubsystemLogger("agent/embedded");
-// Only the exact native error for the same credential carries the account scope.
-const nativeAccountLimitFailures = new WeakMap<Error, string>();
-
-export function isNativeAccountLimitFailure(
-  error: unknown,
-  profileId: string | undefined,
-): boolean {
-  return (
-    profileId !== undefined &&
-    error instanceof Error &&
-    nativeAccountLimitFailures.get(error) === profileId
-  );
-}
 
 export {
   clearExpiredCooldowns,
@@ -608,7 +596,7 @@ export async function markAuthProfileFailure(params: {
   if (
     !profile ||
     profile.setup?.replacement ||
-    (reason === "rate_limit" && isNativeAccountLimitFailure(params.promptError, profileId)) ||
+    (reason === "rate_limit" && isNativeAccountLimitFailure(params.promptError)) ||
     isRetiredLocalCooldownReason(reason) ||
     isAuthCooldownBypassedForProvider(profile.provider, reason)
   ) {
@@ -662,12 +650,12 @@ export async function markAuthProfileFailure(params: {
   }
 }
 
-/** Applies native account-limit retry evidence and persists quota timing when known. */
+/** Persists observed native quota timing or clears a confirmed account hold. */
 export async function markAuthProfileBlockedUntil(params: {
   store: AuthProfileStore;
   profileId: string;
-  /** Null confirms account capacity. Undefined carries only an untimed account refusal. */
-  blockedUntil: number | null | undefined;
+  /** Null confirms account capacity. */
+  blockedUntil: number | null;
   source: AuthProfileBlockedSource;
   /** Untimestamped reports can only extend an active hold. */
   observedAt?: number;
@@ -675,8 +663,6 @@ export async function markAuthProfileBlockedUntil(params: {
   runId?: string;
   /** Supply only when the provider identifies this quota as belonging to the model. */
   modelId?: string;
-  /** Exact native account failure; required to carry an untimed refusal without a state write. */
-  accountLimitError?: Error;
   /** Partial account evidence can establish or extend, but cannot relax an account hold. */
   partialAccountQuota?: boolean;
 }): Promise<void> {
@@ -687,16 +673,8 @@ export async function markAuthProfileBlockedUntil(params: {
     !observedProfile ||
     observedAt === undefined ||
     (blockedUntil === null && (params.observedAt === undefined || modelId)) ||
-    (blockedUntil != null && !isFutureDateTimestampMs(blockedUntil))
+    (blockedUntil !== null && !isFutureDateTimestampMs(blockedUntil))
   ) {
-    return;
-  }
-
-  if (!modelId && blockedUntil !== null && params.accountLimitError) {
-    // An untimed refusal or lost quota write still does not make this a model throttle.
-    nativeAccountLimitFailures.set(params.accountLimitError, profileId);
-  }
-  if (blockedUntil === undefined) {
     return;
   }
 

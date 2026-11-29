@@ -26,6 +26,7 @@ import {
   resolveInlineProviderApiKeyUsageId as inlineUsageId,
 } from "./auth-profiles/usage.js";
 import { createRetryController } from "./embedded-agent-runner/run/failover-retry-controller.test-support.js";
+import { recordNativeAccountLimitFailure } from "./harness/errors.js";
 
 vi.mock("./cli-credentials.js", () => ({
   readCodexCliCredentialsCached: () => null,
@@ -61,7 +62,7 @@ function fixture(usageStats?: AuthProfileStore["usageStats"]) {
   return { store: loadStore(agentDir), agentDir };
 }
 
-it.each(["timed", "untimed"] as const)("isolates %s quota from model throttles", async (timing) => {
+it.each(["timed", "untimed", "native"])("does not retry %s quota", async (timing) => {
   const now = Date.now();
   const auth = fixture();
   const modelId = "chat";
@@ -75,14 +76,16 @@ it.each(["timed", "untimed"] as const)("isolates %s quota from model throttles",
     modelId,
     observedAt: now,
   };
-  await blockUntil({
-    ...auth,
-    profileId,
-    blockedUntil,
-    source: "codex_rate_limits",
-    observedAt: now,
-    accountLimitError,
-  });
+  recordNativeAccountLimitFailure(accountLimitError);
+  if (blockedUntil !== undefined) {
+    await blockUntil({
+      ...auth,
+      profileId,
+      blockedUntil,
+      source: "codex_rate_limits",
+      observedAt: now,
+    });
+  }
   const abort = new AbortController();
   const onRetry = vi.fn(() => abort.abort(new Error("settled account quota must not retry")));
   const controller = createRetryController({
@@ -91,7 +94,7 @@ it.each(["timed", "untimed"] as const)("isolates %s quota from model throttles",
     runtime: {
       profileFailureStore: auth.store,
       snapshot: () => ({
-        lastProfileId: profileId,
+        lastProfileId: timing === "native" ? undefined : profileId,
         pluginHarnessOwnsTransport: true,
         agentHarness: { id: "native" },
       }),

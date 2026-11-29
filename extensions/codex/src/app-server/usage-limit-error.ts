@@ -3,6 +3,7 @@ import {
   AgentHarnessRuntimeUpdateRequiredError,
   embeddedAgentLog,
   formatErrorMessage,
+  recordNativeAccountLimitFailure,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { markAuthProfileBlockedUntil } from "openclaw/plugin-sdk/agent-runtime";
@@ -33,6 +34,7 @@ import {
   readCodexAccountSnapshot,
   readCodexRateLimitReachedType,
   resolveCodexAccountUsageLimitResetAtMs,
+  resolveCodexTurnReserveBlock,
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
@@ -98,6 +100,7 @@ type CodexUsageLimitErrorResult = {
   message: string;
   promptError: Error;
   rateLimitsForProfile?: CodexRateLimitObservation;
+  turnReserveBlocked?: boolean;
 };
 
 // HTTP 429 alone is not subscription exhaustion and must not inherit its reset cooldown.
@@ -246,29 +249,34 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   params: EmbeddedRunAttemptParams;
   authProfileId?: string;
-  observation?: CodexRateLimitObservation;
-  promptError: Error;
+  failure: CodexUsageLimitErrorResult;
 }): Promise<void> {
-  const authProfileId = params.authProfileId?.trim();
-  if (!authProfileId || !params.params.authProfileStore || !params.observation) {
+  const { rateLimitsForProfile: observation, promptError, turnReserveBlocked } = params.failure;
+  if (!observation) {
     return;
   }
-  const settledReset = resolveObservedAccountReset(params.observation);
+  const settledReset = resolveObservedAccountReset(observation);
   const blockedUntil =
     settledReset ??
-    resolveObservedAccountReset(params.observation, "lower-bound") ??
-    (params.observation.confirmedAccountCapacity ? null : undefined);
-  if (blockedUntil === undefined) {
-    // Only a settled account read can establish this refusal. Keep the original turn code.
-    const cause = params.observation.fromAccountRead
-      ? readCodexAccountSnapshot(params.observation.value)?.rateLimitReachedType
-      : undefined;
-    if (
-      cause !== "workspace_owner_credits_depleted" &&
-      cause !== "workspace_member_credits_depleted"
-    ) {
-      return;
-    }
+    resolveObservedAccountReset(observation, "lower-bound") ??
+    (observation.confirmedAccountCapacity ? null : undefined);
+  const readCause = observation.fromAccountRead
+    ? readCodexAccountSnapshot(observation.value)?.rateLimitReachedType
+    : undefined;
+  // Ordinary credit depletion from a later read does not explain a separate Reserve failure.
+  // Carry the retry disposition even for a native-owned account with no profile to update.
+  if (
+    !turnReserveBlocked &&
+    (typeof blockedUntil === "number" ||
+      (blockedUntil === undefined &&
+        (readCause === "workspace_owner_credits_depleted" ||
+          readCause === "workspace_member_credits_depleted")))
+  ) {
+    recordNativeAccountLimitFailure(promptError);
+  }
+  const authProfileId = params.authProfileId?.trim();
+  if (blockedUntil === undefined || !authProfileId || !params.params.authProfileStore) {
+    return;
   }
   try {
     await markAuthProfileBlockedUntil({
@@ -276,13 +284,12 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       profileId: authProfileId,
       blockedUntil,
       source: "codex_rate_limits",
-      observedAt: params.observation.observedAt,
+      observedAt: observation.observedAt,
       agentDir: params.params.agentDir,
       runId: params.params.runId,
-      accountLimitError: blockedUntil === null ? undefined : params.promptError,
       partialAccountQuota:
         (typeof blockedUntil === "number" && settledReset === undefined) ||
-        !hasCompleteAccountCoverage(params.observation),
+        !hasCompleteAccountCoverage(observation),
     });
   } catch (error) {
     embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {
@@ -448,11 +455,13 @@ async function refreshCodexUsageLimitError(params: {
       ? { ...selected, minimumResetOnly: true as const }
       : selected;
   const reserve = readCodexTurnReserveNotification(latest, params.checkpoint);
+  const turnReserveBlock = resolveCodexTurnReserveBlock([reserve, params.source.rateLimits], now);
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
     rateLimits:
       settledObservation?.value ?? (params.checkpoint ? undefined : params.source.rateLimits),
-    turnReserveRateLimits: [reserve, params.source.rateLimits],
+    nowMs: now,
+    turnReserveBlock,
     knownSpendControlReached,
     rateLimitsAuthoritative: !keepInitial && confirmedCapacity === true,
     minimumResetOnly: settledObservation?.minimumResetOnly,
@@ -462,6 +471,7 @@ async function refreshCodexUsageLimitError(params: {
   }
   return {
     message,
+    turnReserveBlocked: turnReserveBlock !== null,
     promptError: new CodexUsageLimitPromptError(
       message,
       params.source.message,

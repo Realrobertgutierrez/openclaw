@@ -201,8 +201,7 @@ export async function startCodexAttemptTurn(
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
         authProfileId: startupAuthProfileId,
-        observation: startupFailure.rateLimitsForProfile,
-        promptError: startupFailure.promptError,
+        failure: startupFailure,
       });
       return {
         result: buildCodexTurnStartFailureResult({
