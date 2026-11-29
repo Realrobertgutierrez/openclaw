@@ -39,6 +39,7 @@ import { linkEmail } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { fingerprintCodexAuthAccess } from "./codex-auth-handoff.js";
 import {
   withCanonicalAuthProfileCredentialObserver,
   type CanonicalAuthProfileCredentialObservation,
@@ -50,10 +51,12 @@ import {
 } from "./oauth-native-provider.test-support.js";
 import { isOAuthRefreshFence, isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { resolveApiKeyForProfile } from "./oauth.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.js";
 import { withPersonalAuthProfileStore } from "./personal-store.js";
 import { writeAuthProfileJsonCell } from "./sqlite-json-write.js";
 import { inspectAuthProfileJsonCell } from "./sqlite-json.js";
 import type { OAuthCredential, UserModelAuthProfile } from "./types.js";
+import { settleNativeAuthProfileBilling, settleObservedAuthProfileQuota } from "./usage-quota.js";
 
 function nonattemptedRefresh() {
   return createOAuthRefreshError("Synthetic provider dispatch did not start", {
@@ -190,6 +193,53 @@ const it = baseIt.extend<
   replacement: async ({ state }, use) => use(state.replacement),
   replace: async ({ state }, use) => use(state.replace),
   readCurrent: async ({ profileId }, use) => use(await prepareCredentialReader(profileId)),
+});
+
+it("settles verified Codex rotation in personal SQLite despite legacy shared auth", async ({
+  owner,
+  credential,
+}) => {
+  expect(
+    (await resolveSharedAuthStoreOwnershipAsync(captureOpenClawStateWorkerContext())).location,
+  ).toBe("legacy-main");
+  const original = { ...credential, provider: "openai" };
+  const rotated = {
+    ...original,
+    access: "fixture-rotated-access",
+    refresh: "fixture-rotated-refresh",
+    expires: Date.now() + 3_600_000,
+  };
+  const { authProfileId: profileId } = connectUserModelAccount(account(owner.id, original));
+  const store = { version: 1, profiles: { [profileId]: original } };
+  const manager = managerWith({ refreshCredential: async () => rotated });
+  const refreshed = expectDefined(
+    await resolve(manager, profileId, original, { forceRefresh: true }),
+    "personal OAuth refresh result",
+  );
+  expect(refreshed.credential).toEqual(rotated);
+  const observedAt = Date.now();
+  const quotaUntil = observedAt + 120_000;
+  const admission = {
+    credential: original,
+    authHandoff: {
+      accessFingerprint: fingerprintCodexAuthAccess(refreshed.apiKey),
+      chatgptAccountId: expectDefined(original.accountId, "fixture ChatGPT account"),
+    },
+  };
+  await settleObservedAuthProfileQuota(
+    { store, profileId, source: "codex_rate_limits", observedAt, blockedUntil: quotaUntil },
+    admission,
+  );
+  await settleNativeAuthProfileBilling(
+    { store, profileId, observedAt, state: "depleted" },
+    admission,
+  );
+  const persisted = readUserModelAuthProfile(profileId);
+  expect(persisted?.usageStats).toMatchObject({
+    blockedUntil: quotaUntil,
+    blockedSource: "codex_rate_limits",
+    accountBillingUntil: expect.any(Number),
+  });
 });
 
 function setProfile(profileId: string, fields: Partial<UserModelAuthProfile>) {

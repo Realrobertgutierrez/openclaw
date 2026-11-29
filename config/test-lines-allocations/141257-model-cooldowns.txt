@@ -1,4 +1,4 @@
-# Issue #141257. Net +5292 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5342 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -36,4 +36,5 @@
 # guidance without reviving stale ordinary meters.
 # Cover legitimate peer refresh reuse, native provenance on public extensions,
 # and sparse Reserve observations with a stale exhausted sibling meter.
-4892
+# Personal OAuth settlement covers both holds while shared auth still uses legacy-main.
+4942

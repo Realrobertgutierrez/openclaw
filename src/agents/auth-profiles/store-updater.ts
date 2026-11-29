@@ -64,6 +64,8 @@ export function createAuthProfileStoreUpdater(
       store: AuthProfileStore,
       owner?: PreparedAuthProfileStoreOwner,
       sharedStore?: AuthProfileStore | null,
+      // Personal writes have no prepared shared-store owner.
+      personalDatabasePath?: string,
     ) => boolean;
   }): Promise<AuthProfileStore | null> {
     const agentDir = resolveRuntimeAuthProfileAgentDir(params.agentDir);
@@ -78,7 +80,7 @@ export function createAuthProfileStoreUpdater(
             (owner) =>
               owner.update((store) => {
                 params.assertCurrent?.();
-                const changed = params.updater(store);
+                const changed = params.updater(store, undefined, undefined, owner.databasePath);
                 params.assertCurrent?.();
                 return changed;
               }, params.assertCurrent),

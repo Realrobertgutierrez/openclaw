@@ -9,7 +9,6 @@ import {
   isCodexOAuthRotationOf,
   type CodexAuthHandoff,
 } from "./codex-auth-handoff.js";
-import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
 import {
   resolvePersistedAuthProfileOwnerAgentDirAsync,
@@ -26,7 +25,7 @@ export async function updateOwnedAuthProfileUsage(
   store: AuthProfileStore,
   profileId: string,
   update: Omit<Parameters<typeof updateAuthProfileStoreWithLock>[0], "updater"> & {
-    updater: (store: AuthProfileStore, ownerAgentDir?: string) => boolean;
+    updater: (store: AuthProfileStore, databasePath?: string) => boolean;
   },
 ) {
   // Inherited credentials exist only in the owner's SQLite store. A child lock
@@ -40,8 +39,8 @@ export async function updateOwnedAuthProfileUsage(
     ...update,
     profileId,
     agentDir: ownerAgentDir,
-    updater: (freshStore) => {
-      changed = update.updater(freshStore, ownerAgentDir);
+    updater: (freshStore, owner, _sharedStore, personalDatabasePath) => {
+      changed = update.updater(freshStore, owner?.databasePath ?? personalDatabasePath);
       return changed;
     },
   });
@@ -111,7 +110,7 @@ function matchesAdmittedQuotaCredential(
   persisted: AuthProfileCredential,
   handoff: CodexAuthHandoff | undefined,
   profileId: string,
-  ownerAgentDir?: string,
+  databasePath?: string,
 ): boolean {
   if (!handoff || selected.type !== "oauth") {
     return isSameQuotaCredential(selected, persisted);
@@ -124,8 +123,9 @@ function matchesAdmittedQuotaCredential(
     resolveOpenAICodexAuthIdentity(selected).accountId?.trim() === handoff.chatgptAccountId &&
     resolveOpenAICodexAuthIdentity(persisted).accountId?.trim() === handoff.chatgptAccountId &&
     fingerprintCodexAuthAccess(persisted.access.trim()) === handoff.accessFingerprint &&
+    databasePath !== undefined &&
     isCodexOAuthRotationOf(
-      resolveAuthProfileDatabasePath(ownerAgentDir ?? ""),
+      databasePath,
       profileId,
       fingerprintCodexAuthAccess(selected.access.trim()),
       handoff.accessFingerprint,
@@ -154,7 +154,7 @@ async function settleAuthProfileQuota(
     blockedUntil === null || (source === "codex_rate_limits" && params.observedAt !== undefined);
   const updated = await updateOwnedAuthProfileUsage(store, profileId, {
     agentDir,
-    updater: (freshStore, ownerAgentDir) => {
+    updater: (freshStore, databasePath) => {
       const profileLocal = freshStore.profiles[profileId];
       const now = asDateTimestampMs(Date.now());
       if (
@@ -166,7 +166,7 @@ async function settleAuthProfileQuota(
             profileLocal,
             admission?.authHandoff,
             profileId,
-            ownerAgentDir,
+            databasePath,
           )) ||
         now === undefined ||
         (typeof blockedUntil === "number" && blockedUntil <= now)
