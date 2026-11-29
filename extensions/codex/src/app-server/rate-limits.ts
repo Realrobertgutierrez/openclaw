@@ -97,12 +97,13 @@ export type CodexAccountUsageSummary = {
   blockingReason?: string;
 };
 
-export function resolveCodexTurnReserveBlock(values: ReadonlyArray<JsonValue | undefined>) {
+export function resolveCodexTurnReserveBlock(values: (JsonValue | undefined)[], canClear = true) {
   const snapshots = values.flatMap(collectCodexRateLimitSnapshots).filter(isReserveSnapshot);
-  const reserve = snapshots.reduceRight<RateLimitSnapshot | undefined>((older, current) => {
+  const reserve = snapshots.reduceRight<RateLimitSnapshot | undefined>((older, current, index) => {
     // A new typed refusal cuts off older meters. A sparse update cannot retire it.
     if (older && !current.rateLimitReachedType) {
       if (
+        (index === 0 && !canClear) ||
         (current.primary?.usedPercent ?? 100) >= 100 ||
         (current.secondary?.usedPercent ?? 100) >= 100
       ) {

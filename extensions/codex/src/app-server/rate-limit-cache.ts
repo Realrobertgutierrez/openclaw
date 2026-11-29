@@ -53,6 +53,7 @@ type CodexRateLimitCacheState = {
   reserveEvidence?: Partial<
     Record<LimitWindowKey | "rateLimitReachedType", { value: JsonValue; order: number }>
   >;
+  reserveRecoveryOrder?: number;
   spendControlReached?: boolean;
   spendControlOrder?: number;
   accountRefusalNotice?: { order: number; code?: string };
@@ -350,11 +351,17 @@ export function rememberCodexRateLimitsRead(
       settled.fromAccountRead &&
       settled.spendControlReached !== true &&
       !isUntimedCodexRateLimitCause(settledCause) &&
-      isOrdinaryReadRefusal(settled.value, settledCause) &&
-      readCodexAccountWindows(settled.value).every(({ window }) => window.usedPercent === undefined)
+      isOrdinaryReadRefusal(settled.value, settledCause)
     ) {
+      const measured = Object.fromEntries(
+        readCodexAccountWindows(settled.value).flatMap(({ key, window }) =>
+          window.usedPercent === undefined ? [] : [[key, encodeCodexAccountMeter(window)]],
+        ),
+      );
       const timed = Object.entries(accountMeters ?? {}).flatMap(([key, meter]) =>
-        meter.order === checkpoint.order && (meter.exhausted?.resetAt ?? 0) > receivedAt
+        !Object.hasOwn(measured, key) &&
+        meter.order === checkpoint.order &&
+        (meter.exhausted?.resetAt ?? 0) > receivedAt
           ? [[key, meter.value] as const]
           : [],
       );
@@ -362,7 +369,10 @@ export function rememberCodexRateLimitsRead(
         // The denial owns the refusal; only the original read dates its uncontradicted timing.
         return {
           ...settled,
-          value: projectCodexAccountWindows(settled.value, Object.fromEntries(timed)),
+          value: projectCodexAccountWindows(settled.value, {
+            ...measured,
+            ...Object.fromEntries(timed),
+          }),
           observedAt: checkpoint.requestedAt,
           minimumResetOnly: true,
         };
@@ -427,6 +437,7 @@ export function rememberCodexRateLimitsRead(
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     accountMeters,
     reserveEvidence: currentState?.reserveEvidence,
+    reserveRecoveryOrder: currentState?.reserveRecoveryOrder,
     accountRefusalNotice: currentState?.accountRefusalNotice,
     accountRefusalReadOrder,
     spendControlReached,
@@ -519,20 +530,26 @@ export function mergeCodexRateLimitsUpdate(
       ? recordAccountMeters(currentState?.accountMeters, observation)
       : currentState?.accountMeters;
   let reserveEvidence: CodexRateLimitCacheState["reserveEvidence"];
+  let reserveRecoveryOrder = currentState?.reserveRecoveryOrder;
   if (limitId === "gpt-reserve") {
     let healthyMeters = 0;
     for (const { key, window } of readCodexReserveWindows(observation.value)) {
       if (window.usedPercent !== undefined) {
         healthyMeters += Number(window.usedPercent < 100);
+        if (window.usedPercent >= 100) {
+          reserveRecoveryOrder = undefined;
+        }
         const evidence = (reserveEvidence ??= { ...currentState?.reserveEvidence });
         evidence[key] = { value: update[key] ?? null, order };
       }
     }
     if (update.rateLimitReachedType === "rate_limit_reached") {
+      reserveRecoveryOrder = undefined;
       reserveEvidence ??= { ...currentState?.reserveEvidence };
       reserveEvidence.rateLimitReachedType = { value: update.rateLimitReachedType, order };
     } else if (update.rateLimitReachedType == null && healthyMeters === 2) {
       // Only a complete healthy Reserve notice retires its earlier typed refusal.
+      reserveRecoveryOrder = order;
       delete reserveEvidence?.rateLimitReachedType;
     }
   }
@@ -547,6 +564,7 @@ export function mergeCodexRateLimitsUpdate(
     accountLowerBounds,
     accountMeters,
     reserveEvidence: reserveEvidence ?? currentState?.reserveEvidence,
+    reserveRecoveryOrder,
     accountRefusalNotice:
       limitId !== "codex"
         ? currentState?.accountRefusalNotice

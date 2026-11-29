@@ -92,6 +92,7 @@ it.each([
   "explicit denial",
   "typed meterless denial",
   "typed meterless denial with older timing",
+  "typed denial with a healthy sibling and older timing",
   "explicit allowance",
   "typed billing cause",
   "typed billing notice",
@@ -110,6 +111,7 @@ it.each([
   };
   const held = Promise.withResolvers<typeof capacity>();
   const denial = qualifier.includes("denial");
+  const healthySibling = qualifier.includes("healthy sibling");
   const olderTiming = qualifier.endsWith("older timing");
   const allowance = qualifier === "explicit allowance";
   const spendingCap = qualifier === "spending cap behind billing notice";
@@ -128,7 +130,7 @@ it.each([
             limitId: "codex",
             rateLimitReachedType: "rate_limit_reached",
             primary: null,
-            secondary: null,
+            secondary: healthySibling ? { usedPercent: 35 } : null,
           },
         }
     : qualifier === "untimed exhaustion"
@@ -233,6 +235,55 @@ it.each([
     ]);
   }
 });
+
+it.each(["split notices", "complete notice"] as const)(
+  "only retires an inline Reserve refusal on complete recovery: %s",
+  async (scenario) => {
+    const identity = {} as CodexAppServerClient;
+    const notice = (meters: {
+      primary?: { usedPercent: number };
+      secondary?: { usedPercent: number };
+    }) =>
+      mergeCodexRateLimitsUpdate(identity, { rateLimits: { limitId: "gpt-reserve", ...meters } });
+    const client = Object.assign(identity, {
+      request: vi.fn(async () => {
+        const primary = { usedPercent: 20 };
+        const secondary = { usedPercent: 35 };
+        if (scenario === "split notices") {
+          notice({ primary });
+          notice({ secondary });
+        } else {
+          notice({ primary, secondary });
+        }
+        return {
+          rateLimits: {
+            limitId: "codex",
+            rateLimitReachedType: "workspace_owner_credits_depleted",
+          },
+        };
+      }),
+    });
+    const refusal = { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" };
+    const result = await resolveCodexTurnStartError({
+      client,
+      model: "chat",
+      rateLimitsBeforeTurnStart: captureCodexRateLimitCheckpoint(),
+      error: new CodexAppServerRpcError(
+        {
+          code: -32603,
+          message: "Try again in 1 second.",
+          data: {
+            codexErrorInfo: "usageLimitExceeded",
+            rateLimits: { rateLimits: refusal },
+          },
+        },
+        "turn/start",
+      ),
+    });
+    expect(result?.promptError).toMatchObject({ code: "rate_limit_reached" });
+    expect(result?.turnReserveBlocked).toBe(scenario === "split notices");
+  },
+);
 
 it.each([
   "untimed exhaustion",

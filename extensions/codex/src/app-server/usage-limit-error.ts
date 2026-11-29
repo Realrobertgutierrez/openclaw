@@ -467,10 +467,10 @@ async function refreshCodexUsageLimitError(params: {
       ? { ...selected, minimumResetOnly: true as const }
       : selected;
   const turnReserveBlock = reserveRefused
-    ? resolveCodexTurnReserveBlock([
-        readCodexTurnReserveNotification(latest, params.checkpoint),
-        ...initialReserve,
-      ])
+    ? resolveCodexTurnReserveBlock(
+        [readCodexTurnReserveNotification(latest, params.checkpoint), ...initialReserve],
+        (latest?.reserveRecoveryOrder ?? 0) > (params.checkpoint?.order ?? Infinity),
+      )
     : null;
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
