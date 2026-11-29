@@ -312,6 +312,12 @@ export function reduceAuthProfileQuota(params: {
     return undefined;
   }
   if (blockedUntil === undefined) {
+    if (
+      existing.disabledReason === "auth_permanent" &&
+      isActiveUnusableWindow(existing.disabledUntil, now)
+    ) {
+      return undefined;
+    }
     return {
       ...computeNextProfileUsageStats({ existing, now, observedAt, reason: "billing" }),
       disabledSource: source,

@@ -337,6 +337,21 @@ it("keeps confirmed ordinary billing after a successful turn and avoids duplicat
   expect(isProfileInCooldown(settled, profileId, failure.disabledUntil, "sibling")).toBe(false);
 });
 
+it("does not relabel an active permanent-auth disable as ordinary billing", async () => {
+  const now = Date.now();
+  const disabled = { disabledReason: "auth_permanent", disabledUntil: now + 120_000 } as const;
+  const auth = fixture({ [profileId]: disabled });
+  await blockUntil({
+    ...auth,
+    profileId,
+    source: "codex_rate_limits",
+    accountBillingDepleted: true,
+    observedAt: now,
+  });
+  clearRuntimeAuthProfileStoreSnapshots();
+  expect(loadStore(auth.agentDir).usageStats?.[profileId]).toEqual(disabled);
+});
+
 describe("provider-driven rate-limit cooldowns", () => {
   const model = "claude-test";
   const hour = 60 * 60_000;
