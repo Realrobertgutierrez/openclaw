@@ -367,6 +367,58 @@ it("does not relabel an active permanent-auth disable as ordinary billing", asyn
   expect(loadStore(auth.agentDir).usageStats?.[profileId]).toEqual(disabled);
 });
 
+it.each(["legacy", "generic", "generic after native"])(
+  "does not clear an independent %s billing disable on native allowance",
+  async (origin) => {
+    const now = Date.now();
+    using _ = vi.spyOn(Date, "now").mockReturnValue(now);
+    const auth = fixture(
+      origin === "legacy"
+        ? {
+            [profileId]: {
+              disabledReason: "billing",
+              disabledUntil: now + 120_000,
+              lastFailureAt: now - 1,
+              errorCount: 2,
+              failureCounts: { billing: 2 },
+            },
+          }
+        : undefined,
+    );
+    const settle = (accountBilling: "depleted" | "allowed", observedAt: number) =>
+      blockUntil({
+        ...auth,
+        store: loadStore(auth.agentDir),
+        profileId,
+        source: "codex_rate_limits",
+        accountBilling,
+        observedAt,
+      });
+    if (origin === "generic after native") {
+      await settle("depleted", now - 1);
+    }
+    if (origin !== "legacy") {
+      await markFailure({ ...auth, profileId, reason: "billing" });
+    }
+    const before = loadStore(auth.agentDir).usageStats?.[profileId];
+    assert(before?.disabledUntil !== undefined);
+    expect(before.disabledReason).toBe("billing");
+    const { disabledUntil, disabledReason, errorCount, failureCounts } = before;
+    await settle("depleted", now);
+    await settle("allowed", now + 1);
+    clearRuntimeAuthProfileStoreSnapshots();
+    const reloaded = loadStore(auth.agentDir);
+    expect(reloaded.usageStats?.[profileId]).toMatchObject({
+      disabledUntil,
+      disabledReason,
+      errorCount,
+      failureCounts,
+    });
+    expect(reloaded.usageStats?.[profileId]?.disabledSource).toBeUndefined();
+    expect(isProfileInCooldown(reloaded, profileId, disabledUntil - 1, "sibling")).toBe(true);
+  },
+);
+
 describe("provider-driven rate-limit cooldowns", () => {
   const model = "claude-test";
   const hour = 60 * 60_000;

@@ -332,6 +332,14 @@ export function reduceAuthProfileQuota(params: {
     ) {
       return undefined;
     }
+    if (
+      existing.disabledReason === "billing" &&
+      !nativeBilling &&
+      isActiveUnusableWindow(existing.disabledUntil, now)
+    ) {
+      // The native read does not own the existing provider's billing disable.
+      return { ...existing, lastAccountBillingAt: observedAt };
+    }
     return {
       ...computeNextProfileUsageStats({ existing, now, observedAt, reason: "billing" }),
       disabledSource: source,

@@ -555,6 +555,7 @@ export class AgentHarnessProjectionSettlement<
 
 /** Production-private attempt lifecycle mechanics for official harness plugins. */
 export { buildCurrentInboundPrompt } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+export { recordNativeRateLimitFailure } from "../agents/harness/errors.js";
 
 export {
   NativeToolOutputAccumulator,
