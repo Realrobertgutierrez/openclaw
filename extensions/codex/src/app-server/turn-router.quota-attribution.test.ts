@@ -1,7 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { captureCodexRateLimitCheckpoint, mergeCodexRateLimitsUpdate } from "./rate-limit-cache.js";
 import { useRouterHarness } from "./turn-router.fixture.test-support.js";
-import { readCodexTurnRateLimits } from "./usage-limit-error.js";
+import {
+  readCodexTurnRateLimits,
+  refreshCodexUsageLimitPromptError,
+  resolveCodexPromptError,
+} from "./usage-limit-error.js";
 
 const createHarness = useRouterHarness();
 const reserve = { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" };
@@ -47,5 +51,66 @@ it.each([
     expect(onNotification.mock.calls[0]?.[0].rateLimitsAtFailure).toEqual(
       peerState === "no peer" ? { rateLimits } : undefined,
     );
+  },
+);
+
+it.each([false, true])(
+  "settles streamed Reserve recovery with a late peer: %s",
+  async (latePeer) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const harness = createHarness();
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    const onNotification = vi.fn();
+    const own = harness.reserve({
+      onNotification,
+      readFailureRateLimits: () =>
+        readCodexTurnRateLimits(harness.client, checkpoint, own.overlappedNativeTurn),
+    });
+    own.armTurn();
+    await own.bindTurn("turn-1");
+    const expires = now / 1_000 + 2;
+    mergeCodexRateLimitsUpdate(harness.client, {
+      rateLimits: { ...reserve, primary: { usedPercent: 100, resetsAt: expires } },
+    });
+    const cause = { message: "Usage limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+    harness.turn("turn/completed", {
+      turn: { id: "turn-1", status: "failed", items: [], error: cause },
+    });
+    await own.drain();
+    const promptError = resolveCodexPromptError(
+      { ...cause, rateLimits: onNotification.mock.calls[0]?.[0].rateLimitsAtFailure },
+      { model: "chat" },
+    );
+    const ordinary = {
+      limitId: "codex",
+      primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 },
+      secondary: { usedPercent: 25 },
+    };
+    vi.spyOn(harness.client, "request").mockImplementationOnce(async () => {
+      const peer = latePeer ? harness.router.reserveThread({ threadId: "thread-2" }) : undefined;
+      peer?.armTurn();
+      mergeCodexRateLimitsUpdate(harness.client, {
+        rateLimits: {
+          limitId: "gpt-reserve",
+          primary: { usedPercent: 20 },
+          secondary: { usedPercent: 25 },
+        },
+      });
+      peer?.release();
+      return { rateLimits: ordinary };
+    });
+    const settled = await refreshCodexUsageLimitPromptError({
+      client: harness.client,
+      promptError,
+      checkpoint,
+      turnRoute: own,
+    });
+    expect(settled?.promptError).toMatchObject({ status: 429, code: reserve.rateLimitReachedType });
+    expect(settled?.rateLimitsForProfile?.value).toMatchObject({ rateLimits: ordinary });
+    expect(settled?.turnReserveBlocked).toBe(latePeer);
+    if (latePeer) {
+      expect(settled?.message).toContain("2 seconds");
+    }
   },
 );

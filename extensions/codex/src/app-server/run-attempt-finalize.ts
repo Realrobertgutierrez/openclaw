@@ -223,6 +223,7 @@ export async function finalizeCodexAttempt(
       client: resourceState.client,
       promptError: enrichedPromptError,
       checkpoint: state.rateLimitsBeforeLastTurnStart,
+      turnRoute: resourceState.turnRoute,
       timeoutMs: appServer.requestTimeoutMs,
       signal: runAbortController.signal,
     });

@@ -47,6 +47,7 @@ import {
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
+import type { CodexThreadRouteReservation } from "./turn-router.types.js";
 
 /** The running Codex and who owns updating it, captured from the client that ran the turn. */
 export type CodexRuntimeUpdateFacts = {
@@ -101,7 +102,6 @@ type CodexUsageLimitErrorSource = {
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   reserveNotice?: JsonValue;
-  overlappedNativeTurn?: boolean;
   turnStartReceipt?: CodexTurnRateLimitCheckpoint;
   // A captured absence is also authoritative; account refresh only updates guidance and quota.
   nativeRateLimitReachedType: string | undefined;
@@ -357,7 +357,7 @@ export async function resolveCodexTurnStartError(params: {
   error: unknown;
   errorNotification?: CodexServerNotification;
   rateLimitsBeforeTurnStart?: CodexTurnRateLimitCheckpoint;
-  overlappedNativeTurn?: boolean;
+  turnRoute?: Pick<CodexThreadRouteReservation, "overlappedNativeTurn">;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
@@ -366,7 +366,7 @@ export async function resolveCodexTurnStartError(params: {
     params.error,
     params.errorNotification,
     params.rateLimitsBeforeTurnStart,
-    params.overlappedNativeTurn,
+    params.turnRoute?.overlappedNativeTurn,
   );
   const usageLimit = await refreshCodexUsageLimitError({
     ...params,
@@ -389,6 +389,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
   client: CodexAppServerClient;
   promptError: unknown;
   checkpoint?: CodexTurnRateLimitCheckpoint;
+  turnRoute?: Pick<CodexThreadRouteReservation, "overlappedNativeTurn">;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
@@ -411,6 +412,7 @@ async function refreshCodexUsageLimitError(params: {
   client: CodexAppServerClient;
   source: CodexUsageLimitErrorSource;
   checkpoint?: CodexTurnRateLimitCheckpoint;
+  turnRoute?: Pick<CodexThreadRouteReservation, "overlappedNativeTurn">;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
@@ -490,7 +492,7 @@ async function refreshCodexUsageLimitError(params: {
   const reserveCheckpoint =
     (inlineReserveRefusal ? params.source.turnStartReceipt : undefined) ?? params.checkpoint;
   const turnReserveBlock =
-    reserveRefused && !params.source.overlappedNativeTurn
+    reserveRefused && !params.turnRoute?.overlappedNativeTurn
       ? resolveCodexTurnReserveBlock(
           [readCodexTurnReserveNotification(latest, reserveCheckpoint), ...initialReserve],
           (latest?.reserveRecoveryOrder ?? 0) > (reserveCheckpoint?.order ?? Infinity),
@@ -694,7 +696,6 @@ function readCodexTurnStartUsageLimitErrorSource(
     nativeRateLimitReachedType,
     rateLimits: errorPayload.rateLimits,
     reserveNotice,
-    overlappedNativeTurn,
     turnStartReceipt: error instanceof CodexAppServerRpcError ? error.turnStartReceipt : undefined,
     rateLimitsForProfile: newerAccount
       ? {

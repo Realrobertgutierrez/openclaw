@@ -316,13 +316,16 @@ class ClientTurnRouter {
     route.overlappedNativeTurn = false;
     // Account notices have no thread ID. Keep ambiguity even if the sibling settles first.
     for (const peer of this.routes.values()) {
+      if (peer === route || peer.gate === "open") {
+        continue;
+      }
+      // A completed turn can still be settling its quota read until it releases the route.
+      peer.overlappedNativeTurn = true;
       if (
-        peer !== route &&
-        peer.gate !== "open" &&
         !peer.observedNativeTurn?.completed &&
         !(peer.turnId && peer.completedNativeTurnIds.has(peer.turnId))
       ) {
-        route.overlappedNativeTurn = peer.overlappedNativeTurn = true;
+        route.overlappedNativeTurn = true;
       }
     }
     route.ignoredTurnNotificationKeys.clear();
