@@ -1,4 +1,4 @@
-# Issue #141257. Net +4574 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +4612 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -18,4 +18,6 @@
 # allowance updates plan and credits without changing measured usage or its age.
 # Delayed allowance cannot overwrite newer displayed credits; an inline startup
 # meter still appears in selected-account usage after a meterless allowance.
-4174
+# Startup coverage includes bare, enveloped and keyed payloads. A late measured
+# reply can contribute meters without replacing newer allowance metadata.
+4212

@@ -1,6 +1,9 @@
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
+  collectCodexRateLimitRows,
   collectCodexRateLimitSnapshots,
+  isCodexLimitSnapshot,
+  isRateLimitSnapshot,
   readOrdinaryUsageAllowed,
   resolveCodexRateLimitId,
   snapshotHasDisplayableData,
@@ -40,10 +43,15 @@ export function projectCodexAccountReadDisplay(
       accountDisplayOrder: Math.max(accountDisplayOrder, order),
     };
   }
+  const measured = newer ? mergeAccountReadForDisplay(reply, newer.value, newer.reserve) : reply;
   return {
-    value: newer ? mergeAccountReadForDisplay(reply, newer.value, newer.reserve) : reply,
+    // An older read can still contribute meters; keep the newer metadata independently.
+    value:
+      value !== undefined && order < accountDisplayOrder
+        ? mergeCodexAccountDisplayMetadata(measured, value)
+        : measured,
     updatedAtMs: receivedAt,
-    accountDisplayOrder: readOrdinaryRateLimitRow(reply)
+    accountDisplayOrder: readCodexAccountRateLimitRow(reply)
       ? Math.max(accountDisplayOrder, order)
       : accountDisplayOrder,
   };
@@ -53,7 +61,7 @@ export function projectCodexInlineAccountDisplay(
   current: CodexUsageDisplay | undefined,
   observation: { value: JsonValue; order: number; observedAt: number },
 ): CodexUsageDisplay | undefined {
-  const row = readOrdinaryRateLimitRow(observation.value);
+  const row = readCodexAccountRateLimitRow(observation.value);
   if (!row || (current?.accountDisplayOrder ?? 0) >= observation.order) {
     return undefined;
   }
@@ -70,7 +78,7 @@ export function mergeRateLimitUpdate(
   limitId: string,
   ordinaryObservation: boolean,
 ): JsonObject {
-  const currentEnvelope = isJsonObject(current) ? current : undefined;
+  const currentEnvelope = asCodexRateLimitEnvelope(current);
   const currentPrimary = readObjectField(currentEnvelope, "rateLimits");
   const currentByLimitId = readObjectField(currentEnvelope, "rateLimitsByLimitId");
   const currentPrimaryLimitId = currentPrimary
@@ -116,16 +124,16 @@ function mergeAccountReadForDisplay(
   newer: JsonValue,
   reserve: JsonObject | undefined,
 ): JsonValue {
-  const envelope = isJsonObject(read) ? read : undefined;
-  const notice = readObjectField(isJsonObject(newer) ? newer : undefined, "rateLimits");
+  const envelope = asCodexRateLimitEnvelope(read);
+  const notice = readCodexAccountRateLimitRow(newer);
   const allowance = readOrdinaryUsageAllowed(newer);
   if (!envelope) {
     return read;
   }
-  if (!notice || resolveCodexRateLimitId(notice) !== "codex") {
+  if (!notice) {
     return allowance === undefined ? read : { ...envelope, ordinaryUsageAllowed: allowance };
   }
-  const prior = readOrdinaryRateLimitRow(envelope);
+  const prior = readCodexAccountRateLimitRow(envelope);
   // Keep the read’s independent meters for display without giving them settlement authority.
   const readWithReserve = reserve
     ? mergeRateLimitUpdate(read, reserve, "gpt-reserve", false)
@@ -145,8 +153,8 @@ function mergeAccountReadForDisplay(
 }
 
 function mergeCodexAccountDisplayMetadata(current: JsonValue, read: JsonValue): JsonValue {
-  const prior = readOrdinaryRateLimitRow(current);
-  const fresh = readOrdinaryRateLimitRow(read);
+  const prior = readCodexAccountRateLimitRow(current);
+  const fresh = readCodexAccountRateLimitRow(read);
   if (!fresh) {
     return current;
   }
@@ -159,11 +167,22 @@ function mergeCodexAccountDisplayMetadata(current: JsonValue, read: JsonValue): 
   return mergeRateLimitUpdate(current, update, "codex", false);
 }
 
-function readOrdinaryRateLimitRow(value: JsonValue): JsonObject | undefined {
-  const envelope = isJsonObject(value) ? value : undefined;
-  const primary = readObjectField(envelope, "rateLimits");
-  const bucket = readObjectField(readObjectField(envelope, "rateLimitsByLimitId"), "codex");
-  return [bucket, primary].find((row) => row && resolveCodexRateLimitId(row) === "codex");
+function readCodexAccountRateLimitRow(value: JsonValue): JsonObject | undefined {
+  return collectCodexRateLimitRows(value).find(isCodexLimitSnapshot);
+}
+
+function asCodexRateLimitEnvelope(value: JsonValue | undefined): JsonObject | undefined {
+  if (!isJsonObject(value)) {
+    return undefined;
+  }
+  if (!isRateLimitSnapshot(value)) {
+    return value;
+  }
+  const allowance = readOrdinaryUsageAllowed(value);
+  return {
+    rateLimits: value,
+    ...(allowance === undefined ? {} : { ordinaryUsageAllowed: allowance }),
+  };
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {

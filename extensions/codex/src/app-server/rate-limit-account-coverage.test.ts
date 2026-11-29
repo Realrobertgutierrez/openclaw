@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
+import type { JsonObject } from "./protocol.js";
 import {
   captureCodexRateLimitCheckpoint,
   mergeCodexRateLimitsUpdate,
@@ -166,50 +167,87 @@ it("does not replace newer displayed credit details with an older meterless allo
   });
 });
 
-it("projects the cold startup refusal meters after a meterless allowance", async () => {
-  const now = 1_900_000_000_000;
-  vi.spyOn(Date, "now").mockReturnValue(now);
-  const client = {
-    request: vi.fn().mockResolvedValue({
-      ordinaryUsageAllowed: true,
-      rateLimits: { limitId: "codex", planType: "pro", credits: { balance: "8" } },
-    }),
-  } as unknown as CodexAppServerClient;
-  const checkpoint = captureCodexRateLimitCheckpoint();
-  const result = await resolveCodexTurnStartError({
-    client,
-    model: "chat",
-    rateLimitsBeforeTurnStart: checkpoint,
-    error: new CodexAppServerRpcError(
-      {
-        code: -32603,
-        message: "Usage limit reached.",
-        data: {
-          codexErrorInfo: "usageLimitExceeded",
-          rateLimits: {
-            rateLimits: {
-              limitId: "codex",
-              rateLimitReachedType: "rate_limit_reached",
-              primary: { usedPercent: 100, resetsAt: now / 1000 + 300 },
-              secondary: { usedPercent: 35 },
-            },
-          },
-        },
-      },
-      "turn/start",
-    ),
+it("keeps newer allowance metadata when an older reply contributes measured windows", () => {
+  const client = {} as CodexAppServerClient;
+  const ordinary = {
+    limitId: "codex",
+    primary: { usedPercent: 10 },
+    secondary: { usedPercent: 25 },
+  };
+  rememberCodexRateLimitsRead(client, { rateLimits: ordinary });
+  const pending = captureCodexRateLimitCheckpoint();
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: true,
+    rateLimits: { limitId: "codex", credits: { balance: "8" } },
   });
-  expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
-  expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
-    now + 300_000,
+  rememberCodexRateLimitsRead(
+    client,
+    {
+      rateLimits: {
+        ...ordinary,
+        primary: { usedPercent: 20 },
+        secondary: { usedPercent: 35 },
+        credits: { balance: "2" },
+      },
+    },
+    pending,
   );
   const value = readRecentCodexRateLimitState(client)?.value;
   expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
-    windows: [{ usedPercent: 100, resetAt: now + 300_000 }, { usedPercent: 35 }],
-    plan: "pro",
+    windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
     billing: [{ type: "balance", amount: 8, unit: "credits" }],
   });
 });
+
+it.each(["enveloped", "bare", "keyed"] as const)(
+  "projects %s cold startup refusal meters after a meterless allowance",
+  async (shape) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const client = {
+      request: vi.fn().mockResolvedValue({
+        ordinaryUsageAllowed: true,
+        rateLimits: { limitId: "codex", planType: "pro", credits: { balance: "8" } },
+      }),
+    } as unknown as CodexAppServerClient;
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    const ordinary = {
+      limitId: "codex",
+      rateLimitReachedType: "rate_limit_reached",
+      primary: { usedPercent: 100, resetsAt: now / 1000 + 300 },
+      secondary: { usedPercent: 35 },
+    };
+    const rateLimits: JsonObject =
+      shape === "bare"
+        ? ordinary
+        : shape === "keyed"
+          ? { rateLimitsByLimitId: { codex: ordinary } }
+          : { rateLimits: ordinary };
+    const result = await resolveCodexTurnStartError({
+      client,
+      model: "chat",
+      rateLimitsBeforeTurnStart: checkpoint,
+      error: new CodexAppServerRpcError(
+        {
+          code: -32603,
+          message: "Usage limit reached.",
+          data: { codexErrorInfo: "usageLimitExceeded", rateLimits },
+        },
+        "turn/start",
+      ),
+    });
+    expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+    expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
+      now + 300_000,
+    );
+    const value = readRecentCodexRateLimitState(client)?.value;
+    expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+      windows: [{ usedPercent: 100, resetAt: now + 300_000 }, { usedPercent: 35 }],
+      plan: "pro",
+      billing: [{ type: "balance", amount: 8, unit: "credits" }],
+    });
+  },
+);
 
 it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"] as const)(
   "keeps startup and streamed refusal scope in receipt order: %s",

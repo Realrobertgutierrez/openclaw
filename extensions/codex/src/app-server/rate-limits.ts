@@ -441,15 +441,20 @@ function summarizeRateLimitSnapshot(
 }
 
 export function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
+  return collectCodexRateLimitRows(value).map((row) => rateLimitSnapshotSchema.parse(row));
+}
+
+/** Locates bare, enveloped, and keyed rows before decoding optional fields. */
+export function collectCodexRateLimitRows(value: unknown): JsonObject[] {
   if (!isJsonObject(value)) {
     return [];
   }
   if (isRateLimitSnapshot(value)) {
-    return [rateLimitSnapshotSchema.parse(value)];
+    return [value];
   }
   const primary =
     isJsonObject(value.rateLimits) && isRateLimitSnapshot(value.rateLimits)
-      ? rateLimitSnapshotSchema.parse(value.rateLimits)
+      ? value.rateLimits
       : undefined;
   const byLimitId = value.rateLimitsByLimitId;
   if (isJsonObject(byLimitId)) {
@@ -458,8 +463,7 @@ export function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapsho
       if (!isJsonObject(raw) || !isRateLimitSnapshot(raw)) {
         return [];
       }
-      const snapshot = rateLimitSnapshotSchema.parse(raw);
-      return [{ ...snapshot, limitId: snapshot.limitId ?? key }];
+      return [{ ...raw, limitId: normalizeOptionalString(raw.limitId) ?? key }];
     });
     // The app server can key a name-only Reserve meter as "codex", losing the
     // ordinary bucket in the map while still returning it at the top level.
@@ -493,7 +497,7 @@ function sortedRateLimitKeys(keys: string[]): string[] {
   });
 }
 
-function isRateLimitSnapshot(value: JsonObject): boolean {
+export function isRateLimitSnapshot(value: JsonObject): boolean {
   return (
     isJsonObject(value.primary) ||
     isJsonObject(value.secondary) ||
@@ -565,7 +569,7 @@ function snapshotHasLimitBlock(snapshot: RateLimitSnapshot): boolean {
   );
 }
 
-function isCodexLimitSnapshot(snapshot: RateLimitSnapshot): boolean {
+export function isCodexLimitSnapshot(snapshot: RateLimitSnapshot | JsonObject): boolean {
   return resolveCodexRateLimitId(snapshot) === CODEX_LIMIT_ID;
 }
 
