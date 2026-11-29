@@ -13,7 +13,7 @@ export function hasWeeklyResetGap(primaryResetMs: number | undefined, secondaryR
 }
 
 const CODEX_RETRY_ADVICE =
-  /\b(?:please\s+)?try again\s+((?:(?:at|in)\s+[^.!?\n]+|tomorrow\b[^.!?\n]*))(?:[.!?]|$)/iu;
+  /\b(?:please\s+)?try again\s+((?:at|in)\s+(?:[^.!?\n]|\.(?=\d))+|tomorrow\b(?:[^.!?\n]|\.(?=\d))*)(?:[.!?]|$)/iu;
 
 export function extractCodexRetryHint(message: string | undefined): string | undefined {
   return message?.match(CODEX_RETRY_ADVICE)?.[1]?.trim();

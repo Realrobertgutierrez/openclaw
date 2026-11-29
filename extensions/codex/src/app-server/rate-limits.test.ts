@@ -148,7 +148,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     {
       name: "preserves the native explanation while replacing stale retry guidance",
       options: {
-        message: "Quota exceeded. Check your plan and billing details. Try again in 30 seconds.",
+        message: "Quota exceeded. Check your plan and billing details. Please try again in 6.5s.",
         rateLimits: {
           rateLimits: bucket({
             primary: window(100, nowSeconds + 300),
@@ -158,7 +158,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         nowMs,
       },
       expected: /Quota exceeded\. Check your plan and billing details\..*Wait at least 5 minutes/,
-      rejected: /30 seconds/,
+      rejected: /Try again|5s\./i,
     },
     {
       name: "does not borrow a sibling bucket's reset",
