@@ -901,64 +901,6 @@ it.each([
   expect(result?.promptError).toMatchObject({ status: 429, code: "rate_limit_reached" });
 });
 
-it("does not treat the raw cache as streamed retry guidance", async () => {
-  const now = 1_900_000_000_000;
-  vi.spyOn(Date, "now").mockReturnValue(now);
-  const client = Object.assign(clientIdentity(), {
-    request: vi.fn().mockResolvedValue({
-      ordinaryUsageAllowed: true,
-      rateLimits: { limitId: "codex", primary: { usedPercent: 45 } },
-    }),
-  });
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: {
-      limitId: "gpt-reserve",
-      primary: { usedPercent: 100, resetsAt: now / 1_000 + 600 },
-    },
-  });
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: {
-      limitId: "gpt-reserve",
-      rateLimitReachedType: "rate_limit_reached",
-      primary: null,
-      secondary: null,
-    },
-  });
-  const checkpoint = captureCodexRateLimitCheckpoint();
-  const native = resolveCodexPromptError(
-    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
-    { model: "chat" },
-  );
-  const available = await refreshCodexUsageLimitPromptError({
-    client,
-    promptError: native,
-    checkpoint,
-  });
-  expect(available?.message).toContain("current account usage does not report an exhausted limit");
-  expect(available?.turnReserveBlocked).toBe(false);
-  const reset = now + 120_000;
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: {
-      limitId: "codex",
-      primary: { usedPercent: 100, resetsAt: reset / 1_000 },
-      secondary: { usedPercent: 20 },
-    },
-  });
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
-  });
-  const exhausted = await refreshCodexUsageLimitPromptError({
-    client,
-    promptError: native,
-    checkpoint,
-  });
-  expect(exhausted?.message).toContain("Next reset in 2 minutes");
-  expect(resolveCodexAccountUsageLimitResetAtMs(exhausted?.rateLimitsForProfile?.value, now)).toBe(
-    reset,
-  );
-  expect(exhausted?.promptError).toMatchObject({ code: undefined });
-});
-
 it("keeps read availability across supplemental updates, but not a newer ordinary observation", () => {
   const client = clientIdentity();
   const now = 1_900_000_000_000;

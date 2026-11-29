@@ -21,6 +21,7 @@ import {
 } from "./rate-limit-billing.js";
 import {
   captureCodexRateLimitCheckpoint,
+  confirmsMeasuredCodexAccountCapacity,
   isUntimedCodexAccountRead,
   projectCodexAccountWindows,
   readCodexTurnReserveNotification,
@@ -34,7 +35,6 @@ import {
   type CodexTurnRateLimitCheckpoint,
 } from "./rate-limit-cache.js";
 import {
-  confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
   isUnresolvedCodexAccountExhaustion,
   readCodexAccountWindows,
@@ -449,19 +449,11 @@ async function refreshCodexUsageLimitError(params: {
       ? (reconcileCodexAccountObservation(latest, initial) ?? initial)
       : initial;
   const spending = resolveObservedSpendingState(refreshed, priorSpendControlReached);
-  const meter = readCodexAccountSnapshot(refreshed?.value);
-  // When the turn already reported an exact deadline, billing allowance alone
-  // cannot clear it. Require both measured windows to shorten or clear it.
   const completeRefresh =
-    refreshed &&
-    hasCompleteAccountCoverage(refreshed) &&
-    (!hasExactAccountDeadline ||
-      (meter?.primary?.usedPercent !== undefined && meter.secondary?.usedPercent !== undefined))
-      ? refreshed
-      : undefined;
+    refreshed && hasCompleteAccountCoverage(refreshed) ? refreshed : undefined;
   const confirmedCapacity =
     completeRefresh?.fromAccountRead &&
-    confirmsCodexAccountCapacity(completeRefresh.value, spending);
+    confirmsMeasuredCodexAccountCapacity(completeRefresh.value, spending);
   const refreshSettles =
     completeRefresh &&
     (confirmedCapacity ||

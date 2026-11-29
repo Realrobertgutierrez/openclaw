@@ -377,7 +377,7 @@ export function rememberCodexRateLimitsRead(
     // but cannot make it newer than an intervening hold.
     return value !== undefined &&
       coversCodexAccountRateLimitWindows(value, settled.value) &&
-      confirmsCodexAccountCapacity(value, settled.spendControlReached) &&
+      confirmsMeasuredCodexAccountCapacity(value, settled.spendControlReached) &&
       confirmsCodexAccountCapacity(settled.value, settled.spendControlReached)
       ? {
           ...settled,
@@ -456,6 +456,17 @@ export function rememberCodexRateLimitsRead(
     (reset !== undefined && reset > (previousReset ?? 0))
     ? observation
     : undefined;
+}
+
+/** An allowance can recover billing, but cannot attest to an ordinary meter. */
+export function confirmsMeasuredCodexAccountCapacity(value: JsonValue, spendControl?: boolean) {
+  const meter = readCodexAccountSnapshot(value);
+  return (
+    (meter?.primary?.usedPercent ?? 100) < 100 &&
+    (meter?.secondary?.usedPercent ?? 100) < 100 &&
+    !meter?.rateLimitReachedType &&
+    confirmsCodexAccountCapacity(value, spendControl)
+  );
 }
 
 export function isUntimedCodexAccountRead(observation: CodexRateLimitObservation | undefined) {

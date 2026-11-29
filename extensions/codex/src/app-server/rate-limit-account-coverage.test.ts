@@ -26,6 +26,70 @@ const snapshot = (limitId: string, usedPercent: number) => ({
 
 afterEach(() => vi.restoreAllMocks());
 
+it("does not treat the raw cache as streamed retry guidance", async () => {
+  const now = 1_900_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = {
+    request: vi
+      .fn()
+      .mockResolvedValueOnce({
+        rateLimits: {
+          limitId: "codex",
+          primary: { usedPercent: 45 },
+          secondary: { usedPercent: 20 },
+        },
+      })
+      .mockResolvedValue({ ordinaryUsageAllowed: true }),
+  } as unknown as CodexAppServerClient;
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      limitId: "gpt-reserve",
+      primary: { usedPercent: 100, resetsAt: now / 1_000 + 600 },
+    },
+  });
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      limitId: "gpt-reserve",
+      rateLimitReachedType: "rate_limit_reached",
+      primary: null,
+      secondary: null,
+    },
+  });
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  const native = resolveCodexPromptError(
+    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+    { model: "chat" },
+  );
+  const available = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: native,
+    checkpoint,
+  });
+  expect(available?.message).toContain("current account usage does not report an exhausted limit");
+  expect(available?.turnReserveBlocked).toBe(false);
+  const reset = now + 120_000;
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      limitId: "codex",
+      primary: { usedPercent: 100, resetsAt: reset / 1_000 },
+      secondary: { usedPercent: 20 },
+    },
+  });
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
+  });
+  const exhausted = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError: native,
+    checkpoint,
+  });
+  expect(exhausted?.message).toContain("Next reset in 2 minutes");
+  expect(resolveCodexAccountUsageLimitResetAtMs(exhausted?.rateLimitsForProfile?.value, now)).toBe(
+    reset,
+  );
+  expect(exhausted?.promptError).toMatchObject({ code: undefined });
+});
+
 it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"] as const)(
   "keeps startup and streamed refusal scope in receipt order: %s",
   async (billingSource) => {
@@ -90,6 +154,7 @@ it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"]
 it.each([
   { scenario: "billing depletion", billing: "depleted", seconds: 120 },
   { scenario: "billing allowance", billing: "allowed", seconds: 120 },
+  { scenario: "billing allowance without a current meter", billing: "allowed", cold: true },
   { scenario: "partial shorter meter", meterSeconds: 30, seconds: 120 },
   { scenario: "partial longer meter", meterSeconds: 300, seconds: 300, minimum: true },
   {
@@ -103,9 +168,10 @@ it.each([
   { scenario: "complete healthy meters", complete: true, recovered: true },
   { scenario: "sparse spending cap", spendingCap: true },
 ])(
-  "settles $scenario after a complete ordinary meter and a distinct Reserve refusal",
+  "settles $scenario independently of a distinct Reserve refusal",
   async ({
     billing,
+    cold,
     meterSeconds,
     complete,
     seconds,
@@ -154,9 +220,11 @@ it.each([
     rememberCodexRateLimitsRead(client, { rateLimits: ordinary });
     const checkpoint = captureCodexRateLimitCheckpoint();
     const reset = now / 1000 + 120;
-    mergeCodexRateLimitsUpdate(client, {
-      rateLimits: { ...ordinary, primary: { usedPercent: 100, resetsAt: reset } },
-    });
+    if (!cold) {
+      mergeCodexRateLimitsUpdate(client, {
+        rateLimits: { ...ordinary, primary: { usedPercent: 100, resetsAt: reset } },
+      });
+    }
     const result = await resolveCodexTurnStartError({
       client,
       model: "chat",
@@ -248,14 +316,15 @@ it.each([
         }
     : qualifier === "untimed exhaustion"
       ? { rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } } }
-      : {
-          ...(allowance ? { ordinaryUsageAllowed: true } : {}),
-          rateLimits: {
-            limitId: "codex",
-            primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 },
-            ...(!allowance ? { rateLimitReachedType: "workspace_owner_credits_depleted" } : {}),
-          },
-        };
+      : allowance
+        ? { ordinaryUsageAllowed: true, ...capacity }
+        : {
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 },
+              rateLimitReachedType: "workspace_owner_credits_depleted",
+            },
+          };
   const client = {
     request: vi
       .fn()
@@ -578,10 +647,10 @@ it.each([
     promptError,
     checkpoint: failedSparseNotice ? checkpoint : undefined,
   });
-  const recovered =
-    scenario === "measured recovery" ||
-    scenario === "explicit allowance" ||
-    scenario === "newer confirmed recovery";
+  const recovered = scenario === "measured recovery" || scenario === "newer confirmed recovery";
+  if (scenario === "explicit allowance") {
+    expect(settled?.accountBilling).toEqual({ state: "allowed", observedAt: now + 1_000 });
+  }
   expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
     recovered ? true : undefined,
   );
