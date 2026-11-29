@@ -157,6 +157,7 @@ it.each([
   const failedSparseNotice = scenario.startsWith("sparse timed notice");
   const depletedCredits = scenario.includes("followed by untimed credit depletion");
   const reserveBlocked = scenario.endsWith("Reserve");
+  const untimedReserve = scenario.endsWith("untimed Reserve");
   const warmTwoMeter =
     failedSparseNotice || scenario === "null secondary after warm two-meter capacity";
   const prior = {
@@ -204,7 +205,7 @@ it.each([
         limitId: "gpt-reserve",
         primary: {
           usedPercent: 100,
-          resetsAt: scenario.endsWith("untimed Reserve") ? null : now / 1000 + 9,
+          resetsAt: untimedReserve ? null : now / 1000 + 9,
         },
       },
     });
@@ -302,7 +303,11 @@ it.each([
   expect(
     resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, Date.now()),
   ).toBe(extended ? now + 300_000 : retained ? now + 120_000 : undefined);
-  expect(settled?.message).not.toContain("Next reset in");
+  if (reserveBlocked && !untimedReserve) {
+    expect(settled?.message).toContain("Next reset in 8 seconds");
+  } else {
+    expect(settled?.message).not.toContain("Next reset in");
+  }
   if (depletedCredits) {
     expect(settled?.turnReserveBlocked).toBe(reserveBlocked);
     expect(settled?.promptError).toHaveProperty("code", undefined);

@@ -64,6 +64,8 @@ function fixture(usageStats?: AuthProfileStore["usageStats"]) {
 
 it.each(["timed", "untimed", "native"])("does not retry %s quota", async (timing) => {
   const now = Date.now();
+  // The provider's 10-second throttle must not expire while loading SQLite and plugin metadata.
+  using _ = vi.spyOn(Date, "now").mockReturnValue(now);
   const auth = fixture();
   const modelId = "chat";
   const blockedUntil = timing === "timed" ? now + 120_000 : undefined;
