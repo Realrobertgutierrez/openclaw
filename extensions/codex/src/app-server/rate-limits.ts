@@ -104,8 +104,10 @@ export function resolveCodexTurnReserveBlock(values: ReadonlyArray<JsonValue | u
     return null;
   }
   // Newer measurements replace their own meter, including when they have no reset.
-  for (const key of LIMIT_WINDOW_KEYS) {
-    reserve[key] = snapshots.find((entry) => entry[key]?.usedPercent !== undefined)?.[key];
+  if (!reserve.rateLimitReachedType || readWindowEntries(reserve).length > 0) {
+    for (const key of LIMIT_WINDOW_KEYS) {
+      reserve[key] = snapshots.find((entry) => entry[key]?.usedPercent !== undefined)?.[key];
+    }
   }
   return snapshotHasLimitBlock(reserve) ? reserve : null;
 }
@@ -140,7 +142,8 @@ export function formatCodexUsageLimitErrorMessage(params: {
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const ordinarySnapshot = snapshots.find(isCodexLimitSnapshot);
   const usageSnapshot = ordinarySnapshot ?? snapshots[0];
-  const blockingSnapshot = selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
+  const blockingSnapshot =
+    params.turnReserveBlock ?? selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
   const usageSummary = usageSnapshot
     ? summarizeRateLimitUsage(usageSnapshot, blockingSnapshot, nowMs)
     : undefined;

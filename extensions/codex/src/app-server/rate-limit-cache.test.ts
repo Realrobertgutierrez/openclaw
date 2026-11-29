@@ -783,6 +783,10 @@ it("uses the complete read time when a newer capacity notice agrees", () => {
 it.each([
   ["metadata-only update", {}],
   ["measurement without a reset", { primary: { usedPercent: 100, resetsAt: null } }],
+  [
+    "typed refusal without meters",
+    { rateLimitReachedType: "rate_limit_reached", primary: null, secondary: null },
+  ],
 ] as const)("uses the latest current-turn Reserve timing after a %s", async (_label, update) => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
@@ -814,6 +818,8 @@ it.each([
     promptError: native,
     checkpoint,
   });
+  expect(failure?.turnReserveBlocked).toBe(true);
+  expect(failure?.promptError).toMatchObject({ status: 429, code: undefined });
   if ("primary" in update) {
     expect(failure?.message).not.toMatch(
       /Next reset in|current account usage does not report an exhausted limit/,
@@ -842,6 +848,14 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
       primary: { usedPercent: 100, resetsAt: now / 1_000 + 600 },
     },
   });
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      limitId: "gpt-reserve",
+      rateLimitReachedType: "rate_limit_reached",
+      primary: null,
+      secondary: null,
+    },
+  });
   const checkpoint = captureCodexRateLimitCheckpoint();
   const native = resolveCodexPromptError(
     { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
@@ -853,6 +867,7 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
     checkpoint,
   });
   expect(available?.message).toContain("current account usage does not report an exhausted limit");
+  expect(available?.turnReserveBlocked).toBe(false);
   const reset = now + 120_000;
   mergeCodexRateLimitsUpdate(client, {
     rateLimits: {

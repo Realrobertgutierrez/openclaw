@@ -50,7 +50,9 @@ type CodexRateLimitCacheState = {
     resetAt: number;
   }[];
   accountMeters?: Partial<Record<LimitWindowKey, AccountMeterEvidence>>;
-  reserveMeters?: Partial<Record<LimitWindowKey, { value: JsonValue; order: number }>>;
+  reserveEvidence?: Partial<
+    Record<LimitWindowKey | "rateLimitReachedType", { value: JsonValue; order: number }>
+  >;
   spendControlReached?: boolean;
   spendControlOrder?: number;
   accountRefusalNoticeOrder?: number;
@@ -374,7 +376,7 @@ export function rememberCodexRateLimitsRead(
     accountObservation: hasAccount ? observation : currentState?.accountObservation,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     accountMeters,
-    reserveMeters: currentState?.reserveMeters,
+    reserveEvidence: currentState?.reserveEvidence,
     accountRefusalNoticeOrder: currentState?.accountRefusalNoticeOrder,
     spendControlReached,
     spendControlOrder:
@@ -464,15 +466,19 @@ export function mergeCodexRateLimitsUpdate(
     limitId === "codex"
       ? recordAccountMeters(currentState?.accountMeters, observation)
       : currentState?.accountMeters;
-  let reserveMeters: CodexRateLimitCacheState["reserveMeters"];
+  let reserveEvidence: CodexRateLimitCacheState["reserveEvidence"];
   if (limitId === "gpt-reserve") {
     for (const { key, window } of readCodexReserveWindows(observation.value)) {
       if (window.usedPercent !== undefined) {
-        (reserveMeters ??= { ...currentState?.reserveMeters })[key] = {
+        (reserveEvidence ??= { ...currentState?.reserveEvidence })[key] = {
           value: update[key] ?? null,
           order,
         };
       }
+    }
+    if (!reserveEvidence && update.rateLimitReachedType === "rate_limit_reached") {
+      reserveEvidence = { ...currentState?.reserveEvidence };
+      reserveEvidence.rateLimitReachedType = { value: update.rateLimitReachedType, order };
     }
   }
   rateLimitsByClient.set(client, {
@@ -485,7 +491,7 @@ export function mergeCodexRateLimitsUpdate(
     accountObservation: ordinaryObservation ? observation : currentState?.accountObservation,
     accountLowerBounds,
     accountMeters,
-    reserveMeters: reserveMeters ?? currentState?.reserveMeters,
+    reserveEvidence: reserveEvidence ?? currentState?.reserveEvidence,
     accountRefusalNoticeOrder:
       limitId === "codex" && typeof update.rateLimitReachedType === "string"
         ? order
@@ -605,18 +611,13 @@ export function readCodexTurnReserveNotification(
   state: CodexRateLimitCacheState | undefined,
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
 ): JsonObject | undefined {
-  if (!checkpoint) {
-    return undefined;
-  }
-  const meters = Object.entries(state?.reserveMeters ?? {}).filter(
-    ([, meter]) => meter.order > checkpoint.order,
+  const refusalOrder = state?.reserveEvidence?.rateLimitReachedType?.order ?? 0;
+  // A meterless refusal identifies the failed route, not a reset from an earlier sample.
+  const evidence = Object.entries(state?.reserveEvidence ?? {}).filter(
+    ([, { order }]) => order > (checkpoint?.order ?? Infinity) && order >= refusalOrder,
   );
-  return meters.length > 0
-    ? {
-        limitId: "gpt-reserve",
-        ...Object.fromEntries(meters.map(([key, meter]) => [key, meter.value])),
-      }
-    : undefined;
+  const snapshot = Object.fromEntries(evidence.map(([key, entry]) => [key, entry.value]));
+  return evidence.length > 0 ? { limitId: "gpt-reserve", ...snapshot } : undefined;
 }
 
 function recordAccountMeters(

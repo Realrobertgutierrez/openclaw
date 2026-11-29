@@ -134,6 +134,36 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     },
   );
 
+  it("does not use an ordinary account deadline to time a separate Reserve refusal", () => {
+    const rateLimits = {
+      rateLimits: bucket({ primary: window(100, nowSeconds + 300), secondary: window(35, null) }),
+    };
+    const reserve = { limitId: "gpt-reserve", primary: window(100, nowSeconds + 9) };
+    const timed = usageError({
+      rateLimits,
+      nowMs,
+      turnReserveBlock: resolveCodexTurnReserveBlock([reserve]),
+    });
+    expect(timed).toContain("Next reset in 9 seconds");
+    expect(timed).not.toContain("5 minutes");
+    const untimed = usageError({
+      rateLimits,
+      nowMs,
+      turnReserveBlock: resolveCodexTurnReserveBlock([
+        {
+          limitId: "gpt-reserve",
+          primary: null,
+          secondary: null,
+          rateLimitReachedType: "rate_limit_reached",
+        },
+        reserve,
+      ]),
+    });
+    expect(untimed).toContain("could not determine a reset time");
+    expect(untimed).not.toContain("Next reset in");
+    expect(resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs)).toBe(nowMs + 300_000);
+  });
+
   it("treats a returned but unmeasured account window as unknown", () => {
     const rateLimits = {
       rateLimits: bucket({

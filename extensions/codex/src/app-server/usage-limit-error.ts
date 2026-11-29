@@ -271,14 +271,14 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   const readCause = observation.fromAccountRead
     ? readCodexAccountSnapshot(observation.value)?.rateLimitReachedType
     : undefined;
-  // Ordinary credit depletion from a later read does not explain a separate Reserve failure.
+  // Ordinary quota can update a saved profile without explaining a separate Reserve failure.
   // Carry the retry disposition even for a native-owned account with no profile to update.
   if (
-    typeof blockedUntil === "number" ||
-    (blockedUntil === undefined &&
-      !turnReserveBlocked &&
-      (readCause === "workspace_owner_credits_depleted" ||
-        readCause === "workspace_member_credits_depleted"))
+    !turnReserveBlocked &&
+    (typeof blockedUntil === "number" ||
+      (blockedUntil === undefined &&
+        (readCause === "workspace_owner_credits_depleted" ||
+          readCause === "workspace_member_credits_depleted")))
   ) {
     recordNativeAccountLimitFailure(promptError);
   }
