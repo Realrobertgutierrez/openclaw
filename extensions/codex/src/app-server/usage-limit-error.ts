@@ -443,9 +443,15 @@ async function refreshCodexUsageLimitError(params: {
   const hasExactAccountDeadline = resolveObservedAccountReset(initial) !== undefined;
   // Even complete quota meters do not settle direct billing or allowance.
   const accountRead = await readCodexRateLimitsFromAppServerForUsageLimitError(params);
-  // If the turn already supplied an exact account deadline, the additional
-  // read is for billing only. Its sparse reply cannot replace that meter.
-  const refreshed = hasExactAccountDeadline ? undefined : accountRead?.observation;
+  const observation = accountRead?.observation;
+  const meter = readCodexAccountSnapshot(observation?.value);
+  // A complete read can correct an exact deadline. Billing allowance (even
+  // with one healthy meter) only establishes ordinary billing recovery here.
+  const refreshed =
+    !hasExactAccountDeadline ||
+    (meter?.primary?.usedPercent !== undefined && meter.secondary?.usedPercent !== undefined)
+      ? observation
+      : undefined;
   const latest = readRecentCodexRateLimitState(params.client);
   const initialObservation =
     initial && !hasExactAccountDeadline

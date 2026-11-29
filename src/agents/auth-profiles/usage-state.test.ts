@@ -332,6 +332,11 @@ it.each([
     clearedDisable,
   ),
   expires(
+    "expired generic disable resets counters independently of native billing",
+    { ...billingDisable, disabledUntil: expired, accountBillingUntil: until },
+    { ...clearedDisable, ...resetCounters },
+  ),
+  expires(
     "all expired windows reset counters but keep rate-limit recovery",
     { ...billingDisable, cooldownUntil: expired, disabledUntil: expired },
     { ...clearedCooldown, ...clearedDisable, ...resetCounters },

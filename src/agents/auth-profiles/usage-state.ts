@@ -426,10 +426,12 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
       }
     }
 
-    // Reset error counters when ALL cooldowns have expired so the profile gets
-    // a fair retry window. Preserves lastFailureAt for the failure-window decay
-    // check and lastRateLimitAt until a request succeeds.
-    if (profileMutated && !resolveProfileUnusableUntil(stats, null)) {
+    // Native billing is an eligibility hold, not part of generic failure
+    // accounting. Keep lastFailureAt and lastRateLimitAt for their own clocks.
+    if (
+      profileMutated &&
+      !resolveProfileUnusableUntil({ ...stats, accountBillingUntil: undefined }, null)
+    ) {
       stats.errorCount = 0;
       stats.failureCounts = undefined;
     }
