@@ -488,17 +488,27 @@ async function refreshCodexUsageLimitError(params: {
       : selected;
   const reserveCheckpoint =
     (inlineReserveRefusal ? params.source.turnStartReceipt : undefined) ?? params.checkpoint;
-  const recovery = accountRead?.reserveRecovery;
+  const reserveRead = accountRead?.reserveRead;
+  const afterRead = reserveRead?.checkpoint ?? reserveCheckpoint;
   const turnReserveBlock =
     reserveRefused && !params.turnRoute?.overlappedNativeTurn
       ? resolveCodexTurnReserveBlock(
           [
-            readCodexTurnReserveNotification(latest, recovery?.checkpoint ?? reserveCheckpoint),
-            recovery?.value,
+            readCodexTurnReserveNotification(latest, afterRead),
+            reserveRead?.value,
+            ...(reserveRead
+              ? [
+                  readCodexTurnReserveNotification(
+                    latest,
+                    reserveCheckpoint,
+                    reserveRead.checkpoint.order,
+                  ),
+                ]
+              : []),
             ...initialReserve,
           ],
-          recovery !== undefined ||
-            (latest?.reserveRecoveryOrder ?? 0) > (reserveCheckpoint?.order ?? Infinity),
+          reserveRead?.recovered === true ||
+            (latest?.reserveRecoveryOrder ?? 0) > (afterRead?.order ?? Infinity),
         )
       : reserveRefused;
   const reserveRefusal = reserveRefused ? (turnReserveBlock ? "blocked" : "recovered") : undefined;
@@ -531,7 +541,7 @@ async function refreshCodexUsageLimitError(params: {
       retryAt: turnReserveBlock
         ? selectSnapshotBlockingReset(turnReserveBlock, now, undefined, "lower-bound")?.resetsAtMs
         : now,
-      nativeMessage: params.source.message ?? undefined,
+      nativeMessage: turnReserveBlock ? (params.source.message ?? undefined) : undefined,
     });
   }
   return {

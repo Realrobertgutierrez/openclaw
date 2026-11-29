@@ -7,6 +7,7 @@ import {
   supportsModelTools,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { markAuthProfileBlockedUntil } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveCodexMcpToolOverridesForAgent } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "./auth-bridge.js";
@@ -396,14 +397,41 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       });
     }
     const hookChannelId = resolveCodexAppServerHookChannelId(params, sandboxSessionKey);
+    let settleAccountQuota = resolveCodexAccountSettlement(
+      params.hostCapabilities,
+      startupClientAuthProfileId,
+    );
+    const profileId = startupClientAuthProfileId;
+    const profile = profileId && attemptAuthProfileStore.profiles[profileId];
+    if (
+      !settleAccountQuota &&
+      profileId &&
+      profile &&
+      params.authProfileStateMode !== "read-only"
+    ) {
+      // Configured-path Codex can still report a deadline for its original credential.
+      // Only the loader-admitted writer can settle recovery or billing.
+      const store = {
+        ...attemptAuthProfileStore,
+        profiles: { [profileId]: structuredClone(profile) },
+      };
+      settleAccountQuota = async ({ quota }) => {
+        if (!runAbortController.signal.aborted && typeof quota?.blockedUntil === "number") {
+          await markAuthProfileBlockedUntil({
+            store,
+            profileId,
+            agentDir,
+            source: "codex_rate_limits",
+            blockedUntil: quota.blockedUntil,
+          });
+        }
+      };
+    }
     preDynamicStartupStages.mark("context-engine-support");
     handedOff = true;
     return {
       connection,
-      settleAccountQuota: resolveCodexAccountSettlement(
-        params.hostCapabilities,
-        startupClientAuthProfileId,
-      ),
+      settleAccountQuota,
       clientOptions,
       preparedAuthBinding,
       runtimeParams,

@@ -23,7 +23,11 @@ export async function readCodexUsageLimitAccountEvidence(
   | {
       observation?: CodexRateLimitObservation;
       billing?: CodexAccountBillingObservation;
-      reserveRecovery?: { checkpoint: CodexTurnRateLimitCheckpoint; value: JsonValue };
+      reserveRead?: {
+        checkpoint: CodexTurnRateLimitCheckpoint;
+        value: JsonValue;
+        recovered: boolean;
+      };
     }
   | undefined
 > {
@@ -40,14 +44,16 @@ export async function readCodexUsageLimitAccountEvidence(
     const observation = rememberCodexRateLimitsRead(params.client, rateLimits, checkpoint);
     const reserve = collectCodexRateLimitSnapshots(rateLimits).find(isReserveSnapshot);
     // Only a complete healthy response can remove the already attributed Reserve wait.
+    const primary = reserve?.primary?.usedPercent;
+    const secondary = reserve?.secondary?.usedPercent;
     const recovered =
-      !reserve?.rateLimitReachedType &&
-      (reserve?.primary?.usedPercent ?? 100) < 100 &&
-      (reserve?.secondary?.usedPercent ?? 100) < 100;
+      !reserve?.rateLimitReachedType && (primary ?? 100) < 100 && (secondary ?? 100) < 100;
+    const measuredRefusal = (primary ?? 0) >= 100 || (secondary ?? 0) >= 100;
     return {
       observation,
       billing: acceptCodexBillingEvidence(params.client, rateLimits, checkpoint),
-      reserveRecovery: recovered ? { checkpoint, value: rateLimits } : undefined,
+      reserveRead:
+        recovered || measuredRefusal ? { checkpoint, value: rateLimits, recovered } : undefined,
     };
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {

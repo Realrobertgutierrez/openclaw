@@ -544,9 +544,7 @@ export function mergeCodexRateLimitsUpdate(
     for (const { key, window } of readCodexReserveWindows(observation.value)) {
       if (window.usedPercent !== undefined) {
         healthyMeters += Number(window.usedPercent < 100);
-        if (window.usedPercent >= 100) {
-          reserveRecoveryOrder = undefined;
-        }
+        reserveRecoveryOrder = window.usedPercent < 100 ? reserveRecoveryOrder : undefined;
         const evidence = (reserveEvidence ??= { ...currentState?.reserveEvidence });
         evidence[key] = { value: update[key] ?? null, order };
       }
@@ -604,14 +602,16 @@ export function readRecentCodexRateLimitState(
 export function readCodexTurnReserveNotification(
   state: CodexRateLimitCacheState | undefined,
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
+  through = Infinity,
 ): JsonObject | undefined {
-  const refusalOrder = state?.reserveEvidence?.rateLimitReachedType?.order ?? 0;
+  const refusal = state?.reserveEvidence?.rateLimitReachedType?.order ?? 0;
   // A typed refusal owns its route, but cannot borrow timing from earlier samples.
-  const evidence = Object.entries(state?.reserveEvidence ?? {}).filter(
-    ([, { order }]) => order > (checkpoint?.order ?? Infinity) && order >= refusalOrder,
+  const since = Math.max((checkpoint?.order ?? Infinity) + 1, refusal <= through ? refusal : 0);
+  const evidence = Object.entries(state?.reserveEvidence ?? {}).flatMap(
+    ([key, { value, order }]) =>
+      order >= since && order <= through ? [[key, value] as const] : [],
   );
-  const snapshot = Object.fromEntries(evidence.map(([key, entry]) => [key, entry.value]));
-  return evidence.length > 0 ? { limitId: "gpt-reserve", ...snapshot } : undefined;
+  return evidence.length ? { limitId: "gpt-reserve", ...Object.fromEntries(evidence) } : undefined;
 }
 
 function recordAccountMeters(

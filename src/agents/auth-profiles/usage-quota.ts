@@ -150,8 +150,7 @@ async function settleAuthProfileQuota(
     return;
   }
 
-  const checkCredential =
-    blockedUntil === null || (source === "codex_rate_limits" && params.observedAt !== undefined);
+  const checkCredential = blockedUntil === null || source === "codex_rate_limits";
   const updated = await updateOwnedAuthProfileUsage(store, profileId, {
     agentDir,
     updater: (freshStore, databasePath) => {

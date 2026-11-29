@@ -878,6 +878,12 @@ it.each([
   ["one healthy meter", { primary: { usedPercent: 20 }, secondary: null }, true, "notice"],
   ["both meters healthy", healthyReserve, false, "notice"],
   ["one healthy meter in read", { primary: { usedPercent: 20 } }, true, "read"],
+  [
+    "longer measured refusal in read",
+    { primary: { usedPercent: 100, resetsAt: 1_900_021_600 } },
+    true,
+    "read",
+  ],
   ["both meters healthy in read", healthyReserve, false, "read"],
   ["a newer refusal than the healthy read", healthyReserve, true, "stale-read"],
 ] as const)(
@@ -920,6 +926,9 @@ it.each([
       promptError,
     });
     expect(result?.reserveRefusal).toBe(stillBlocked ? "blocked" : "recovered");
+    if (_label === "longer measured refusal in read") {
+      expect(result?.message).toContain("Wait at least 6 hours");
+    }
     expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
       reset,
     );

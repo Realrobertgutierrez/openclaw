@@ -18,10 +18,19 @@ import {
 
 setupRunAttemptTestHooks();
 
-it.each(["selected", "read-only", "replaced"] as const)(
+it.each([
+  "selected",
+  "positive report",
+  "read-only",
+  "replaced",
+  "positive read-only",
+  "positive replaced",
+] as const)(
   "reports native credit depletion and writes only to the admitted credential: %s",
   async (mode) => {
     const params = createTestParams();
+    const positiveOnly = mode.startsWith("positive");
+    const replaced = mode.endsWith("replaced");
     const profileId = "openai:work";
     const otherProfileId = "openai:other";
     const credential = {
@@ -33,7 +42,7 @@ it.each(["selected", "read-only", "replaced"] as const)(
     } as const;
     params.agentDir = path.join(tempDir, "native-billing-" + mode);
     params.authProfileId = profileId;
-    params.authProfileStateMode = mode === "read-only" ? "read-only" : "read-write";
+    params.authProfileStateMode = mode.endsWith("read-only") ? "read-only" : "read-write";
     params.authProfileStore = {
       version: 1,
       profiles: {
@@ -42,9 +51,10 @@ it.each(["selected", "read-only", "replaced"] as const)(
       },
     };
     saveAuthProfileStore(params.authProfileStore, params.agentDir);
+    const resetAt = Math.floor(Date.now() / 1000) * 1_000 + 50_000;
     createStartedThreadHarness(async (method) => {
       if (method === "turn/start") {
-        if (mode === "replaced") {
+        if (replaced) {
           const replacement = { ...credential, access: "replacement-placeholder" };
           params.authProfileStore.profiles[profileId] = replacement;
           await updateAuthProfileStoreWithLock({
@@ -65,7 +75,14 @@ it.each(["selected", "read-only", "replaced"] as const)(
               message,
               codexErrorInfo: "usageLimitExceeded",
               rateLimits: {
-                rateLimits: { limitId: "codex", rateLimitReachedType: "rate_limit_reached" },
+                rateLimits: {
+                  limitId: "codex",
+                  rateLimitReachedType: "rate_limit_reached",
+                  ...(positiveOnly && {
+                    primary: { usedPercent: 100, resetsAt: resetAt / 1_000 },
+                    secondary: { usedPercent: 25 },
+                  }),
+                },
               },
             },
           },
@@ -82,7 +99,9 @@ it.each(["selected", "read-only", "replaced"] as const)(
       }
       return undefined;
     });
-    const close = await bindProductionHarnessHostCapabilitiesForTest(params);
+    const close = positiveOnly
+      ? undefined
+      : await bindProductionHarnessHostCapabilitiesForTest(params);
     try {
       const { promptError } = readAttemptTerminal(await runCodexAppServerAttempt(params));
       expect(promptError).toMatchObject({
@@ -94,14 +113,20 @@ it.each(["selected", "read-only", "replaced"] as const)(
       expect(persisted.usageStats?.[otherProfileId]).toBeUndefined();
       if (mode === "selected") {
         expect(persisted.usageStats?.[profileId]?.accountBillingUntil).toBeGreaterThan(Date.now());
+      } else if (mode === "positive report") {
+        expect(persisted.usageStats?.[profileId]).toMatchObject({
+          blockedUntil: resetAt,
+          blockedSource: "codex_rate_limits",
+        });
+        expect(persisted.usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
       } else {
         expect(persisted.usageStats?.[profileId]).toBeUndefined();
       }
-      if (mode === "replaced") {
+      if (replaced) {
         expect(persisted.profiles[profileId]).toMatchObject({ access: "replacement-placeholder" });
       }
     } finally {
-      close();
+      close?.();
     }
   },
 );
