@@ -61,12 +61,12 @@ function fixture(usageStats?: AuthProfileStore["usageStats"]) {
   return { store: loadStore(agentDir), agentDir };
 }
 
-it("keeps the account quota and a separate same-model throttle independent", async () => {
+it.each(["timed", "untimed"] as const)("isolates %s quota from model throttles", async (timing) => {
   const now = Date.now();
   const auth = fixture();
   const modelId = "chat";
-  const blockedUntil = now + 120_000;
-  const message = "Usage limit reached. Please try again in 30 seconds.";
+  const blockedUntil = timing === "timed" ? now + 120_000 : undefined;
+  const message = "Rate limit on requests per minute. Please try again in 30 seconds.";
   const accountLimitError = new Error(message);
   const throttle = {
     ...auth,
@@ -111,12 +111,20 @@ it("keeps the account quota and a separate same-model throttle independent", asy
 
   clearRuntimeAuthProfileStoreSnapshots();
   const stats = loadStore(auth.agentDir).usageStats?.[profileId];
-  expect(stats).toMatchObject({
-    blockedUntil,
-    blockedSource: "codex_rate_limits",
-    blockedReason: "subscription_limit",
-    modelCooldowns: { [modelId]: { until: now + 10_000, reason: "rate_limit" } },
+  expect(stats?.modelCooldowns?.[modelId]).toMatchObject({
+    until: now + 10_000,
+    reason: "rate_limit",
   });
+  if (blockedUntil !== undefined) {
+    expect(stats).toMatchObject({
+      blockedUntil,
+      blockedSource: "codex_rate_limits",
+      blockedReason: "subscription_limit",
+    });
+  } else {
+    expect(stats?.blockedUntil).toBeUndefined();
+    expect(stats?.lastAccountQuotaAt).toBeUndefined();
+  }
 });
 
 it("retains a provider throttle after an overlapping model quota expires", async () => {

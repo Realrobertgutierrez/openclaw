@@ -41,11 +41,9 @@ const autoPresence = (intervalMs: number, minUpdateIntervalMs: number) => ({
   minUpdateIntervalMs,
 });
 
-function createStore(params?: {
-  cooldownUntil?: number;
-  cooldownReason?: "rate_limit";
-  failureCounts?: Record<string, number>;
-}): AuthProfileStore {
+function createStore(
+  params?: NonNullable<AuthProfileStore["usageStats"]>[string],
+): AuthProfileStore {
   return {
     version: 1,
     profiles: { "openai:default": { type: "api_key", provider: "openai", key: "sk-test" } },
@@ -83,6 +81,21 @@ describe("discord auto presence", () => {
         activities: [expect.objectContaining({ state: "token exhausted" })],
       }),
     );
+  });
+
+  it("stays online when only individual models are cooling down", async () => {
+    const until = Date.now() + 60_000;
+    const controller = createController({
+      loadAuthStore: () =>
+        createStore({
+          modelCooldowns: {
+            "model-a": { reason: "rate_limit", until },
+            "model-b": { reason: "subscription_limit", source: "wham", until },
+          },
+        }),
+    });
+    await controller.start();
+    expect(controller.updatePresence.mock.calls).toEqual([[presenceUpdate("online")]]);
   });
 
   it("reports degraded availability when no auth profiles exist", async () => {

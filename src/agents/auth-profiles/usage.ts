@@ -662,12 +662,12 @@ export async function markAuthProfileFailure(params: {
   }
 }
 
-/** Records a provider quota reset, or a timestamped confirmation that account quota recovered. */
+/** Applies native account-limit retry evidence and persists quota timing when known. */
 export async function markAuthProfileBlockedUntil(params: {
   store: AuthProfileStore;
   profileId: string;
-  /** Null confirms account capacity and requires an explicit observation time and no model ID. */
-  blockedUntil: number | null;
+  /** Null confirms account capacity. Undefined carries only an untimed account refusal. */
+  blockedUntil: number | null | undefined;
   source: AuthProfileBlockedSource;
   /** Untimestamped reports can only extend an active hold. */
   observedAt?: number;
@@ -675,7 +675,7 @@ export async function markAuthProfileBlockedUntil(params: {
   runId?: string;
   /** Supply only when the provider identifies this quota as belonging to the model. */
   modelId?: string;
-  /** Exact native failure whose authoritative account reset owns the cooldown. */
+  /** Exact native account failure; required to carry an untimed refusal without a state write. */
   accountLimitError?: Error;
   /** Partial account evidence can establish or extend, but cannot relax an account hold. */
   partialAccountQuota?: boolean;
@@ -686,16 +686,18 @@ export async function markAuthProfileBlockedUntil(params: {
   if (
     !observedProfile ||
     observedAt === undefined ||
-    (blockedUntil === null
-      ? params.observedAt === undefined || modelId
-      : !isFutureDateTimestampMs(blockedUntil))
+    (blockedUntil === null && (params.observedAt === undefined || modelId)) ||
+    (blockedUntil != null && !isFutureDateTimestampMs(blockedUntil))
   ) {
     return;
   }
 
   if (!modelId && blockedUntil !== null && params.accountLimitError) {
-    // A lost or superseded quota write still does not make this a model throttle.
+    // An untimed refusal or lost quota write still does not make this a model throttle.
     nativeAccountLimitFailures.set(params.accountLimitError, profileId);
+  }
+  if (blockedUntil === undefined) {
+    return;
   }
 
   const checkCredential =

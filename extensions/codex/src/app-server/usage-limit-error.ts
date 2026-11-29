@@ -255,22 +255,33 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   }
   const settledReset = resolveObservedAccountReset(params.observation);
   const blockedUntil =
-    settledReset ?? resolveObservedAccountReset(params.observation, "lower-bound");
-  if (blockedUntil === undefined && !params.observation.confirmedAccountCapacity) {
-    return;
+    settledReset ??
+    resolveObservedAccountReset(params.observation, "lower-bound") ??
+    (params.observation.confirmedAccountCapacity ? null : undefined);
+  if (blockedUntil === undefined) {
+    // Only a settled account read can establish this refusal. Keep the original turn code.
+    const cause = params.observation.fromAccountRead
+      ? readCodexAccountSnapshot(params.observation.value)?.rateLimitReachedType
+      : undefined;
+    if (
+      cause !== "workspace_owner_credits_depleted" &&
+      cause !== "workspace_member_credits_depleted"
+    ) {
+      return;
+    }
   }
   try {
     await markAuthProfileBlockedUntil({
       store: params.params.authProfileStore,
       profileId: authProfileId,
-      blockedUntil: blockedUntil ?? null,
+      blockedUntil,
       source: "codex_rate_limits",
       observedAt: params.observation.observedAt,
       agentDir: params.params.agentDir,
       runId: params.params.runId,
-      accountLimitError: blockedUntil === undefined ? undefined : params.promptError,
+      accountLimitError: blockedUntil === null ? undefined : params.promptError,
       partialAccountQuota:
-        (blockedUntil !== undefined && settledReset === undefined) ||
+        (typeof blockedUntil === "number" && settledReset === undefined) ||
         !hasCompleteAccountCoverage(params.observation),
     });
   } catch (error) {
