@@ -99,7 +99,7 @@ it("reports fresh Reserve retry guidance without reviving expired ordinary meter
   }
 });
 
-it("keeps a stale exhausted Reserve meter for display but not side-question retry guidance", () => {
+it("omits a stale exhausted Reserve meter from side-question retry guidance", () => {
   const client = clientIdentity();
   const start = Date.UTC(2026, 10, 29);
   using now = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -125,6 +125,28 @@ it("keeps a stale exhausted Reserve meter for display but not side-question retr
       primary: { usedPercent: 100, resetsAt: start / 1_000 + 900 },
     },
   });
+});
+
+it.each([
+  { age: 59_000, meters: [100] },
+  { age: 61_000, meters: [] },
+])("does not renew the saved-account Reserve meter at age $age", ({ age, meters }) => {
+  const client = clientIdentity();
+  const start = Date.UTC(2026, 10, 29);
+  using now = vi.spyOn(Date, "now").mockReturnValue(start);
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "gpt-reserve", planType: "team", primary: { usedPercent: 100 } },
+  });
+  now.mockReturnValue(start + age);
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "gpt-reserve", planType: "pro", primary: null },
+  });
+  const usage = buildCodexAppServerUsageSnapshot(
+    readRecentCodexRateLimits(client, 60_000, "saved-account"),
+    { accountDetails: true },
+  );
+  expect(usage.plan).toBe("pro");
+  expect(usage.windows.map(({ usedPercent }) => usedPercent)).toEqual(meters);
 });
 
 it("keeps a repeated plan observation newer than a delayed different plan", () => {

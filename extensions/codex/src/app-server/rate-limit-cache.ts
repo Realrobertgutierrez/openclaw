@@ -6,7 +6,7 @@ import {
   projectCodexAccountReadDisplay,
   projectCodexInlineAccountDisplay,
   projectNoticeDisplay,
-  readFreshCodexRetryGuidance,
+  readFreshCodexRateLimitDisplay,
   readFreshCodexUsage,
 } from "./rate-limit-cache-display.js";
 import {
@@ -587,8 +587,9 @@ export function mergeCodexRateLimitsUpdate(
 export function readRecentCodexRateLimits(
   client: CodexAppServerClient,
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
+  view: Parameters<typeof readFreshCodexRateLimitDisplay>[2] = "retry-guidance",
 ): JsonValue | undefined {
-  return readFreshCodexRetryGuidance(rateLimitsByClient.get(client), maxAgeMs);
+  return readFreshCodexRateLimitDisplay(rateLimitsByClient.get(client), maxAgeMs, view);
 }
 
 export function readRecentCodexRateLimitState(

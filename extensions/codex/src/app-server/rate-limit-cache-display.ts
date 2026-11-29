@@ -40,14 +40,19 @@ export function readFreshCodexUsage<T extends CodexUsageDisplay>(
   return Date.now() - updatedAt < maxAgeMs ? state : undefined;
 }
 
-export function readFreshCodexRetryGuidance(
+export function readFreshCodexRateLimitDisplay(
   state: CodexUsageDisplay | undefined,
   maxAgeMs: number,
+  view: "retry-guidance" | "saved-account",
 ): JsonValue | undefined {
-  const ordinary = readFreshCodexUsage(state, maxAgeMs, "ordinary-meters");
+  const fresh = readFreshCodexUsage(
+    state,
+    maxAgeMs,
+    view === "retry-guidance" ? "ordinary-meters" : undefined,
+  );
   const reserve = state?.independentDisplayRows?.get("gpt-reserve");
-  if (!reserve || maxAgeMs <= 0) {
-    return ordinary?.value;
+  if (!reserve || maxAgeMs <= 0 || (!fresh && view === "saved-account")) {
+    return fresh?.value;
   }
   const cutoff = Date.now() - maxAgeMs;
   const projected: JsonObject = {};
@@ -62,20 +67,15 @@ export function readFreshCodexRetryGuidance(
       }
     }
   }
-  if (ordinary) {
+  if (fresh) {
     if (!stale) {
-      return ordinary.value;
+      return fresh.value;
     }
     const reserveRow = projectIndependentRow(reserve);
     for (const key of RESERVE_GUIDANCE_FIELDS) {
       delete reserveRow[key];
     }
-    return mergeRateLimitUpdate(
-      ordinary.value,
-      { ...reserveRow, ...projected },
-      "gpt-reserve",
-      false,
-    );
+    return mergeRateLimitUpdate(fresh.value, { ...reserveRow, ...projected }, "gpt-reserve", false);
   }
   return Object.keys(projected).length
     ? { rateLimits: { limitId: "gpt-reserve", ...projected } }

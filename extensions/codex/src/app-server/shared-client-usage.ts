@@ -8,7 +8,7 @@ import {
   codexAppServerStartOptionsKey,
   resolveCodexAppServerRuntimeOptions,
 } from "./config-runtime.js";
-import { readRecentCodexRateLimitState } from "./rate-limit-cache.js";
+import { readRecentCodexRateLimits } from "./rate-limit-cache.js";
 import { createSharedCodexAppServerClientKeyResolver } from "./shared-client-key.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
 import {
@@ -94,7 +94,7 @@ export async function readSharedCodexAppServerUsage(
   if (!entry?.ready || !client || !captureSharedClientRegistration(client)()) {
     return undefined;
   }
-  const rateLimits = readRecentCodexRateLimitState(client, maxAgeMs)?.value;
+  const rateLimits = readRecentCodexRateLimits(client, maxAgeMs, "saved-account");
   const accountEmail = store.profiles[profileId]?.email;
   return rateLimits === undefined
     ? undefined
