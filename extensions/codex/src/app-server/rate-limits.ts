@@ -99,17 +99,22 @@ export type CodexAccountUsageSummary = {
 
 export function resolveCodexTurnReserveBlock(values: ReadonlyArray<JsonValue | undefined>) {
   const snapshots = values.flatMap(collectCodexRateLimitSnapshots).filter(isReserveSnapshot);
-  const reserve = snapshots[0];
-  if (!reserve) {
-    return null;
-  }
-  // A typed refusal can omit meters. Do not backfill one from earlier inline evidence.
-  if (!reserve.rateLimitReachedType) {
-    for (const key of LIMIT_WINDOW_KEYS) {
-      reserve[key] = snapshots.find((entry) => entry[key]?.usedPercent !== undefined)?.[key];
+  const reserve = snapshots.reduceRight<RateLimitSnapshot | undefined>((older, current) => {
+    // A new typed refusal cuts off older meters. A sparse update cannot retire it.
+    if (older && !current.rateLimitReachedType) {
+      if (
+        (current.primary?.usedPercent ?? 100) >= 100 ||
+        (current.secondary?.usedPercent ?? 100) >= 100
+      ) {
+        current.rateLimitReachedType = older.rateLimitReachedType;
+      }
+      for (const key of LIMIT_WINDOW_KEYS) {
+        current[key] = current[key]?.usedPercent === undefined ? older[key] : current[key];
+      }
     }
-  }
-  return snapshotHasLimitBlock(reserve) ? reserve : null;
+    return current;
+  }, undefined);
+  return reserve && snapshotHasLimitBlock(reserve) ? reserve : null;
 }
 
 export function formatCodexUsageLimitErrorMessage(params: {

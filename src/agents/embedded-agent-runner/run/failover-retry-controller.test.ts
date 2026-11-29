@@ -280,6 +280,21 @@ it.each([
   }
 });
 
+it("uses a typed native route floor despite generic subscription prose", async () => {
+  const message = "You've hit your usage limit for this route.";
+  const promptError = new Error(message);
+  recordNativeRateLimitFailure(promptError, { kind: "route", retryAt: Date.now() + 5_000 });
+  await checkRetry({
+    reason: "rate_limit",
+    promptError,
+    message,
+    retryAfterMs: 5_000,
+    maxRetryDelayMs: 10_000,
+    onRetry,
+  });
+  expect(sleep).toHaveBeenCalledExactlyOnceWith(5_000, undefined);
+});
+
 it.each([false, true])("honors a floor beyond the native timer limit (abort=%s)", async (abort) => {
   await useRealSleep();
   const cancellation = new AbortController();

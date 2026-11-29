@@ -164,6 +164,23 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     expect(resolveCodexAccountUsageLimitResetAtMs(rateLimits, nowMs)).toBe(nowMs + 300_000);
   });
 
+  it.each([null, { usedPercent: 35 }])(
+    "requires complete healthy Reserve meters to retire an inline refusal (secondary: %j)",
+    (secondary) => {
+      const limitId = "gpt-reserve";
+      const refusal = { limitId, rateLimitReachedType: "rate_limit_reached" };
+      const result = resolveCodexTurnReserveBlock([
+        { limitId, primary: { usedPercent: 20 }, secondary },
+        refusal,
+      ]);
+      if (secondary) {
+        expect(result).toBeNull();
+      } else {
+        expect(result).toMatchObject(refusal);
+      }
+    },
+  );
+
   it("treats a returned but unmeasured account window as unknown", () => {
     const rateLimits = {
       rateLimits: bucket({

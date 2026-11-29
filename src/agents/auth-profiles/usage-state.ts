@@ -506,14 +506,15 @@ export function resolveProfilesUnavailableReason(params: {
   return best;
 }
 
-/** Resolves the display-facing unusable timestamp, honoring provider bypasses. */
+/** Resolves the display deadline, including scoped windows by default. Pass null for account only. */
 export function resolveProfileUnusableUntilForDisplay(
   store: AuthProfileStore,
   profileId: string,
+  forModel?: string | null,
 ): number | null {
   const stats = readAuthProfileUsageStats(store, profileId);
   if (!stats) {
     return null;
   }
-  return resolveProfileUnusableUntil(stats, null);
+  return resolveProfileUnusableUntil(stats, forModel);
 }

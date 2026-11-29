@@ -141,6 +141,14 @@ it("resolves valid account-wide timestamps and ignores model-scoped windows", ()
   }
 });
 
+it("keeps scoped windows in the default SDK display deadline but not the account view", () => {
+  const store = makeStore({
+    [google]: { modelCooldowns: { [gemini]: { until, reason: "rate_limit" } } },
+  });
+  expect(resolveProfileUnusableUntilForDisplay(store, google)).toBe(until);
+  expect(resolveProfileUnusableUntilForDisplay(store, google, null)).toBeNull();
+});
+
 it.each([
   ["rate_limit", true],
   ["overloaded", true],
