@@ -31,8 +31,13 @@ export function formatCodexQuotaRetryGuidance(params: {
   const { message, nextResetAt, minimumResetAt, blockingReason, creditDepleted, nowMs } = params;
   const codexRetryHint = extractCodexRetryHint(message);
   const parts = ["Codex reported a usage or quota limit."];
-  const explanation =
-    minimumResetAt === undefined ? message : message?.replace(CODEX_RETRY_ADVICE, "").trim();
+  // The terminal projection keeps bounded retry advice. Do not repeat arbitrary
+  // native prose when the separate, confirmed credit diagnosis is available.
+  const explanation = creditDepleted
+    ? undefined
+    : minimumResetAt === undefined
+      ? message
+      : message?.replace(CODEX_RETRY_ADVICE, "").trim();
   if (explanation) {
     parts.push(explanation);
   }
@@ -57,7 +62,7 @@ export function formatCodexQuotaRetryGuidance(params: {
     parts.push("OpenClaw could not determine a reset time from Codex.");
   }
   if (creditDepleted) {
-    parts.push("Codex also reported that workspace credits are depleted.");
+    parts.push("Workspace credits are depleted.");
     recoveryAction =
       nextResetAt !== undefined || minimumResetAt !== undefined
         ? `${recoveryAction} and restore workspace credits`
