@@ -53,7 +53,7 @@ type CodexRateLimitCacheState = {
   reserveMeters?: Partial<Record<LimitWindowKey, { value: JsonValue; order: number }>>;
   spendControlReached?: boolean;
   spendControlOrder?: number;
-  untimedAccountNoticeOrder?: number;
+  accountRefusalNoticeOrder?: number;
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -70,8 +70,8 @@ export function captureCodexRateLimitCheckpoint(): CodexTurnRateLimitCheckpoint 
   return { order: ++observationOrder.value, requestedAt: Date.now() };
 }
 
-/** Keep explicit inline spending evidence without promoting its windows to a new account read. */
-export function rememberCodexInlineSpendControl(
+/** Remember explicit spending evidence without adopting the accompanying account meters. */
+export function rememberCodexSpendControl(
   client: CodexAppServerClient,
   reached: boolean,
   checkpoint: CodexTurnRateLimitCheckpoint,
@@ -119,7 +119,7 @@ export function selectCodexTurnAccountObservation(
     (reference !== undefined && hasConclusiveCodexAccountWindows(reference, now));
   const usable = (candidate: CodexRateLimitObservation | undefined) =>
     candidate &&
-    !isOlderCapacity(candidate.value, candidate.order, state.untimedAccountNoticeOrder) &&
+    !isOlderCapacity(candidate.value, candidate.order, state.accountRefusalNoticeOrder) &&
     (!requiresCoverage ||
       isUntimedCodexAccountRead(candidate) ||
       coversCodexAccountRateLimitWindows(candidate.value, reference) ||
@@ -270,8 +270,8 @@ export function rememberCodexRateLimitsRead(
   checkpoint = captureCodexRateLimitCheckpoint(),
 ): CodexRateLimitObservation | undefined {
   const currentState = rateLimitsByClient.get(client);
-  // A type-only depletion notice invalidates older capacity, not independent timing.
-  const value = isOlderCapacity(reply, checkpoint.order, currentState?.untimedAccountNoticeOrder)
+  // A refusal notice invalidates older capacity, not independent spending or timing.
+  const value = isOlderCapacity(reply, checkpoint.order, currentState?.accountRefusalNoticeOrder)
     ? undefined
     : reply;
   const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint, value);
@@ -279,7 +279,7 @@ export function rememberCodexRateLimitsRead(
     (currentState?.spendControlOrder ?? 0) > checkpoint.order
       ? currentState?.spendControlReached
       : undefined;
-  const replyAccount = readCodexAccountSnapshot(value);
+  const replyAccount = readCodexAccountSnapshot(reply);
   const replySpendControl = replyAccount?.spendControlReached;
   const receivedAt = Date.now();
   const accountMeters =
@@ -334,14 +334,18 @@ export function rememberCodexRateLimitsRead(
       : settled;
   }
   if (value === undefined) {
-    return newerSpendControl === undefined
+    const spendControlReached =
+      replySpendControl === undefined
+        ? newerSpendControl
+        : rememberCodexSpendControl(client, replySpendControl, checkpoint);
+    return spendControlReached === undefined
       ? undefined
       : {
-          value: { rateLimits: { spendControlReached: newerSpendControl } },
+          value: { rateLimits: { spendControlReached } },
           observedAt: checkpoint.requestedAt,
           order: checkpoint.order,
-          spendControlReached: newerSpendControl,
-          reportedSpendControlReached: newerSpendControl,
+          spendControlReached,
+          reportedSpendControlReached: spendControlReached,
         };
   }
   const reportedSpendControlReached = newerSpendControl ?? replySpendControl;
@@ -371,7 +375,7 @@ export function rememberCodexRateLimitsRead(
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     accountMeters,
     reserveMeters: currentState?.reserveMeters,
-    untimedAccountNoticeOrder: currentState?.untimedAccountNoticeOrder,
+    accountRefusalNoticeOrder: currentState?.accountRefusalNoticeOrder,
     spendControlReached,
     spendControlOrder:
       newerSpendControl !== undefined || reportedSpendControlReached === undefined
@@ -482,12 +486,10 @@ export function mergeCodexRateLimitsUpdate(
     accountLowerBounds,
     accountMeters,
     reserveMeters: reserveMeters ?? currentState?.reserveMeters,
-    untimedAccountNoticeOrder:
-      limitId === "codex" &&
-      typeof update.rateLimitReachedType === "string" &&
-      isUntimedCodexRateLimitCause(update.rateLimitReachedType)
+    accountRefusalNoticeOrder:
+      limitId === "codex" && typeof update.rateLimitReachedType === "string"
         ? order
-        : currentState?.untimedAccountNoticeOrder,
+        : currentState?.accountRefusalNoticeOrder,
   });
 }
 

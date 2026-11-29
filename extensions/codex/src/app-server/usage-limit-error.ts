@@ -18,7 +18,7 @@ import {
   readRecentCodexRateLimitState,
   reconcileCodexAccountObservation,
   rememberCodexInlineAccountObservation,
-  rememberCodexInlineSpendControl,
+  rememberCodexSpendControl,
   rememberCodexRateLimitsRead,
   selectCodexTurnAccountObservation,
   type CodexRateLimitObservation,
@@ -530,7 +530,7 @@ function readCodexTurnStartUsageLimitErrorSource(
     source.codexErrorInfo === "usageLimitExceeded" &&
     beforeTurnStart &&
     inlineSpendControlReached !== undefined
-      ? rememberCodexInlineSpendControl(client, inlineSpendControlReached, beforeTurnStart)
+      ? rememberCodexSpendControl(client, inlineSpendControlReached, beforeTurnStart)
       : inlineSpendControlReached;
   const inlineAccount =
     !newerAccount &&

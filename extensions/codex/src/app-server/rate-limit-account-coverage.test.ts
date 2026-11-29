@@ -31,6 +31,8 @@ it.each([
   "typed billing cause",
   "typed billing notice",
   "typed billing notice with timed sibling",
+  "ordinary refusal notice",
+  "spending cap behind billing notice",
 ] as const)("settles older capacity against a newer observation: %s", async (qualifier) => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
@@ -43,7 +45,13 @@ it.each([
   };
   const held = Promise.withResolvers<typeof capacity>();
   const allowance = qualifier === "explicit allowance";
-  const billingNotice = qualifier.startsWith("typed billing notice");
+  const spendingCap = qualifier === "spending cap behind billing notice";
+  const noticeCause =
+    qualifier === "ordinary refusal notice"
+      ? "rate_limit_reached"
+      : qualifier.startsWith("typed billing notice") || spendingCap
+        ? "workspace_owner_credits_depleted"
+        : undefined;
   const timedSibling = qualifier === "typed billing notice with timed sibling";
   const newerReply =
     qualifier === "untimed exhaustion"
@@ -60,14 +68,17 @@ it.each([
     request: vi
       .fn()
       .mockImplementationOnce(() => held.promise)
-      .mockResolvedValueOnce(billingNotice ? capacity : newerReply),
+      .mockResolvedValueOnce(noticeCause ? capacity : newerReply)
+      .mockResolvedValueOnce({
+        rateLimits: { ...capacity.rateLimits, spendControlReached: false },
+      }),
   } as unknown as CodexAppServerClient;
   const promptError = resolveCodexPromptError(
     { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
     { model: "chat" },
   );
   const older = refreshCodexUsageLimitPromptError({ client, promptError });
-  if (billingNotice) {
+  if (noticeCause) {
     if (timedSibling) {
       mergeCodexRateLimitsUpdate(client, {
         rateLimits: {
@@ -77,7 +88,7 @@ it.each([
       });
     }
     mergeCodexRateLimitsUpdate(client, {
-      rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
+      rateLimits: { limitId: "codex", rateLimitReachedType: noticeCause },
     });
   } else {
     const newer = await refreshCodexUsageLimitPromptError({ client, promptError });
@@ -85,7 +96,8 @@ it.each([
       allowance ? true : undefined,
     );
   }
-  held.resolve(capacity);
+  const capped = { rateLimits: { ...capacity.rateLimits, spendControlReached: true } };
+  held.resolve(spendingCap ? capped : capacity);
   const settled = await older;
   expect(settled?.message).not.toContain("Next reset in");
   if (timedSibling) {
@@ -96,9 +108,15 @@ it.each([
   expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
     allowance ? true : undefined,
   );
-  if (billingNotice) {
-    const recovered = await refreshCodexUsageLimitPromptError({ client, promptError });
-    expect(recovered?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
+  if (noticeCause) {
+    const later = await refreshCodexUsageLimitPromptError({ client, promptError });
+    expect(later?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
+      spendingCap ? undefined : true,
+    );
+    if (spendingCap) {
+      const recovered = await refreshCodexUsageLimitPromptError({ client, promptError });
+      expect(recovered?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
+    }
   }
   if (allowance) {
     expect(summarizeCodexAccountRateLimits(readRecentCodexRateLimitState(client)?.value)).toEqual([
