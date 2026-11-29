@@ -90,6 +90,44 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
   expect(exhausted?.promptError).toMatchObject({ code: undefined });
 });
 
+it("keeps a measured quota notice across a different turn's billing-only read", async () => {
+  const now = 1_900_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const ordinary = {
+    limitId: "codex",
+    primary: { usedPercent: 20 },
+    secondary: { usedPercent: 35 },
+  };
+  const client = {
+    request: vi
+      .fn()
+      .mockResolvedValueOnce({ ordinaryUsageAllowed: true, rateLimits: { limitId: "codex" } })
+      .mockRejectedValueOnce(new Error("quota read unavailable")),
+  } as unknown as CodexAppServerClient;
+  rememberCodexRateLimitsRead(client, { rateLimits: ordinary });
+  const first = captureCodexRateLimitCheckpoint();
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { ...ordinary, primary: { usedPercent: 100, resetsAt: now / 1000 + 300 } },
+  });
+  const second = captureCodexRateLimitCheckpoint();
+  const promptError = resolveCodexPromptError(
+    { message: "Usage limit reached.", codexErrorInfo: "usageLimitExceeded" },
+    { model: "chat" },
+  );
+  const billing = await refreshCodexUsageLimitPromptError({
+    client,
+    promptError,
+    checkpoint: second,
+  });
+  expect(billing?.accountBilling).toEqual({ state: "allowed", observedAt: now });
+  expect(billing?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+  const quota = await refreshCodexUsageLimitPromptError({ client, promptError, checkpoint: first });
+  expect(quota?.message).toContain("Next reset in 5 minutes");
+  expect(resolveCodexAccountUsageLimitResetAtMs(quota?.rateLimitsForProfile?.value, now)).toBe(
+    now + 300_000,
+  );
+});
+
 it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"] as const)(
   "keeps startup and streamed refusal scope in receipt order: %s",
   async (billingSource) => {
@@ -154,7 +192,12 @@ it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"]
 it.each([
   { scenario: "billing depletion", billing: "depleted", seconds: 120 },
   { scenario: "billing allowance", billing: "allowed", seconds: 120 },
-  { scenario: "billing allowance without a current meter", billing: "allowed", cold: true },
+  {
+    scenario: "billing allowance without a current meter",
+    billing: "allowed",
+    cold: true,
+    minimum: true,
+  },
   { scenario: "partial shorter meter", meterSeconds: 30, seconds: 120 },
   { scenario: "partial longer meter", meterSeconds: 300, seconds: 300, minimum: true },
   {

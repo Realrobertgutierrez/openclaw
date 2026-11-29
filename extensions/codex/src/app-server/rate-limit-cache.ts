@@ -223,10 +223,7 @@ export function selectCodexTurnAccountObservation(
     );
     if (
       inlineUnresolved.length > 0 &&
-      !(
-        coversCodexAccountRateLimitWindows(observation.value) &&
-        confirmsCodexAccountCapacity(observation.value, false)
-      )
+      !confirmsMeasuredCodexAccountCapacity(observation.value, false)
     ) {
       const observedWindows = readCodexAccountWindows(observation.value);
       if (
@@ -376,7 +373,6 @@ export function rememberCodexRateLimitsRead(
     // Only a complete read can date a clear. A later notice can corroborate it,
     // but cannot make it newer than an intervening hold.
     return value !== undefined &&
-      coversCodexAccountRateLimitWindows(value, settled.value) &&
       confirmsMeasuredCodexAccountCapacity(value, settled.spendControlReached) &&
       confirmsCodexAccountCapacity(settled.value, settled.spendControlReached)
       ? {
@@ -386,7 +382,7 @@ export function rememberCodexRateLimitsRead(
               ? settled.observedAt
               : checkpoint.requestedAt,
           fromAccountRead: true,
-          ...(coversCodexAccountRateLimitWindows(value) ? { completeAccountCoverage: true } : {}),
+          completeAccountCoverage: true,
         }
       : settled;
   }
@@ -725,7 +721,9 @@ function hasUnresolvedAccountExhaustion(value: JsonValue, now: number): boolean 
 function hasConclusiveCodexAccountWindows(value: JsonValue, nowMs: number): boolean {
   // Spending status is ordered independently; require usable evidence about the windows.
   return (
-    confirmsCodexAccountCapacity(value, false) ||
+    (readOrdinaryUsageAllowed(value) === true
+      ? confirmsMeasuredCodexAccountCapacity(value, false)
+      : confirmsCodexAccountCapacity(value, false)) ||
     resolveCodexAccountUsageLimitResetAtMs(value, nowMs, false) !== undefined
   );
 }

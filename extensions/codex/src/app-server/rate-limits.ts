@@ -278,9 +278,6 @@ export function readCodexReserveWindows(value: JsonValue) {
 }
 
 export function coversCodexAccountRateLimitWindows(newer: JsonValue, reference?: JsonValue) {
-  if (readOrdinaryUsageAllowed(newer) === true) {
-    return true;
-  }
   const selected = collectCodexRateLimitSnapshots(newer).find(isCodexLimitSnapshot);
   const known = collectCodexRateLimitSnapshots(reference).find(isCodexLimitSnapshot);
   return LIMIT_WINDOW_KEYS.every(
