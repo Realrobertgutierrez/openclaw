@@ -732,10 +732,11 @@ it.each([
 function streamedQuotaFailure(
   client: CodexAppServerClient,
   checkpoint: ReturnType<typeof captureCodexRateLimitCheckpoint>,
+  message = "You've reached your usage limit.",
 ) {
   return resolveCodexPromptError(
     {
-      message: "You've reached your usage limit.",
+      message,
       codexErrorInfo: "usageLimitExceeded",
       rateLimits: readCodexTurnRateLimits(client, checkpoint),
     },
@@ -884,6 +885,12 @@ it.each([
     true,
     "read",
   ],
+  [
+    "shorter measured refusal in read",
+    { primary: { usedPercent: 100, resetsAt: 1_900_000_003 }, secondary: { usedPercent: 25 } },
+    true,
+    "read",
+  ],
   ["both meters healthy in read", healthyReserve, false, "read"],
   ["a newer refusal than the healthy read", healthyReserve, true, "stale-read"],
 ] as const)(
@@ -914,9 +921,19 @@ it.each([
     });
     const checkpoint = captureCodexRateLimitCheckpoint();
     mergeCodexRateLimitsUpdate(client, {
-      rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
+      rateLimits: {
+        limitId: "gpt-reserve",
+        rateLimitReachedType: "rate_limit_reached",
+        ...(_label === "shorter measured refusal in read" && {
+          primary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+        }),
+      },
     });
-    const promptError = streamedQuotaFailure(client, checkpoint);
+    const promptError = streamedQuotaFailure(
+      client,
+      checkpoint,
+      "Usage limit reached for Reserve. Please try again in 301s.",
+    );
     if (lane === "notice") {
       mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "gpt-reserve", ...update } });
     }
@@ -928,6 +945,13 @@ it.each([
     expect(result?.reserveRefusal).toBe(stillBlocked ? "blocked" : "recovered");
     if (_label === "longer measured refusal in read") {
       expect(result?.message).toContain("Wait at least 6 hours");
+    }
+    if (_label === "shorter measured refusal in read") {
+      expect(result?.message).toContain("Next reset in 3 seconds");
+      expect(result?.message).not.toContain("301s");
+    }
+    if (_label === "metadata only") {
+      expect(result?.message).toContain("Codex says to try again in 301s");
     }
     expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
       reset,

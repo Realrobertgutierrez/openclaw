@@ -29,6 +29,7 @@ import {
   type CodexRateLimitObservation,
   type CodexTurnRateLimitCheckpoint,
 } from "./rate-limit-cache.js";
+import { stripCodexRetryHint } from "./rate-limit-time.js";
 import {
   coversCodexAccountRateLimitWindows,
   isUnresolvedCodexAccountExhaustion,
@@ -512,11 +513,23 @@ async function refreshCodexUsageLimitError(params: {
         )
       : reserveRefused;
   const reserveRefusal = reserveRefused ? (turnReserveBlock ? "blocked" : "recovered") : undefined;
+  const reserveResetAt = turnReserveBlock
+    ? selectSnapshotBlockingReset(turnReserveBlock, now, undefined, "lower-bound")?.resetsAtMs
+    : undefined;
+  // A changed measured deadline supersedes retry prose attached to the original refusal.
+  const nativeMessage =
+    reserveResetAt !== undefined &&
+    reserveRefused &&
+    reserveResetAt !==
+      selectSnapshotBlockingReset(reserveRefused, now, undefined, "lower-bound")?.resetsAtMs
+      ? stripCodexRetryHint(params.source.message)
+      : params.source.message;
   const message =
     reserveRefusal === "recovered"
       ? "Codex reported that Reserve has recovered. Retry the request."
       : formatCodexUsageLimitErrorMessage({
           ...params.source,
+          message: nativeMessage,
           rateLimits:
             settledObservation?.value ?? (params.checkpoint ? undefined : params.source.rateLimits),
           nowMs: now,
@@ -531,17 +544,15 @@ async function refreshCodexUsageLimitError(params: {
   }
   const promptError = new CodexUsageLimitPromptError(
     message,
-    params.source.message,
+    nativeMessage,
     params.source.nativeRateLimitReachedType,
   );
   if (reserveRefusal) {
     recordNativeRateLimitFailure(promptError, {
       kind: "route",
       // Recovery removes the Reserve wait, not the turn's Reserve attribution.
-      retryAt: turnReserveBlock
-        ? selectSnapshotBlockingReset(turnReserveBlock, now, undefined, "lower-bound")?.resetsAtMs
-        : now,
-      nativeMessage: turnReserveBlock ? (params.source.message ?? undefined) : undefined,
+      retryAt: turnReserveBlock ? reserveResetAt : now,
+      nativeMessage: turnReserveBlock ? (nativeMessage ?? undefined) : undefined,
     });
   }
   return {

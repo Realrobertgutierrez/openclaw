@@ -19,6 +19,10 @@ export function extractCodexRetryHint(message: string | undefined): string | und
   return message?.match(CODEX_RETRY_ADVICE)?.[1]?.trim();
 }
 
+export function stripCodexRetryHint(message: string | null | undefined): string | undefined {
+  return message?.replace(CODEX_RETRY_ADVICE, "").trim();
+}
+
 /** Render the measured wait without turning a lower bound into a promise. */
 export function formatCodexQuotaRetryGuidance(params: {
   message: string | undefined;
@@ -37,7 +41,7 @@ export function formatCodexQuotaRetryGuidance(params: {
     ? undefined
     : minimumResetAt === undefined
       ? message
-      : message?.replace(CODEX_RETRY_ADVICE, "").trim();
+      : stripCodexRetryHint(message);
   if (explanation) {
     parts.push(explanation);
   }
