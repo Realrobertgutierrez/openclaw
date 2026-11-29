@@ -81,7 +81,11 @@ export async function prepareCodexAttemptRoute(
         onNotification: enqueueNotification,
         onRequest: handleServerRequest,
         readFailureRateLimits: () =>
-          readCodexTurnRateLimits(resourceState.client, state.rateLimitsBeforeLastTurnStart),
+          readCodexTurnRateLimits(
+            resourceState.client,
+            state.rateLimitsBeforeLastTurnStart,
+            route.overlappedNativeTurn,
+          ),
       });
       resourceState.routeActivated = true;
     }

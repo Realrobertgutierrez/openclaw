@@ -134,6 +134,7 @@ export async function startCodexAttemptTurn(
         error: turnStartError,
         errorNotification: state.latestStartupErrorNotification,
         rateLimitsBeforeTurnStart: state.rateLimitsBeforeLastTurnStart,
+        overlappedNativeTurn: resourceState.turnRoute?.overlappedNativeTurn,
         timeoutMs: appServer.requestTimeoutMs,
         signal: runAbortController.signal,
       });

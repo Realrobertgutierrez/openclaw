@@ -15,46 +15,21 @@ import type {
 import { abortReason, waitForPromiseOrAbort } from "./timeout.js";
 import type {
   CodexAppServerServerRequest,
+  CodexThreadNotificationHandler,
+  CodexThreadRouteHandlers,
+  CodexThreadRouteReservation,
   CodexThreadRouteScope,
-  CodexThreadRequestHandler,
 } from "./turn-router.types.js";
 
 const DEFAULT_PREBIND_NOTIFICATION_LIMIT = 256;
 const DEFAULT_GLOBAL_WARNING_LIMIT = 32;
 export const CODEX_APP_SERVER_NATIVE_TURN_WAIT_TIMEOUT_MS = 30_000;
 
-export type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.types.js";
-type CodexThreadNotificationHandler = (
-  notification: CodexPreparedServerNotification,
-  scope: CodexThreadRouteScope,
-) => Promise<void> | void;
-type CodexThreadNotificationReceivedHandler = (
-  notification: CodexPreparedServerNotification,
-  scope: CodexThreadRouteScope,
-  receivedAtMs: number,
-) => void;
-type CodexThreadRouteHandlers = {
-  onNotificationReceived?: CodexThreadNotificationReceivedHandler;
-  onNotification?: CodexThreadNotificationHandler;
-  onRequest?: CodexThreadRequestHandler;
-  readFailureRateLimits?: () => JsonValue | undefined;
-};
-
-export type CodexThreadRouteReservation = {
-  readonly threadId: string;
-  readonly signal: AbortSignal;
-  readonly observedNativeTurnId?: string;
-  readonly completed: boolean;
-  activate: (handlers: CodexThreadRouteHandlers) => Promise<void>;
-  armTurn: () => void;
-  bindTurn: (
-    turnId: string,
-    options?: { completed?: boolean; beforeNotifications?: Promise<void> },
-  ) => Promise<void>;
-  cancelTurn: () => Promise<void>;
-  drain: () => Promise<void>;
-  release: () => void;
-};
+export type {
+  CodexAppServerServerRequest,
+  CodexThreadRouteReservation,
+  CodexThreadRouteScope,
+} from "./turn-router.types.js";
 
 type RouteOptions = Partial<CodexThreadRouteHandlers> & {
   threadId: string;
@@ -95,6 +70,7 @@ type Route = {
   notificationPause?: Promise<void>;
   notificationTail: Promise<void>;
   observedNativeTurn?: { id: string; completed: boolean };
+  overlappedNativeTurn: boolean;
   completedNativeTurnIds: Set<string>;
   ignoredTurnNotificationKeys: Set<string>;
   detachReleaseOn?: () => void;
@@ -182,6 +158,7 @@ class ClientTurnRouter {
         scope: { threadId },
       })),
       notificationTail: Promise.resolve(),
+      overlappedNativeTurn: false,
       completedNativeTurnIds: new Set(),
       ignoredTurnNotificationKeys: new Set(),
     };
@@ -206,6 +183,9 @@ class ClientTurnRouter {
       },
       get completed() {
         return Boolean(route.turnId && route.completedNativeTurnIds.has(route.turnId));
+      },
+      get overlappedNativeTurn() {
+        return route.overlappedNativeTurn;
       },
       activate: (handlers) => this.activate(route, handlers),
       armTurn: () => this.armTurn(route),
@@ -333,6 +313,18 @@ class ClientTurnRouter {
       throw new Error(`codex app-server thread route cannot arm from ${route.gate}`);
     }
     route.gate = "armed";
+    route.overlappedNativeTurn = false;
+    // Account notices have no thread ID. Keep ambiguity even if the sibling settles first.
+    for (const peer of this.routes.values()) {
+      if (
+        peer !== route &&
+        peer.gate !== "open" &&
+        !peer.observedNativeTurn?.completed &&
+        !(peer.turnId && peer.completedNativeTurnIds.has(peer.turnId))
+      ) {
+        route.overlappedNativeTurn = peer.overlappedNativeTurn = true;
+      }
+    }
     route.ignoredTurnNotificationKeys.clear();
     route.completedNativeTurnIds.clear();
     // A native turn started before our rejected turn/start remains authoritative;
