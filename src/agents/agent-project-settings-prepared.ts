@@ -24,8 +24,6 @@ type PreparedSettingsParams = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 };
 
-type ContinuationRetrySettings = Readonly<{ maxRetries?: number; maxRetryDelayMs?: number }>;
-
 type PreparedSettings = {
   cwd: string;
   agentDir: string;
@@ -35,7 +33,7 @@ type PreparedSettings = {
   globalSettings: AgentSettingsSnapshot;
   projectSettings: AgentSettingsSnapshot;
   pluginSettings: AgentSettingsSnapshot;
-  continuationRetry: ContinuationRetrySettings;
+  providerRetryCount: number | undefined;
   embeddedSnapshot?: AgentSettingsSnapshot;
 };
 
@@ -71,12 +69,6 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
       ...params,
       pluginMetadataSnapshot: metadata,
     });
-    const retry = buildEmbeddedAgentSettingsSnapshot({
-      globalSettings,
-      pluginSettings,
-      projectSettings,
-      policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
-    }).retry?.provider;
     prepared = {
       cwd: params.cwd,
       agentDir: params.agentDir,
@@ -86,7 +78,12 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
       globalSettings,
       projectSettings,
       pluginSettings,
-      continuationRetry: { maxRetries: retry?.maxRetries, maxRetryDelayMs: retry?.maxRetryDelayMs },
+      providerRetryCount: buildEmbeddedAgentSettingsSnapshot({
+        globalSettings,
+        pluginSettings,
+        projectSettings,
+        policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
+      }).retry?.provider?.maxRetries,
     };
   }
   preparedSessionSettings.delete(params.sessionId);
@@ -95,9 +92,7 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
   return prepared;
 }
 
-/** Explicit settings only: absence preserves harness policy and host defaults. */
-export function prepareAgentContinuationRetrySettings(
-  params: PreparedSettingsParams,
-): ContinuationRetrySettings {
-  return prepareAgentSettingsSnapshot(params).continuationRetry;
+/** Absence must preserve a harness's shipped result budget and the host defaults. */
+export function prepareAgentProviderRetryCount(params: PreparedSettingsParams): number | undefined {
+  return prepareAgentSettingsSnapshot(params).providerRetryCount;
 }

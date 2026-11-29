@@ -10,7 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import { prepareAgentContinuationRetrySettings } from "./agent-project-settings-prepared.js";
+import { prepareAgentProviderRetryCount } from "./agent-project-settings-prepared.js";
 import {
   buildEmbeddedAgentSettingsSnapshot,
   resolveEmbeddedAgentProjectSettingsPolicy,
@@ -107,10 +107,7 @@ it.each([undefined, 0, 7])("preserves stored settings (%s)", async (maxRetries) 
   await fs.writeFile(globalPath, globalBytes);
   await fs.writeFile(projectPath, projectBytes);
   // Native preparation runs first; embedded preparation must reuse its frozen inputs.
-  expect(prepareAgentContinuationRetrySettings(params)).toEqual({
-    maxRetries,
-    maxRetryDelayMs: 2_500,
-  });
+  expect(prepareAgentProviderRetryCount(params)).toBe(maxRetries);
   const prepared = prepare(params);
   const expectedProvider = { maxRetries, timeoutMs: 9_000, maxRetryDelayMs: 2_500 };
   expect(prepared.getProviderRetrySettings()).toEqual(expectedProvider);
@@ -134,22 +131,19 @@ it.each([undefined, 0, 7])("preserves stored settings (%s)", async (maxRetries) 
   expect(next.getProviderRetrySettings()).toEqual(expectedProvider);
 });
 
-it.each([undefined, 0, 4])(
-  "preserves explicit count %s without inventing a cap",
-  async (maxRetries) => {
-    await using params = await createSettingsWorkspace();
-    await writeJson(params.globalPath, { retry: { provider: { maxRetries } } });
-    expect(prepareAgentContinuationRetrySettings(params)).toEqual({ maxRetries });
-    // Sharing the snapshot must not remove the embedded manager's existing delay default.
-    expect(prepare(params).getProviderRetrySettings()).toEqual({
-      maxRetries,
-      timeoutMs: undefined,
-      maxRetryDelayMs: 60_000,
-    });
-  },
-);
+it.each([undefined, 0, 4])("projects only the explicit count %s", async (maxRetries) => {
+  await using params = await createSettingsWorkspace();
+  await writeJson(params.globalPath, { retry: { provider: { maxRetries } } });
+  expect(prepareAgentProviderRetryCount(params)).toBe(maxRetries);
+  // Sharing the snapshot must not remove the embedded manager's existing delay default.
+  expect(prepare(params).getProviderRetrySettings()).toEqual({
+    maxRetries,
+    timeoutMs: undefined,
+    maxRetryDelayMs: 60_000,
+  });
+});
 
-it("does not bring embedded validation, compaction, or timeouts into native setup", async () => {
+it("does not admit embedded retired settings, compaction or delay policy into native setup", async () => {
   await using params = await createSettingsWorkspace();
   await writeJson(params.globalPath, {
     queueMode: "all",
@@ -157,10 +151,7 @@ it("does not bring embedded validation, compaction, or timeouts into native setu
     compaction: { reserveTokens: -1 },
     retry: { provider: { maxRetries: 0, maxRetryDelayMs: 5, timeoutMs: 9 } },
   });
-  expect(prepareAgentContinuationRetrySettings(params)).toEqual({
-    maxRetries: 0,
-    maxRetryDelayMs: 5,
-  });
+  expect(prepareAgentProviderRetryCount(params)).toBe(0);
   expect(() => prepare(params)).toThrow("queueMode: use steeringMode");
 });
 describe("createPreparedEmbeddedAgentSettingsManager", () => {
@@ -240,9 +231,7 @@ describe("createPreparedEmbeddedAgentSettingsManager", () => {
         },
         pluginMetadataSnapshot: bundleSnapshot(pluginRoot, "retry-bundle"),
       };
-      expect(prepareAgentContinuationRetrySettings(input).maxRetries).toBe(
-        testCase.policy === "ignore" ? 1 : 0,
-      );
+      expect(prepareAgentProviderRetryCount(input)).toBe(testCase.policy === "ignore" ? 1 : 0);
       const settingsManager = prepare(input);
       expect(settingsManager.getGlobalSettings().shellCommandPrefix).toBe(
         testCase.shellCommandPrefix,
@@ -262,18 +251,14 @@ describe("createPreparedEmbeddedAgentSettingsManager", () => {
         ...globalSettings,
         compaction: { ...globalSettings.compaction, keepRecentTokens: 45_000 },
       });
-      expect(prepareAgentContinuationRetrySettings(input).maxRetries).toBe(
-        testCase.policy === "ignore" ? 1 : 0,
-      );
+      expect(prepareAgentProviderRetryCount(input)).toBe(testCase.policy === "ignore" ? 1 : 0);
       expect(settingsManager.getCompactionKeepRecentTokens()).toBe(23_000);
       const nextSettingsManager = prepare(input);
       expect(nextSettingsManager.getCompactionKeepRecentTokens()).toBe(23_000);
       expect(nextSettingsManager.getCompactionReserveTokens()).toBe(testCase.reserveTokens);
       expect(nextSettingsManager.getRetryEnabled()).toBe(false);
       clearPreparedEmbeddedAgentSettings([params.sessionId]);
-      expect(prepareAgentContinuationRetrySettings(input).maxRetries).toBe(
-        testCase.policy === "ignore" ? 1 : 2,
-      );
+      expect(prepareAgentProviderRetryCount(input)).toBe(testCase.policy === "ignore" ? 1 : 2);
       expect(prepare(input).getCompactionKeepRecentTokens()).toBe(45_000);
     },
   );

@@ -94,6 +94,7 @@ type CodexUsageLimitErrorSource = {
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   reserveNotice?: JsonValue;
+  turnStartReceipt?: CodexTurnRateLimitCheckpoint;
   // A captured absence is also authoritative; account refresh only updates guidance and quota.
   nativeRateLimitReachedType: string | undefined;
   rateLimitsForProfile?: CodexRateLimitObservation;
@@ -413,9 +414,13 @@ async function refreshCodexUsageLimitError(params: {
     return undefined;
   }
   // An explicitly typed inline account refusal owns startup even if a Reserve notice was nearby.
+  const inlineReserve = resolveCodexTurnReserveBlock([params.source.rateLimits]);
+  const inlineReserveRefusal = inlineReserve?.rateLimitReachedType != null;
   const initialReserve = readCodexAccountSnapshot(params.source.rateLimits)?.rateLimitReachedType
     ? []
-    : [params.source.reserveNotice, params.source.rateLimits];
+    : inlineReserveRefusal
+      ? [params.source.rateLimits]
+      : [params.source.reserveNotice, params.source.rateLimits];
   // A later notice can refine timing but cannot change the failed turn's route.
   const reserveRefused = resolveCodexTurnReserveBlock(initialReserve);
   // A Reserve reset can explain the failed request without settling account quota.
@@ -466,10 +471,12 @@ async function refreshCodexUsageLimitError(params: {
       ))
       ? { ...selected, minimumResetOnly: true as const }
       : selected;
+  const reserveCheckpoint =
+    (inlineReserveRefusal ? params.source.turnStartReceipt : undefined) ?? params.checkpoint;
   const turnReserveBlock = reserveRefused
     ? resolveCodexTurnReserveBlock(
-        [readCodexTurnReserveNotification(latest, params.checkpoint), ...initialReserve],
-        (latest?.reserveRecoveryOrder ?? 0) > (params.checkpoint?.order ?? Infinity),
+        [readCodexTurnReserveNotification(latest, reserveCheckpoint), ...initialReserve],
+        (latest?.reserveRecoveryOrder ?? 0) > (reserveCheckpoint?.order ?? Infinity),
       )
     : null;
   const message = formatCodexUsageLimitErrorMessage({
@@ -651,6 +658,7 @@ function readCodexTurnStartUsageLimitErrorSource(
     nativeRateLimitReachedType,
     rateLimits: errorPayload.rateLimits,
     reserveNotice,
+    turnStartReceipt: error instanceof CodexAppServerRpcError ? error.turnStartReceipt : undefined,
     rateLimitsForProfile: newerAccount
       ? {
           ...newerAccount,

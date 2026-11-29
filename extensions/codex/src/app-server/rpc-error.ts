@@ -1,5 +1,9 @@
 import { coerceErrorMessage, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isJsonObject, type JsonValue } from "./protocol.js";
+import {
+  captureCodexRateLimitCheckpoint,
+  type CodexTurnRateLimitCheckpoint,
+} from "./rate-limit-checkpoint.js";
 
 export const CODEX_APP_SERVER_OVERLOADED_ERROR_CODE = -32_001;
 
@@ -41,6 +45,7 @@ export class CodexAppServerRpcError extends Error {
   readonly code?: number;
   readonly data?: JsonValue;
   readonly method: string;
+  readonly turnStartReceipt?: CodexTurnRateLimitCheckpoint;
 
   constructor(error: { code?: number; message: string; data?: JsonValue }, method: string) {
     const message = error.message || `${method} failed`;
@@ -50,6 +55,9 @@ export class CodexAppServerRpcError extends Error {
     this.code = error.code;
     this.data = error.data;
     this.method = method;
+    if (method === "turn/start") {
+      this.turnStartReceipt = captureCodexRateLimitCheckpoint();
+    }
   }
 }
 

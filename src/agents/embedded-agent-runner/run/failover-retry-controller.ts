@@ -46,7 +46,6 @@ function resolveTransientRetryDelayMs(params: {
   retryAfterMs?: number;
   elapsedMs?: number;
   maxElapsedMs?: number;
-  maxBackoffMs?: number;
   rateLimit: boolean;
 }): number | undefined {
   const remainingMs =
@@ -69,7 +68,7 @@ function resolveTransientRetryDelayMs(params: {
   const retryAfterMs = providerTiming ? Math.max(0, Math.ceil(params.retryAfterMs ?? 0)) : 0;
   // Provider timing is a floor for jittered backoff: short rate-limit hints under
   // sustained org saturation exhaust the budget in seconds and synchronize sessions.
-  const delayMs = Math.max(Math.min(jitteredMs, params.maxBackoffMs ?? Infinity), retryAfterMs);
+  const delayMs = Math.max(jitteredMs, retryAfterMs);
   return delayMs <= remainingMs ? delayMs : undefined;
 }
 
@@ -457,7 +456,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retryNumber: retryCount + 1,
         retryAfterMs: retry.retryAfterMs,
         rateLimit,
-        maxBackoffMs: nativeRateLimit?.kind === "route" ? retryDelayCapMs : undefined,
         maxElapsedMs: sharedTpmFallback ? SHARED_TPM_FALLBACK_RETRY_TIME_MS : undefined,
         // Reaching an output ceiling can take minutes of useful generation.
         // Keep its count budget and timeout controls without the outage time window.

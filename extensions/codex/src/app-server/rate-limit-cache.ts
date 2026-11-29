@@ -4,6 +4,10 @@ import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import { mergeAccountReadForDisplay, mergeRateLimitUpdate } from "./rate-limit-cache-display.js";
 import {
+  captureCodexRateLimitCheckpoint,
+  type CodexTurnRateLimitCheckpoint,
+} from "./rate-limit-checkpoint.js";
+import {
   confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
   isMeasuredRateLimitWindow,
@@ -32,7 +36,7 @@ export type CodexRateLimitObservation = {
   confirmedAccountCapacity?: true;
   minimumResetOnly?: true;
 };
-export type CodexTurnRateLimitCheckpoint = { order: number; requestedAt: number };
+export { captureCodexRateLimitCheckpoint, type CodexTurnRateLimitCheckpoint };
 
 type AccountMeterEvidence = {
   order: number;
@@ -65,15 +69,6 @@ const rateLimitsByClient = defineCodexBuildState(
   "openclaw.codexAppServerQuotaObservations",
   () => new WeakMap<CodexAppServerClient, CodexRateLimitCacheState>(),
 )();
-const observationOrder = defineCodexBuildState("openclaw.codexAppServerQuotaOrder", () => ({
-  value: 0,
-}))();
-
-/** Order by dispatch or notification, including events in the same millisecond. */
-export function captureCodexRateLimitCheckpoint(): CodexTurnRateLimitCheckpoint {
-  return { order: ++observationOrder.value, requestedAt: Date.now() };
-}
-
 /** Remember explicit spending evidence without adopting the accompanying account meters. */
 export function rememberCodexSpendControl(
   client: CodexAppServerClient,

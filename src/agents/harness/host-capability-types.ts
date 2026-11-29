@@ -75,9 +75,9 @@ export type AgentHarnessHostCapabilities = Readonly<{
     }>,
   ) => Promise<readonly AgentMessage[]>;
   /**
-   * Freeze host continuation settings before tools or inference, using the native
+   * Freeze the host continuation count before tools or inference, using the native
    * owner's admitted Gateway-local cwd. Never pass a remote/container path.
-   * Repeat calls must use the same cwd; omission preserves the harness result policy.
+   * Repeat calls must use the same cwd; omission preserves the harness result budget.
    */
   prepareContinuationRetryCount?: (workspace: Readonly<{ cwd: string }>) => void;
   /** Capture admitted request ancestry for descendants that outlive this foreground turn. */

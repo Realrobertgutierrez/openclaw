@@ -554,15 +554,13 @@ closes. This does not sandbox trusted in-process plugin code.
 ## Native harness continuation retry settings
 
 `AgentHarnessHostCapabilities.prepareContinuationRetryCount?.({ cwd })` prepares
-the host's continuation retry settings from the native owner's admitted **Gateway-local**
+the host's continuation retry count from the native owner's admitted **Gateway-local**
 execution directory. Call it after permission and workspace resolution, before tools
 or inference, inside the attempt's cleanup owner. Do not pass a remote or container
 path, infer a Gateway mirror, or call it from isolated finalization.
 
-The host freezes `retry.provider.maxRetries` and `retry.provider.maxRetryDelayMs`,
-including absence. An explicit count overrides the harness result's retry count.
-An explicit delay cap applies only to OpenClaw's continuation wait after a typed
-native route refusal, such as Codex Reserve. Repeated calls
+The host freezes `retry.provider.maxRetries`, including absence, and applies an
+explicit count over the harness result's `providerRetryMaxRetries`. Repeated calls
 with the same cwd reuse that prepared value; changing cwd throws. Retained callbacks
 reject after their host or admission closes. Native request retries, delay policy,
 and timeouts remain harness-owned.

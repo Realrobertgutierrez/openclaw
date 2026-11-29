@@ -261,26 +261,6 @@ it.each([
 );
 
 it.each([
-  ["no floor", undefined, 250],
-  ["floor at the cap", 250, 250],
-  ["floor above the cap", 251, undefined],
-] as const)("caps the native route retry wait with %s", async (_label, retryAfterMs, delayMs) => {
-  vi.spyOn(Math, "random").mockReturnValue(0.5);
-  const promptError = new Error("Reserve temporarily unavailable");
-  recordNativeRateLimitFailure(promptError, { kind: "route" });
-  await checkRetry(
-    { reason: "rate_limit", promptError, retryAfterMs, maxRetryDelayMs: 250, onRetry },
-    delayMs !== undefined,
-  );
-  if (delayMs === undefined) {
-    expectNoRetry();
-  } else {
-    expect(sleep).toHaveBeenCalledExactlyOnceWith(delayMs, undefined);
-    expect(onRetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ delayMs }));
-  }
-});
-
-it.each([
   { source: "measured reset", retryAt: 5_000, floor: 5_000 },
   { source: "explicit short hint", retryAt: undefined, floor: 1_000 },
   { source: "no timing", retryAt: undefined, floor: undefined },

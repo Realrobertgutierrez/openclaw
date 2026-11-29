@@ -236,8 +236,8 @@ it.each([
   }
 });
 
-it.each(["split notices", "complete notice"] as const)(
-  "only retires an inline Reserve refusal on complete recovery: %s",
+it.each(["split notices", "before refusal", "after receipt", "during refresh"] as const)(
+  "only retires an inline Reserve refusal on a later complete notice: %s",
   async (scenario) => {
     const identity = {} as CodexAppServerClient;
     const notice = (meters: {
@@ -245,14 +245,14 @@ it.each(["split notices", "complete notice"] as const)(
       secondary?: { usedPercent: number };
     }) =>
       mergeCodexRateLimitsUpdate(identity, { rateLimits: { limitId: "gpt-reserve", ...meters } });
+    const primary = { usedPercent: 20 };
+    const secondary = { usedPercent: 35 };
     const client = Object.assign(identity, {
       request: vi.fn(async () => {
-        const primary = { usedPercent: 20 };
-        const secondary = { usedPercent: 35 };
         if (scenario === "split notices") {
           notice({ primary });
           notice({ secondary });
-        } else {
+        } else if (scenario === "during refresh") {
           notice({ primary, secondary });
         }
         return {
@@ -264,24 +264,34 @@ it.each(["split notices", "complete notice"] as const)(
       }),
     });
     const refusal = { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" };
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    if (scenario === "before refusal") {
+      notice({ primary, secondary });
+    }
+    const error = new CodexAppServerRpcError(
+      {
+        code: -32603,
+        message: "Try again in 1 second.",
+        data: {
+          codexErrorInfo: "usageLimitExceeded",
+          rateLimits: { rateLimits: refusal },
+        },
+      },
+      "turn/start",
+    );
+    if (scenario === "after receipt") {
+      notice({ primary, secondary });
+    }
     const result = await resolveCodexTurnStartError({
       client,
       model: "chat",
-      rateLimitsBeforeTurnStart: captureCodexRateLimitCheckpoint(),
-      error: new CodexAppServerRpcError(
-        {
-          code: -32603,
-          message: "Try again in 1 second.",
-          data: {
-            codexErrorInfo: "usageLimitExceeded",
-            rateLimits: { rateLimits: refusal },
-          },
-        },
-        "turn/start",
-      ),
+      rateLimitsBeforeTurnStart: checkpoint,
+      error,
     });
     expect(result?.promptError).toMatchObject({ code: "rate_limit_reached" });
-    expect(result?.turnReserveBlocked).toBe(scenario === "split notices");
+    expect(result?.turnReserveBlocked).toBe(
+      scenario === "split notices" || scenario === "before refusal",
+    );
   },
 );
 
