@@ -291,11 +291,17 @@ function reconcileAccountQuota(
   };
 }
 
+export type NativeAccountBillingEvidence = {
+  state: "depleted" | "allowed";
+  /** The adapter observed an earlier depletion from the same client and tick. */
+  sameTickRecovery?: true;
+};
+
 /** Apply native account or timed model quota evidence to the current usage row. */
 export function reduceAuthProfileQuota(params: {
   existing: ProfileUsageStats;
   blockedUntil: number | null | undefined;
-  accountBilling?: "depleted" | "allowed";
+  accountBilling?: NativeAccountBillingEvidence;
   source: AuthProfileBlockedSource;
   modelId?: string;
   observedAt: number;
@@ -305,12 +311,14 @@ export function reduceAuthProfileQuota(params: {
 }): ProfileUsageStats | undefined {
   const { existing, blockedUntil, source, modelId, observedAt, reportedAt, now } = params;
   if (params.accountBilling) {
-    const clearsBilling = params.accountBilling === "allowed";
+    const clearsBilling = params.accountBilling.state === "allowed";
     const previousBillingAt = existing.lastAccountBillingAt ?? 0;
     if (
       previousBillingAt > observedAt ||
       (previousBillingAt === observedAt &&
-        (clearsBilling || existing.accountBillingUntil !== undefined))
+        (clearsBilling
+          ? !params.accountBilling.sameTickRecovery || existing.accountBillingUntil === undefined
+          : existing.accountBillingUntil !== undefined))
     ) {
       return undefined;
     }

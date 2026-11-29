@@ -64,14 +64,7 @@ export function mergeAccountReadForDisplay(
   if (!notice || resolveCodexRateLimitId(notice) !== "codex") {
     return allowance === undefined ? read : { ...envelope, ordinaryUsageAllowed: allowance };
   }
-  const ordinary = readObjectField(envelope, "rateLimits");
-  const bucket = readObjectField(readObjectField(envelope, "rateLimitsByLimitId"), "codex");
-  const prior =
-    bucket && resolveCodexRateLimitId(bucket) === "codex"
-      ? bucket
-      : ordinary && resolveCodexRateLimitId(ordinary) === "codex"
-        ? ordinary
-        : undefined;
+  const prior = readOrdinaryRateLimitRow(envelope);
   // Keep the read’s independent meters for display without giving them settlement authority.
   const readWithReserve = reserve
     ? mergeRateLimitUpdate(read, reserve, "gpt-reserve", false)
@@ -88,6 +81,28 @@ export function mergeAccountReadForDisplay(
     true,
   );
   return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
+}
+
+export function mergeCodexAccountDisplayMetadata(current: JsonValue, read: JsonValue): JsonValue {
+  const prior = readOrdinaryRateLimitRow(current);
+  const fresh = readOrdinaryRateLimitRow(read);
+  if (!fresh) {
+    return current;
+  }
+  const update = { ...prior };
+  for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
+    if (fresh[key] != null) {
+      update[key] = fresh[key];
+    }
+  }
+  return mergeRateLimitUpdate(current, update, "codex", false);
+}
+
+function readOrdinaryRateLimitRow(value: JsonValue): JsonObject | undefined {
+  const envelope = isJsonObject(value) ? value : undefined;
+  const primary = readObjectField(envelope, "rateLimits");
+  const bucket = readObjectField(readObjectField(envelope, "rateLimitsByLimitId"), "codex");
+  return [bucket, primary].find((row) => row && resolveCodexRateLimitId(row) === "codex");
 }
 
 function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {

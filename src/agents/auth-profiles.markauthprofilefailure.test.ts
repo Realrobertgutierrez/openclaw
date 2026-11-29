@@ -351,8 +351,12 @@ it("orders native billing independently of meter commits and successful turns", 
   expect(loadStore(auth.agentDir).usageStats?.[profileId]?.accountBillingUntil).toBe(
     billingDeadline,
   );
-  await settleBilling({ ...profile, state: "allowed", observedAt: observedAt + 1 });
-  await settleBilling({ ...profile, state: "depleted", observedAt });
+  await settleBilling({ ...profile, state: "allowed", observedAt });
+  expect(loadStore(auth.agentDir).usageStats?.[profileId]?.accountBillingUntil).toBe(
+    billingDeadline,
+  );
+  await settleBilling({ ...profile, state: "allowed", observedAt, sameTickRecovery: true });
+  await settleBilling({ ...profile, state: "depleted", observedAt: observedAt - 1 });
   const recovered = loadStore(auth.agentDir);
   expect(recovered.usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
   expect(recovered.usageStats?.[profileId]?.blockedUntil).toBe(meterDeadline);

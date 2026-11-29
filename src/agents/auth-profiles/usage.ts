@@ -54,6 +54,7 @@ import {
   reduceAuthProfileQuota,
   reduceWhamReprobe,
   resolveWhamReprobeTarget,
+  type NativeAccountBillingEvidence,
   type WhamCooldownProbeResult,
 } from "./usage-reduction.js";
 import {
@@ -678,14 +679,14 @@ export function markAuthProfileBlockedUntil(params: AuthProfileQuotaWindow): Pro
 
 /** Official native harnesses settle direct billing evidence independently of quota. */
 export function settleNativeAuthProfileBilling(
-  target: AuthProfileQuotaTarget & { state: "depleted" | "allowed"; observedAt: number },
+  target: AuthProfileQuotaTarget & NativeAccountBillingEvidence & { observedAt: number },
 ): Promise<void> {
-  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target.state);
+  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target);
 }
 
 async function settleAuthProfileQuota(
   params: Omit<AuthProfileQuotaWindow, "blockedUntil"> & { blockedUntil?: number | null },
-  accountBilling?: "depleted" | "allowed",
+  accountBilling?: NativeAccountBillingEvidence,
 ): Promise<void> {
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
@@ -754,11 +755,9 @@ export async function markInlineProviderApiKeyFailure(params: {
   }
 
   const usageId = resolveInlineProviderApiKeyUsageId(provider);
-
   const receipt = await persistInlineAuthFailure(agentDir, { provider, reason, modelId });
-  if (receipt) {
-    store.usageStats = applyScopedAuthReadThrough(receipt.store).usageStats;
-    return;
+  if (!receipt) {
+    return logDroppedAuthProfileBookkeeping("inline_api_key_failure", usageId);
   }
-  logDroppedAuthProfileBookkeeping("inline_api_key_failure", usageId);
+  store.usageStats = applyScopedAuthReadThrough(receipt.store).usageStats;
 }

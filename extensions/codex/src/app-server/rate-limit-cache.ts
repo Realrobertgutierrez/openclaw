@@ -2,7 +2,7 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
-import { isCodexBillingOnlyAllowance } from "./rate-limit-billing.js";
+import { retainDisplayOnMeterlessCodexAllowance } from "./rate-limit-billing.js";
 import { mergeAccountReadForDisplay, mergeRateLimitUpdate } from "./rate-limit-cache-display.js";
 import {
   captureCodexRateLimitCheckpoint,
@@ -301,7 +301,7 @@ export function rememberCodexRateLimitsRead(
   const replySpendControl = replyAccount?.spendControlReached;
   const receivedAt = Date.now();
   // A billing-only reply neither replaces display meters nor makes them fresher.
-  const preserveDisplay = currentState?.value !== undefined && isCodexBillingOnlyAllowance(value);
+  const retainedDisplay = retainDisplayOnMeterlessCodexAllowance(currentState?.value, value);
   const accountMeters =
     value === undefined
       ? currentState?.accountMeters
@@ -322,18 +322,15 @@ export function rememberCodexRateLimitsRead(
       };
     }
     if (value !== undefined || adoptReplySpending) {
+      const reserve = readCodexTurnReserveNotification(currentState, checkpoint);
       rateLimitsByClient.set(client, {
         ...currentState,
         accountMeters,
         accountRefusalReadOrder,
-        ...(value !== undefined && !preserveDisplay
+        ...(value !== undefined
           ? {
-              value: mergeAccountReadForDisplay(
-                value,
-                settled.value,
-                readCodexTurnReserveNotification(currentState, checkpoint),
-              ),
-              updatedAtMs: receivedAt,
+              value: retainedDisplay ?? mergeAccountReadForDisplay(value, settled.value, reserve),
+              updatedAtMs: retainedDisplay === undefined ? receivedAt : currentState.updatedAtMs,
             }
           : {}),
         ...(adoptReplySpending
@@ -425,8 +422,9 @@ export function rememberCodexRateLimitsRead(
   const hasAccount =
     untimedCause || (coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt));
   rateLimitsByClient.set(client, {
-    value: preserveDisplay ? currentState.value : value,
-    updatedAtMs: preserveDisplay ? currentState.updatedAtMs : receivedAt,
+    value: retainedDisplay ?? value,
+    updatedAtMs:
+      retainedDisplay === undefined ? receivedAt : (currentState?.updatedAtMs ?? receivedAt),
     accountObservation: hasAccount || refused ? observation : currentState?.accountObservation,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     accountMeters,

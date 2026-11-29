@@ -93,7 +93,7 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
 
 it("keeps a measured quota notice across a different turn's billing-only read", async () => {
   const now = 1_900_000_000_000;
-  vi.spyOn(Date, "now").mockReturnValue(now);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const ordinary = {
     limitId: "codex",
     primary: { usedPercent: 20 },
@@ -102,7 +102,10 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
   const client = {
     request: vi
       .fn()
-      .mockResolvedValueOnce({ ordinaryUsageAllowed: true, rateLimits: { limitId: "codex" } })
+      .mockResolvedValueOnce({
+        ordinaryUsageAllowed: true,
+        rateLimits: { limitId: "codex", planType: "pro", credits: { balance: "8" } },
+      })
       .mockRejectedValueOnce(new Error("quota read unavailable")),
   } as unknown as CodexAppServerClient;
   rememberCodexRateLimitsRead(client, { rateLimits: ordinary });
@@ -110,6 +113,7 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
   mergeCodexRateLimitsUpdate(client, {
     rateLimits: { ...ordinary, primary: { usedPercent: 100, resetsAt: now / 1000 + 300 } },
   });
+  clock.mockReturnValue(now + 1);
   const second = captureCodexRateLimitCheckpoint();
   const promptError = resolveCodexPromptError(
     { message: "Usage limit reached.", codexErrorInfo: "usageLimitExceeded" },
@@ -120,11 +124,15 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
     promptError,
     checkpoint: second,
   });
-  expect(billing?.accountBilling).toEqual({ state: "allowed", observedAt: now });
+  expect(billing?.accountBilling).toEqual({ state: "allowed", observedAt: now + 1 });
   expect(billing?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
-  expect(
-    buildCodexAppServerUsageSnapshot(readRecentCodexRateLimitState(client)?.value).windows,
-  ).toMatchObject([{ usedPercent: 100, resetAt: now + 300_000 }, { usedPercent: 35 }]);
+  const display = readRecentCodexRateLimitState(client);
+  expect(display?.updatedAtMs).toBe(now);
+  expect(buildCodexAppServerUsageSnapshot(display?.value, { accountDetails: true })).toMatchObject({
+    windows: [{ usedPercent: 100, resetAt: now + 300_000 }, { usedPercent: 35 }],
+    plan: "pro",
+    billing: [{ type: "balance", amount: 8, unit: "credits" }],
+  });
   const quota = await refreshCodexUsageLimitPromptError({ client, promptError, checkpoint: first });
   expect(quota?.message).toContain("Next reset in 5 minutes");
   expect(resolveCodexAccountUsageLimitResetAtMs(quota?.rateLimitsForProfile?.value, now)).toBe(
