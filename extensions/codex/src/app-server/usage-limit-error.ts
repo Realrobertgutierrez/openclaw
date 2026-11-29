@@ -15,6 +15,7 @@ import { isJsonObject, type CodexServerNotification, type JsonValue } from "./pr
 import {
   captureCodexRateLimitCheckpoint,
   isUntimedCodexAccountRead,
+  projectCodexAccountWindows,
   readCodexTurnReserveNotification,
   readRecentCodexRateLimitState,
   reconcileCodexAccountObservation,
@@ -411,7 +412,10 @@ async function refreshCodexUsageLimitError(params: {
   if (params.source.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
   }
-  const initialReserve = [params.source.reserveNotice, params.source.rateLimits];
+  // An explicitly typed inline account refusal owns startup even if a Reserve notice was nearby.
+  const initialReserve = readCodexAccountSnapshot(params.source.rateLimits)?.rateLimitReachedType
+    ? []
+    : [params.source.reserveNotice, params.source.rateLimits];
   // A later notice can refine timing but cannot change the failed turn's route.
   const reserveRefused = resolveCodexTurnReserveBlock(initialReserve);
   // A Reserve reset can explain the failed request without settling account quota.
@@ -546,13 +550,27 @@ function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(timeoutMs: number | und
   return Math.max(100, Math.min(timeoutMs, CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS));
 }
 
-function readTurnOrdinaryLimitCode(
+function readTurnQuotaNotice(
   cached: ReturnType<typeof readRecentCodexRateLimitState>,
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
-): string | undefined {
-  return checkpoint && (cached?.accountRefusalNoticeOrder ?? 0) > checkpoint.order
-    ? readCodexAccountSnapshot(cached?.value)?.rateLimitReachedType
-    : undefined;
+) {
+  if (!checkpoint) {
+    return {};
+  }
+  const ordinary = cached?.accountRefusalNotice;
+  const currentOrdinary =
+    ordinary?.code && ordinary.order > checkpoint.order ? ordinary : undefined;
+  const reserve = readCodexTurnReserveNotification(
+    cached,
+    currentOrdinary ? { ...checkpoint, order: currentOrdinary.order } : checkpoint,
+  );
+  if (reserve && resolveCodexTurnReserveBlock([reserve])) {
+    // Once a newer Reserve refusal owns the turn, older in-turn Reserve meters can supply timing.
+    return {
+      reserve: currentOrdinary ? readCodexTurnReserveNotification(cached, checkpoint) : reserve,
+    };
+  }
+  return { ordinaryCode: currentOrdinary?.code };
 }
 
 /** Project only observations from this failed turn, never the display cache. */
@@ -561,14 +579,15 @@ export function readCodexTurnRateLimits(
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
 ): JsonValue | undefined {
   const cached = readRecentCodexRateLimitState(client);
-  const reserve = readCodexTurnReserveNotification(cached, checkpoint);
-  if (reserve && resolveCodexTurnReserveBlock([reserve])) {
+  const { reserve, ordinaryCode } = readTurnQuotaNotice(cached, checkpoint);
+  if (reserve) {
     return { rateLimits: reserve };
   }
-  const code = readTurnOrdinaryLimitCode(cached, checkpoint);
-  return code
-    ? { rateLimits: { limitId: "codex", rateLimitReachedType: code } }
-    : selectCodexTurnAccountObservation(cached, checkpoint)?.value;
+  if (ordinaryCode) {
+    return { rateLimits: { limitId: "codex", rateLimitReachedType: ordinaryCode } };
+  }
+  const account = selectCodexTurnAccountObservation(cached, checkpoint);
+  return account && projectCodexAccountWindows(account.value);
 }
 
 function readCodexTurnStartUsageLimitErrorSource(
@@ -619,14 +638,13 @@ function readCodexTurnStartUsageLimitErrorSource(
       : undefined;
   // Inline failures own their code. Without one, only the failed turn's
   // Reserve or ordinary notice can explain the refusal, not the merged cache.
-  const reserveNotice = readCodexTurnReserveNotification(cached, beforeTurnStart);
-  const reserveBlock = resolveCodexTurnReserveBlock([reserveNotice]);
+  const { reserve: reserveNotice, ordinaryCode } = readTurnQuotaNotice(cached, beforeTurnStart);
   const nativeRateLimitReachedType =
     errorPayload.rateLimits !== undefined
       ? readCodexRateLimitReachedType(errorPayload.rateLimits)
-      : reserveBlock
-        ? reserveBlock.rateLimitReachedType
-        : readTurnOrdinaryLimitCode(cached, beforeTurnStart);
+      : reserveNotice
+        ? readCodexRateLimitReachedType(reserveNotice)
+        : ordinaryCode;
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,

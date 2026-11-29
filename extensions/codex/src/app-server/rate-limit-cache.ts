@@ -55,8 +55,8 @@ type CodexRateLimitCacheState = {
   >;
   spendControlReached?: boolean;
   spendControlOrder?: number;
-  accountRefusalNoticeOrder?: number;
-  accountDenialReadOrder?: number;
+  accountRefusalNotice?: { order: number; code?: string };
+  accountRefusalReadOrder?: number;
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -97,10 +97,16 @@ function isOlderCapacity(
   state: CodexRateLimitCacheState | undefined,
 ) {
   return (
-    Math.max(state?.accountRefusalNoticeOrder ?? 0, state?.accountDenialReadOrder ?? 0) > order &&
+    Math.max(state?.accountRefusalNotice?.order ?? 0, state?.accountRefusalReadOrder ?? 0) >
+      order &&
     value !== undefined &&
     confirmsCodexAccountCapacity(value, false)
   );
+}
+
+function isOrdinaryReadRefusal(value: JsonValue | undefined, code?: string) {
+  const allowed = readOrdinaryUsageAllowed(value);
+  return allowed === false || (allowed !== true && code !== undefined);
 }
 
 /** Only account evidence gathered at or after this turn's start can settle its quota failure. */
@@ -133,7 +139,11 @@ export function selectCodexTurnAccountObservation(
     !isOlderCapacity(candidate.value, candidate.order, state) &&
     (!requiresCoverage ||
       isUntimedCodexAccountRead(candidate) ||
-      readOrdinaryUsageAllowed(candidate.value) === false ||
+      (candidate.fromAccountRead &&
+        isOrdinaryReadRefusal(
+          candidate.value,
+          readCodexAccountSnapshot(candidate.value)?.rateLimitReachedType,
+        )) ||
       coversCodexAccountRateLimitWindows(candidate.value, reference) ||
       (resolveCodexAccountUsageLimitResetAtMs(candidate.value, now, false, "lower-bound") ?? 0) >
         referenceReset)
@@ -282,10 +292,11 @@ export function rememberCodexRateLimitsRead(
   checkpoint = captureCodexRateLimitCheckpoint(),
 ): CodexRateLimitObservation | undefined {
   const currentState = rateLimitsByClient.get(client);
-  const accountDenialReadOrder =
-    readOrdinaryUsageAllowed(reply) === false
-      ? Math.max(checkpoint.order, currentState?.accountDenialReadOrder ?? 0)
-      : currentState?.accountDenialReadOrder;
+  const replyAccount = readCodexAccountSnapshot(reply);
+  const refused = isOrdinaryReadRefusal(reply, replyAccount?.rateLimitReachedType);
+  const accountRefusalReadOrder = refused
+    ? Math.max(checkpoint.order, currentState?.accountRefusalReadOrder ?? 0)
+    : currentState?.accountRefusalReadOrder;
   // A refusal notice invalidates older capacity, not independent spending or timing.
   const value = isOlderCapacity(reply, checkpoint.order, currentState) ? undefined : reply;
   const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint, value);
@@ -293,7 +304,6 @@ export function rememberCodexRateLimitsRead(
     (currentState?.spendControlOrder ?? 0) > checkpoint.order
       ? currentState?.spendControlReached
       : undefined;
-  const replyAccount = readCodexAccountSnapshot(reply);
   const replySpendControl = replyAccount?.spendControlReached;
   const receivedAt = Date.now();
   const accountMeters =
@@ -319,7 +329,7 @@ export function rememberCodexRateLimitsRead(
       rateLimitsByClient.set(client, {
         ...currentState,
         accountMeters,
-        accountDenialReadOrder,
+        accountRefusalReadOrder,
         ...(value !== undefined
           ? {
               value: mergeAccountReadForDisplay(
@@ -385,18 +395,17 @@ export function rememberCodexRateLimitsRead(
   };
   const coversKnown = coversHeldAccountWindows(currentState, value, receivedAt);
   const untimedCause = isUntimedCodexRateLimitCause(replyAccount?.rateLimitReachedType);
-  const denied = readOrdinaryUsageAllowed(value) === false;
   const hasAccount =
     untimedCause || (coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt));
   rateLimitsByClient.set(client, {
     value,
     updatedAtMs: receivedAt,
-    accountObservation: hasAccount || denied ? observation : currentState?.accountObservation,
+    accountObservation: hasAccount || refused ? observation : currentState?.accountObservation,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     accountMeters,
     reserveEvidence: currentState?.reserveEvidence,
-    accountRefusalNoticeOrder: currentState?.accountRefusalNoticeOrder,
-    accountDenialReadOrder,
+    accountRefusalNotice: currentState?.accountRefusalNotice,
+    accountRefusalReadOrder,
     spendControlReached,
     spendControlOrder:
       newerSpendControl !== undefined || reportedSpendControlReached === undefined
@@ -412,7 +421,7 @@ export function rememberCodexRateLimitsRead(
   );
   return coversKnown ||
     untimedCause ||
-    denied ||
+    refused ||
     reportedSpendControlReached !== undefined ||
     hasUnresolvedAccountExhaustion(value, receivedAt) ||
     (reset !== undefined && reset > (previousReset ?? 0))
@@ -515,11 +524,15 @@ export function mergeCodexRateLimitsUpdate(
     accountLowerBounds,
     accountMeters,
     reserveEvidence: reserveEvidence ?? currentState?.reserveEvidence,
-    accountRefusalNoticeOrder:
-      limitId === "codex" && typeof update.rateLimitReachedType === "string"
-        ? order
-        : currentState?.accountRefusalNoticeOrder,
-    accountDenialReadOrder: currentState?.accountDenialReadOrder,
+    accountRefusalNotice:
+      limitId !== "codex"
+        ? currentState?.accountRefusalNotice
+        : typeof update.rateLimitReachedType === "string"
+          ? { order, code: update.rateLimitReachedType }
+          : update.rateLimitReachedType === null && currentState?.accountRefusalNotice
+            ? { order: currentState.accountRefusalNotice.order }
+            : currentState?.accountRefusalNotice,
+    accountRefusalReadOrder: currentState?.accountRefusalReadOrder,
   });
 }
 
@@ -621,7 +634,12 @@ export function reconcileCodexAccountObservation(
 }
 
 /** Restrict an account observation to selected meters without changing its authority or cause. */
-function projectCodexAccountWindows(value: JsonValue, windows: JsonObject): JsonObject {
+export function projectCodexAccountWindows(
+  value: JsonValue,
+  windows: JsonObject = Object.fromEntries(
+    readCodexAccountWindows(value).map(({ key, window }) => [key, encodeCodexAccountMeter(window)]),
+  ),
+): JsonObject {
   const snapshot = readCodexAccountSnapshot(value);
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(value);
   return {

@@ -26,8 +26,8 @@ const snapshot = (limitId: string, usedPercent: number) => ({
 
 afterEach(() => vi.restoreAllMocks());
 
-it.each(["earlier notice", "inline refusal", "current notice"] as const)(
-  "keeps the startup failure code scoped to the turn and bucket: %s",
+it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"] as const)(
+  "keeps startup and streamed refusal scope in receipt order: %s",
   async (billingSource) => {
     const client = {
       request: vi.fn().mockRejectedValue(new Error("quota read unavailable")),
@@ -35,16 +35,20 @@ it.each(["earlier notice", "inline refusal", "current notice"] as const)(
     const billing = {
       rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
     };
+    const reserve = {
+      rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
+    };
     if (billingSource === "earlier notice") {
       mergeCodexRateLimitsUpdate(client, billing);
     }
     const checkpoint = captureCodexRateLimitCheckpoint();
-    mergeCodexRateLimitsUpdate(
-      client,
-      billingSource === "current notice"
-        ? billing
-        : { rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" } },
-    );
+    if (billingSource === "newest Reserve") {
+      mergeCodexRateLimitsUpdate(client, billing);
+    }
+    mergeCodexRateLimitsUpdate(client, reserve);
+    if (billingSource === "current notice") {
+      mergeCodexRateLimitsUpdate(client, billing);
+    }
     const result = await resolveCodexTurnStartError({
       client,
       model: "chat",
@@ -61,18 +65,32 @@ it.each(["earlier notice", "inline refusal", "current notice"] as const)(
         "turn/start",
       ),
     });
-    expect(result?.promptError).toMatchObject({
-      code:
-        billingSource === "earlier notice"
-          ? "rate_limit_reached"
-          : billing.rateLimits.rateLimitReachedType,
-    });
+    const reserveOwnsFailure =
+      billingSource === "earlier notice" || billingSource === "newest Reserve";
+    const code = reserveOwnsFailure
+      ? reserve.rateLimits.rateLimitReachedType
+      : billing.rateLimits.rateLimitReachedType;
+    expect(result?.promptError).toMatchObject({ code });
+    expect(result?.turnReserveBlocked).toBe(reserveOwnsFailure);
+    if (billingSource !== "inline refusal") {
+      const promptError = resolveCodexPromptError(
+        {
+          codexErrorInfo: "usageLimitExceeded",
+          rateLimits: readCodexTurnRateLimits(client, checkpoint),
+        },
+        { model: "chat" },
+      );
+      const streamed = await refreshCodexUsageLimitPromptError({ client, promptError, checkpoint });
+      expect(streamed?.promptError).toMatchObject({ code });
+      expect(streamed?.turnReserveBlocked).toBe(reserveOwnsFailure);
+    }
   },
 );
 
 it.each([
   "untimed exhaustion",
   "explicit denial",
+  "typed meterless denial",
   "explicit allowance",
   "typed billing cause",
   "typed billing notice",
@@ -90,7 +108,7 @@ it.each([
     },
   };
   const held = Promise.withResolvers<typeof capacity>();
-  const denial = qualifier === "explicit denial";
+  const denial = qualifier.endsWith("denial");
   const allowance = qualifier === "explicit allowance";
   const spendingCap = qualifier === "spending cap behind billing notice";
   const noticeCause =
@@ -101,7 +119,16 @@ it.each([
         : undefined;
   const timedSibling = qualifier === "typed billing notice with timed sibling";
   const newerReply = denial
-    ? { ordinaryUsageAllowed: false }
+    ? qualifier === "explicit denial"
+      ? { ordinaryUsageAllowed: false }
+      : {
+          rateLimits: {
+            limitId: "codex",
+            rateLimitReachedType: "rate_limit_reached",
+            primary: null,
+            secondary: null,
+          },
+        }
     : qualifier === "untimed exhaustion"
       ? { rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } } }
       : {
@@ -165,7 +192,7 @@ it.each([
     allowance ? true : undefined,
   );
   if (denial) {
-    expect(settled?.rateLimitsForProfile?.value).toHaveProperty("ordinaryUsageAllowed", false);
+    expect(settled?.rateLimitsForProfile?.value).toEqual(newerReply);
     expect(
       resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, now),
     ).toBeUndefined();
