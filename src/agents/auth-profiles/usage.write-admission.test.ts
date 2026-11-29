@@ -32,6 +32,7 @@ import {
   resolveSharedAuthStoreOwnership,
 } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
+import { markAuthProfileSuccess } from "./profiles.js";
 import { authProfileRuntimeMode } from "./runtime-scope.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
@@ -108,6 +109,14 @@ it("keeps public quota writes deadline-only even for JavaScript callers", async 
         expect(read()?.blockedUntil).toBe(deadline);
         expect(read()?.lastAccountQuotaAt).toBeUndefined();
       }
+
+      await markAuthProfileBlockedUntil({ ...target, source: "wham", blockedUntil: now + 60_000 });
+      await markAuthProfileSuccess({ ...target, provider: "fixture-provider" });
+      expect(read()).toMatchObject({
+        blockedUntil: deadline,
+        blockedSource: "codex_rate_limits",
+        lastSuccessAt: expect.any(Number),
+      });
 
       await settleObservedAuthProfileQuota({ ...target, blockedUntil: null, observedAt: now + 2 });
       expect(read()?.blockedUntil).toBeUndefined();

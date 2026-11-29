@@ -554,6 +554,10 @@ export class AgentHarnessProjectionSettlement<
 }
 
 /** Production-private attempt lifecycle mechanics for official harness plugins. */
+export {
+  fingerprintCodexAuthAccess,
+  type CodexAuthHandoff,
+} from "../agents/auth-profiles/codex-auth-handoff.js";
 export { resolveCodexAccountSettlement } from "../agents/harness/host-private-capabilities.js";
 export { buildCurrentInboundPrompt } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 export { recordNativeRateLimitFailure } from "../agents/harness/errors.js";

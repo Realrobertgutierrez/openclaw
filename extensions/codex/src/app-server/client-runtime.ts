@@ -74,6 +74,12 @@ export function isCodexAppServerClientRuntimeLive(client: CodexAppServerClient):
   return runtime !== undefined && !runtime.closed;
 }
 
+export function readCodexAppServerAuthHandoff(
+  client: CodexAppServerClient,
+): CodexAppServerAuthHandoff | undefined {
+  return configuredClients.get(client)?.authHandoff;
+}
+
 export function recordCodexAppServerAuthHandoff(
   client: CodexAppServerClient,
   handoff: CodexAppServerAuthHandoff | undefined,

@@ -360,12 +360,12 @@ export function reduceAuthProfileQuota(params: {
   }
   if (
     !key &&
-    params.partialAccountQuota &&
+    (params.partialAccountQuota || reportedAt === undefined) &&
     blockedUntil !== null &&
     isBlockedWindowActiveForModel(existing, now, null) &&
     blockedUntil <= (existing.blockedUntil ?? 0)
   ) {
-    // The deadline stays put, but an older capacity reply must not clear fresher exhaustion.
+    // Keep the accepted deadline and its source. A partial observation may still date exhaustion.
     return reportedAt !== undefined && observedAt > (existing.lastAccountQuotaAt ?? 0)
       ? { ...existing, lastAccountQuotaAt: observedAt }
       : undefined;

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { resolveCodexAccountSettlement } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   loadAuthProfileStoreForSecretsRuntime,
@@ -15,6 +16,7 @@ import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
+  createAgentHarnessHostCapabilitiesForTest,
   createPluginRegistry,
   createPluginRecord,
   createPluginRuntimeMock,
@@ -29,6 +31,7 @@ import { expect, it, vi, type Mock } from "vitest";
 import { fingerprintTokenAuthProfileCacheKey } from "./auth-cache-key.js";
 import {
   ensureCodexAppServerClientRuntime,
+  readCodexAppServerAuthHandoff,
   recordCodexAppServerAuthHandoff,
 } from "./client-runtime.js";
 import { CodexAppServerClient } from "./client.js";
@@ -320,6 +323,54 @@ it("returns and persists a retained stdio refresh after its first-turn scope clo
     () => firstTurn.run(createStdioAuthRefreshHarness),
   );
 });
+
+it.each(["rotated", "replaced"] as const)(
+  "settles only the OAuth generation handed to Codex: %s",
+  (mode) =>
+    withAuthRefreshHarness(async ({ agentDir, harness, retainedStore }) => {
+      const host = await createAgentHarnessHostCapabilitiesForTest({
+        attempt: {
+          runId: "fixture-rotation-settlement",
+          agentDir,
+          authProfileId: PROFILE_ID,
+          authProfileStore: retainedStore,
+        },
+        pluginId: "codex",
+        codexAccountSettlement: true,
+      });
+      try {
+        const settle = resolveCodexAccountSettlement(host.capabilities, PROFILE_ID);
+        expect(settle).toBeDefined();
+        const response = await refreshResponse(harness, "refresh-for-settlement");
+        expect(response.result).toMatchObject({
+          accessToken: "rotated-access",
+          chatgptAccountId: ACCOUNT_ID,
+        });
+        const authHandoff = readCodexAppServerAuthHandoff(harness.client);
+        if (mode === "replaced") {
+          await upsertAuthProfileAsync({
+            agentDir,
+            profileId: PROFILE_ID,
+            credential: oauthProfile("replacement"),
+          });
+        }
+        const now = Date.now(),
+          reset = now + 120_000;
+        await settle?.({
+          authHandoff,
+          quota: { observedAt: now, blockedUntil: reset, partialAccountQuota: false },
+        });
+        clearRuntimeAuthProfileStoreSnapshots();
+        const persisted = loadAuthProfileStoreForSecretsRuntime(agentDir);
+        expectStoredRotation(persisted, mode === "rotated" ? "rotated" : "replacement");
+        expect(persisted.usageStats?.[PROFILE_ID]?.blockedUntil).toBe(
+          mode === "rotated" ? reset : undefined,
+        );
+      } finally {
+        host.close();
+      }
+    }, createStdioAuthRefreshHarness),
+);
 
 it("joins an admitted rotation through persistence without replying or admitting refreshes after close", async () => {
   const providerStarted = createDeferred<void>();

@@ -9,7 +9,9 @@ import {
   formatErrorMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexAppServerAuthHandoff } from "./auth-types.js";
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
+import { readCodexAppServerAuthHandoff } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
@@ -113,6 +115,7 @@ type CodexUsageLimitErrorResult = {
   promptError: Error;
   rateLimitsForProfile?: CodexRateLimitObservation;
   accountBilling?: CodexAccountBillingObservation;
+  authHandoff?: CodexAppServerAuthHandoff;
   turnReserveBlocked?: boolean;
 };
 
@@ -299,7 +302,11 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     return;
   }
   try {
-    await params.settle({ quota, billing: accountBilling });
+    await params.settle({
+      quota,
+      billing: accountBilling,
+      authHandoff: params.failure.authHandoff,
+    });
   } catch (error) {
     embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {
       error: formatErrorMessage(error),
@@ -404,6 +411,7 @@ async function refreshCodexUsageLimitError(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
+  const authHandoff = readCodexAppServerAuthHandoff(params.client);
   const cached = readRecentCodexRateLimitState(params.client);
   const sourceObservation =
     params.source.rateLimitsForProfile ??
@@ -435,15 +443,10 @@ async function refreshCodexUsageLimitError(params: {
     hasExactAccountDeadline &&
     !reserveRefused &&
     !isUntimedCodexRateLimitCause(params.source.nativeRateLimitReachedType);
-  const accountRead = await readCodexRateLimitsFromAppServerForUsageLimitError({
-    ...params,
-    timeoutMs: settledOrdinaryQuota
-      ? Math.min(
-          resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
-          CODEX_SETTLED_QUOTA_BILLING_PROBE_TIMEOUT_MS,
-        )
-      : params.timeoutMs,
-  });
+  const accountRead = await readCodexRateLimitsFromAppServerForUsageLimitError(
+    params,
+    settledOrdinaryQuota ? CODEX_SETTLED_QUOTA_BILLING_PROBE_TIMEOUT_MS : undefined,
+  );
   const refreshed = accountRead?.observation;
   const latest = readRecentCodexRateLimitState(params.client);
   const initialObservation =
@@ -535,6 +538,7 @@ async function refreshCodexUsageLimitError(params: {
     turnReserveBlocked: turnReserveBlock !== null,
     promptError,
     accountBilling: accountRead?.billing,
+    authHandoff,
     rateLimitsForProfile: settledObservation
       ? {
           ...settledObservation,
@@ -545,11 +549,10 @@ async function refreshCodexUsageLimitError(params: {
   };
 }
 
-async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
-  client: CodexAppServerClient;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-}): Promise<
+async function readCodexRateLimitsFromAppServerForUsageLimitError(
+  params: { client: CodexAppServerClient; timeoutMs?: number; signal?: AbortSignal },
+  ceilingMs = CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS,
+): Promise<
   | {
       observation?: CodexRateLimitObservation;
       billing?: CodexAccountBillingObservation;
@@ -563,7 +566,7 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   const checkpoint = captureCodexRateLimitCheckpoint();
   try {
     const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
-      timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
+      timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs, ceilingMs),
       signal: params.signal,
     });
     const observation = rememberCodexRateLimitsRead(params.client, rateLimits, checkpoint);
@@ -581,11 +584,13 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   }
 }
 
-function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(timeoutMs: number | undefined): number {
-  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS;
-  }
-  return Math.max(100, Math.min(timeoutMs, CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS));
+function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(
+  timeoutMs: number | undefined,
+  ceilingMs: number,
+): number {
+  return timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0
+    ? ceilingMs
+    : Math.max(100, Math.min(timeoutMs, ceilingMs));
 }
 
 function readTurnQuotaNotice(

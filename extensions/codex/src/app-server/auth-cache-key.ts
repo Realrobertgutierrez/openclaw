@@ -40,9 +40,7 @@ export function fingerprintApiKeyAuthProfileCacheKey(apiKey: string): string {
   return fingerprintAuthCacheKey("api_key", "auth-profile-api-key", apiKey);
 }
 
-export function fingerprintTokenAuthProfileCacheKey(accessToken: string): string {
-  return fingerprintAuthCacheKey("token", "auth-profile-token", accessToken);
-}
+export { fingerprintCodexAuthAccess as fingerprintTokenAuthProfileCacheKey } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 
 function fingerprintAuthCacheKey(prefix: string, domain: string, ...parts: string[]): string {
   const hash = sha256Hex(`openclaw:codex:app-server-${domain}:v1\0${parts.join("\0")}`);

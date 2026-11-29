@@ -17,6 +17,7 @@ type IndependentDisplayFields = ReadonlyMap<string, DisplayField>;
 export type CodexUsageDisplay = {
   value?: JsonValue;
   updatedAtMs: number;
+  ordinaryUpdatedAtMs?: number;
   accountDisplayOrder?: number;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
   accountMetadata?: AccountMetadata;
@@ -27,7 +28,7 @@ export type CodexUsageDisplay = {
 export function readFreshCodexUsage<T extends CodexUsageDisplay>(
   state: T | undefined,
   maxAgeMs: number,
-  view?: "account-usage",
+  view?: "account-usage" | "ordinary-meters",
 ): T | undefined {
   if (!state || maxAgeMs <= 0) {
     return undefined;
@@ -35,7 +36,9 @@ export function readFreshCodexUsage<T extends CodexUsageDisplay>(
   const updatedAt =
     view === "account-usage"
       ? Math.max(state.updatedAtMs, state.accountMetadataUpdatedAtMs ?? 0)
-      : state.updatedAtMs;
+      : view === "ordinary-meters"
+        ? (state.ordinaryUpdatedAtMs ?? state.updatedAtMs)
+        : state.updatedAtMs;
   return Date.now() - updatedAt < maxAgeMs ? state : undefined;
 }
 
@@ -55,6 +58,7 @@ export function projectCodexAccountReadDisplay(
       value,
       updatedAtMs,
       accountDisplayOrder,
+      ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
       independentDisplayRows: current?.independentDisplayRows,
       accountMetadata: current?.accountMetadata,
       accountMetadataUpdatedAtMs: current?.accountMetadataUpdatedAtMs,
@@ -105,6 +109,7 @@ export function projectCodexAccountReadDisplay(
   return {
     value: applyAccountMetadata(measured, accountMetadata, keepOrdinary && account !== undefined),
     updatedAtMs: !keepOrdinary || updatedIndependent ? receivedAt : updatedAtMs,
+    ordinaryUpdatedAtMs: keepOrdinary ? current?.ordinaryUpdatedAtMs : receivedAt,
     accountDisplayOrder:
       !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
@@ -141,6 +146,7 @@ export function projectCodexInlineAccountDisplay(
       accountMetadata,
     ),
     updatedAtMs: observation.observedAt,
+    ordinaryUpdatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
     independentDisplayRows: current?.independentDisplayRows,
     accountMetadata,
@@ -178,6 +184,7 @@ export function projectNoticeDisplay(
       ordinaryObservation,
     ),
     updatedAtMs: observedAt,
+    ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
     accountMetadata,

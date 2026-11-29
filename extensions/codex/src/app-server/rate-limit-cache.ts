@@ -590,13 +590,13 @@ export function readRecentCodexRateLimits(
   client: CodexAppServerClient,
   maxAgeMs?: number,
 ): JsonValue | undefined {
-  return readRecentCodexRateLimitState(client, maxAgeMs)?.value;
+  return readRecentCodexRateLimitState(client, maxAgeMs, "ordinary-meters")?.value;
 }
 
 export function readRecentCodexRateLimitState(
   client: CodexAppServerClient,
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
-  view?: "account-usage",
+  view?: Parameters<typeof readFreshCodexUsage>[2],
 ): CodexRateLimitCacheState | undefined {
   return readFreshCodexUsage(rateLimitsByClient.get(client), maxAgeMs, view);
 }

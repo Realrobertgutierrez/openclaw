@@ -1,7 +1,10 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveOpenAICodexAuthIdentity } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
+import { fingerprintCodexAuthAccess, type CodexAuthHandoff } from "./codex-auth-handoff.js";
 import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
 import {
   resolvePersistedAuthProfileOwnerAgentDirAsync,
@@ -41,6 +44,11 @@ export async function updateOwnedAuthProfileUsage(
   return updated;
 }
 
+type AdmittedQuotaCredential = {
+  credential: AuthProfileCredential;
+  authHandoff?: CodexAuthHandoff;
+};
+
 type AuthProfileQuotaTarget = {
   store: AuthProfileStore;
   profileId: string;
@@ -77,27 +85,45 @@ export function markAuthProfileBlockedUntil({
 /** Settles ordered quota evidence from the official harness, including confirmed recovery. */
 export function settleObservedAuthProfileQuota(
   params: AuthProfileQuotaWindow & { observedAt: number },
-  credential?: AuthProfileCredential,
+  admission?: AdmittedQuotaCredential,
 ): Promise<void> {
-  return settleAuthProfileQuota(params, undefined, credential);
+  return settleAuthProfileQuota(params, undefined, admission);
 }
 
 /** Official native harnesses settle direct billing evidence independently of quota. */
 export function settleNativeAuthProfileBilling(
   target: AuthProfileQuotaTarget & NativeAccountBillingEvidence & { observedAt: number },
-  credential?: AuthProfileCredential,
+  admission?: AdmittedQuotaCredential,
 ): Promise<void> {
-  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target, credential);
+  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target, admission);
+}
+
+function matchesAdmittedQuotaCredential(
+  selected: AuthProfileCredential,
+  persisted: AuthProfileCredential,
+  handoff?: CodexAuthHandoff,
+): boolean {
+  if (!handoff || selected.type !== "oauth") {
+    return isSameQuotaCredential(selected, persisted);
+  }
+  // Refresh can rotate the token, not the account selected by the admitted attempt.
+  return (
+    persisted.type === "oauth" &&
+    normalizeProviderId(selected.provider) === normalizeProviderId(persisted.provider) &&
+    resolveOpenAICodexAuthIdentity(selected).accountId?.trim() === handoff.chatgptAccountId &&
+    resolveOpenAICodexAuthIdentity(persisted).accountId?.trim() === handoff.chatgptAccountId &&
+    fingerprintCodexAuthAccess(persisted.access) === handoff.accessFingerprint
+  );
 }
 
 async function settleAuthProfileQuota(
   params: Omit<AuthProfileQuotaWindow, "blockedUntil"> & { blockedUntil?: number | null },
   accountBilling?: NativeAccountBillingEvidence,
-  credential?: AuthProfileCredential,
+  admission?: AdmittedQuotaCredential,
 ): Promise<void> {
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
-  const observedProfile = credential ?? store.profiles[profileId];
+  const observedProfile = admission?.credential ?? store.profiles[profileId];
   if (
     !observedProfile ||
     observedAt === undefined ||
@@ -117,7 +143,8 @@ async function settleAuthProfileQuota(
       if (
         !profileLocal ||
         (accountBilling && profileLocal.setup?.replacement) ||
-        (checkCredential && !isSameQuotaCredential(observedProfile, profileLocal)) ||
+        (checkCredential &&
+          !matchesAdmittedQuotaCredential(observedProfile, profileLocal, admission?.authHandoff)) ||
         now === undefined ||
         (typeof blockedUntil === "number" && blockedUntil <= now)
       ) {

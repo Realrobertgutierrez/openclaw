@@ -22,6 +22,7 @@ export function registerSharedClientUsageTests() {
     ["configured", 90_000, 120_000],
     ["stale", 60_000, 60_000],
     ["fresh billing over stale meters", 60_000, 60_000],
+    ["fresh billing and Reserve over stale meters", 60_000, 60_000],
     ["disabled", 0, 0],
     ["account", 0, 60_000],
     ["profile", 0, 60_000],
@@ -85,11 +86,15 @@ export function registerSharedClientUsageTests() {
       });
       await observed;
       now.mockReturnValue(100_000 + age);
-      const freshBilling = scenario === "fresh billing over stale meters";
+      const freshReserve = scenario === "fresh billing and Reserve over stale meters";
+      const freshBilling = scenario === "fresh billing over stale meters" || freshReserve;
       if (freshBilling) {
         rememberCodexRateLimitsRead(live.client, {
           ordinaryUsageAllowed: true,
           rateLimits: { limitId: "codex", credits: { hasCredits: true, balance: "8" } },
+          ...(freshReserve && {
+            rateLimitsByLimitId: { "gpt-reserve": { primary: { usedPercent: 40 } } },
+          }),
         });
         expect(readRecentCodexRateLimits(live.client, cacheTtlMs)).toBeUndefined();
       }
@@ -116,6 +121,12 @@ export function registerSharedClientUsageTests() {
           ...(freshBilling ? { credits: { balance: "8" } } : {}),
         },
       });
+      if (freshReserve) {
+        expect(result.rateLimits).toHaveProperty(
+          ["rateLimitsByLimitId", "gpt-reserve", "primary", "usedPercent"],
+          40,
+        );
+      }
       expect(start).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
       expect(live.writes.map((line) => JSON.parse(line).method)).not.toContain(
         "account/rateLimits/read",

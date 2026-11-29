@@ -18,6 +18,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import type { CodexAuthHandoff } from "../auth-profiles/codex-auth-handoff.js";
 import type { NativeAccountBillingEvidence } from "../auth-profiles/usage-reduction.js";
 import type { CronScheduledToolProjectionRequest } from "../exec-tool-target-pinning.js";
 import type { ModelFallbackAvailability } from "../model-fallback.types.js";
@@ -616,6 +617,7 @@ export function registerAgentHarnessBeforeToolCallRetention(
 }
 
 export type CodexAccountSettlement = (evidence: {
+  authHandoff?: CodexAuthHandoff;
   billing?: NativeAccountBillingEvidence & { observedAt: number };
   quota?: { blockedUntil: number | null; observedAt: number; partialAccountQuota: boolean };
 }) => Promise<void>;
@@ -642,13 +644,17 @@ export function registerCodexAccountSettlement(
   const target = { store, profileId, agentDir };
   codexAccountSettlements.set(host, {
     profileId,
-    settle: async ({ billing, quota }) => {
+    settle: async ({ billing, quota, authHandoff }) => {
       // The SDK facade is also loaded by read-only usage consumers during bootstrap.
       const { settleNativeAuthProfileBilling, settleObservedAuthProfileQuota } =
         await import("../auth-profiles/usage-quota.js");
+      const admittedCredential = { credential, authHandoff };
       if (billing && !signal.aborted) {
         const { state, order, observedAt } = billing;
-        await settleNativeAuthProfileBilling({ ...target, state, order, observedAt }, credential);
+        await settleNativeAuthProfileBilling(
+          { ...target, state, order, observedAt },
+          admittedCredential,
+        );
       }
       if (quota && !signal.aborted) {
         const { blockedUntil, observedAt, partialAccountQuota } = quota;
@@ -660,7 +666,7 @@ export function registerCodexAccountSettlement(
             observedAt,
             partialAccountQuota,
           },
-          credential,
+          admittedCredential,
         );
       }
     },

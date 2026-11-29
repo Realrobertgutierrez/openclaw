@@ -1,3 +1,4 @@
+import type { CodexAuthHandoff } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
 import type { CodexLoginAccountParams } from "./protocol.js";
 
@@ -29,7 +30,4 @@ export type CodexAppServerAuthRequirement =
   | "environment-api-key"
   | "subscription"
   | "native-command";
-export type CodexAppServerAuthHandoff = Readonly<{
-  accessFingerprint: string;
-  chatgptAccountId: string;
-}>;
+export type CodexAppServerAuthHandoff = CodexAuthHandoff;
