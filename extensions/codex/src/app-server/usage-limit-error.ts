@@ -1,4 +1,7 @@
-import * as harnessAttemptRuntime from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  recordNativeRateLimitFailure,
+  type resolveCodexAccountSettlement,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
@@ -256,7 +259,7 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
 }
 
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {
-  settle?: ReturnType<typeof harnessAttemptRuntime.resolveCodexAccountSettlement>;
+  settle?: ReturnType<typeof resolveCodexAccountSettlement>;
   failure: CodexUsageLimitErrorResult;
 }): Promise<void> {
   const {
@@ -271,14 +274,6 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     resolveObservedAccountReset(observation, "lower-bound") ??
     (observation?.confirmedAccountCapacity ? null : undefined);
   const confirmedCreditDepletion = accountBilling?.state === "depleted";
-  // Ordinary quota can update a saved profile without explaining a separate Reserve failure.
-  // Carry the retry disposition even for a native-owned account with no profile to update.
-  if (!reserveRefusal && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
-    harnessAttemptRuntime.recordNativeRateLimitFailure?.(promptError, {
-      kind: "account",
-      ...(confirmedCreditDepletion ? { reason: "billing" } : {}),
-    });
-  }
   const quota =
     observation && blockedUntil !== undefined
       ? {
@@ -289,18 +284,31 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
             !hasCompleteAccountCoverage(observation),
         }
       : undefined;
-  if (!params.settle || (!quota && !accountBilling)) {
-    return;
+  let billingHandled = false;
+  if (params.settle && (quota || accountBilling)) {
+    try {
+      await params.settle({
+        quota,
+        billing: accountBilling,
+        authHandoff: params.failure.authHandoff,
+        onBillingHandled: () => {
+          billingHandled = true;
+        },
+      });
+    } catch (error) {
+      embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {
+        error: formatErrorMessage(error),
+      });
+    }
   }
-  try {
-    await params.settle({
-      quota,
-      billing: accountBilling,
-      authHandoff: params.failure.authHandoff,
-    });
-  } catch (error) {
-    embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {
-      error: formatErrorMessage(error),
+  // Retry disposition is independent of profile settlement, and Reserve owns its own failure.
+  if (!reserveRefusal && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
+    recordNativeRateLimitFailure(promptError, {
+      kind: "account",
+      ...(confirmedCreditDepletion && {
+        reason: "billing",
+        ...(billingHandled && { billingHandled: true }),
+      }),
     });
   }
 }
@@ -549,7 +557,7 @@ async function refreshCodexUsageLimitError(params: {
     params.source.nativeRateLimitReachedType,
   );
   if (reserveRefusal) {
-    harnessAttemptRuntime.recordNativeRateLimitFailure?.(promptError, {
+    recordNativeRateLimitFailure(promptError, {
       kind: "route",
       // Recovery removes the Reserve wait, not the turn's Reserve attribution.
       retryAt: turnReserveBlock ? reserveResetAt : now,

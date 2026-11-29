@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -21,7 +22,6 @@ import {
 } from "./command-registration.js";
 import { bindPluginGatewayAccessPolicy } from "./gateway-access-policy-registration.js";
 import type { PluginGatewayAccessPolicy } from "./gateway-access-policy.types.js";
-import { isOfficialCodexPluginRecord } from "./official-runtime-plugins.js";
 import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { WidgetPresenter } from "./plugin-registration.types.js";
@@ -42,6 +42,22 @@ import type {
   OpenClawPluginServiceV2,
   OpenClawPluginServiceV3,
 } from "./types.js";
+
+function isOfficialCodexPluginRecord(
+  record: Pick<PluginRecord, "id" | "origin" | "packageName" | "rootDir" | "source">,
+) {
+  if (record.id !== "codex" || record.origin !== "global") {
+    return false;
+  }
+  if (record.packageName === "@openclaw/codex") {
+    return true;
+  }
+  const sourcePath = path
+    .normalize(record.rootDir ?? record.source)
+    .split(path.sep)
+    .join("/");
+  return sourcePath.includes("/node_modules/@openclaw/codex");
+}
 
 export function canClaimReservedCommandOwnership(
   record: Pick<PluginRecord, "id" | "origin" | "packageName" | "rootDir" | "source">,

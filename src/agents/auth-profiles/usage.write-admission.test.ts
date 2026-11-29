@@ -26,6 +26,7 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { withMockedPlatform, withRestoredMocks } from "../../test-utils/vitest-spies.js";
+import { recordNativeRateLimitFailure } from "../harness/errors.js";
 import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
 import {
   noteCommittedSharedAuthStoreOwnership,
@@ -87,6 +88,49 @@ afterEach(() => {
   clearRuntimeAuthProfileStoreSnapshots();
   clearRuntimeConfigSnapshot();
 });
+
+it.each(["no private writer", "handled by private writer", "replaced credential"] as const)(
+  "records ordinary native billing only for the admitted credential and no private writer: %s",
+  async (scenario) => {
+    await withOpenClawTestState(
+      { label: "auth-native-billing-fallback", scenario: "minimal" },
+      async (state) => {
+        const agentDir = state.agentDir("main");
+        const store = createPersistedSnapshot(agentDir);
+        const promptError = new Error("Synthetic workspace billing refusal");
+        const billingHandled = scenario === "handled by private writer";
+        recordNativeRateLimitFailure(promptError, {
+          kind: "account",
+          reason: "billing",
+          ...(billingHandled && { billingHandled: true }),
+        });
+        if (scenario === "replaced credential") {
+          const replacement = createStore();
+          replacement.profiles[profileId] = {
+            type: "api_key",
+            provider: "fixture-provider",
+            key: "synthetic-replacement-key",
+          };
+          saveAuthProfileStore(replacement, agentDir, saveOptions);
+        }
+        await markAuthProfileFailure({
+          store,
+          profileId,
+          agentDir,
+          reason: "billing",
+          promptError,
+        });
+        const stats = loadPersistedAuthProfileStore(agentDir)?.usageStats?.[profileId];
+        if (scenario === "no private writer") {
+          expect(stats?.disabledReason).toBe("billing");
+          expect(stats?.disabledUntil).toBeGreaterThan(Date.now());
+        } else {
+          expect(stats).toBeUndefined();
+        }
+      },
+    );
+  },
+);
 
 it("keeps public quota writes deadline-only even for JavaScript callers", async () => {
   await withOpenClawTestState(

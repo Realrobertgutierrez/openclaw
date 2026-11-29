@@ -58,7 +58,7 @@ export class AgentHarnessSessionCleanupError extends Error {
 }
 
 type NativeRateLimitFailure =
-  | { kind: "account"; reason?: "billing" }
+  | { kind: "account"; reason?: "billing"; billingHandled?: true }
   | { kind: "route"; retryAt?: number; nativeMessage?: string };
 
 // A native refusal belongs to this attempt, even when there is no saved profile.

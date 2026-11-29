@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createPluginRecord } from "../../plugins/loader-records.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import {
@@ -14,6 +15,7 @@ import {
   clearAgentHarnesses,
   disposeRegisteredAgentHarnesses as disposeHarnesses,
   getRegisteredAgentHarness as getHarness,
+  isOfficialCodexAccountHarness,
   listRegisteredAgentHarnesses as listHarnesses,
   registerAgentHarness,
   resolveAgentHarnessOwnerPluginId as resolveOwner,
@@ -51,6 +53,35 @@ function makeHarness(id: string): AgentHarness {
     },
   };
 }
+
+it.each([
+  ["bundled", undefined, true],
+  ["global", true, true],
+  ["global", undefined, false],
+  ["config", undefined, false],
+] as const)(
+  "admits the private Codex writer from loader provenance: %s/%s",
+  (origin, trustedOfficialInstall, expected) => {
+    const registry = createEmptyPluginRegistry();
+    const harness = makeHarness("codex");
+    const ownership = { source: "/fixture/codex/index.js", rootDir: "/fixture/codex" };
+    registry.plugins.push(
+      createPluginRecord({
+        id: "codex",
+        ...ownership,
+        origin,
+        trustedOfficialInstall,
+        packageName: "@openclaw/codex",
+        enabled: true,
+        configSchema: false,
+      }),
+    );
+    registry.agentHarnesses.push({ pluginId: "codex", ...ownership, harness });
+    withPluginRuntimeRegistryScope(registry, () => {
+      expect(isOfficialCodexAccountHarness(harness)).toBe(expected);
+    });
+  },
+);
 
 it("propagates required cleanup failure only after sibling reset hooks settle", async () => {
   const failure = new AgentHarnessSessionCleanupError("native session still running");

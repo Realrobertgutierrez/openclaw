@@ -573,7 +573,7 @@ export async function markAuthProfileFailure(params: {
     !profile ||
     profile.setup?.replacement ||
     (reason === "rate_limit" && nativeLimit !== undefined) ||
-    (reason === "billing" && nativeLimit?.kind === "account" && nativeLimit.reason === "billing") ||
+    (reason === "billing" && nativeLimit?.kind === "account" && nativeLimit.billingHandled) ||
     isRetiredLocalCooldownReason(reason) ||
     isAuthCooldownBypassedForProvider(profile.provider, reason)
   ) {
@@ -602,6 +602,10 @@ export async function markAuthProfileFailure(params: {
       return persist({
         kind: "failure",
         expectedProfile: profile,
+        requireMatchingCredential:
+          reason === "billing" &&
+          nativeLimit?.kind === "account" &&
+          nativeLimit.reason === "billing",
         observedAt,
         reason,
         modelId,

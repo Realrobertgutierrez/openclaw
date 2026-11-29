@@ -619,6 +619,7 @@ export function registerAgentHarnessBeforeToolCallRetention(
 export type CodexAccountSettlement = (evidence: {
   authHandoff?: CodexAuthHandoff;
   billing?: NativeAccountBillingEvidence & { observedAt: number };
+  onBillingHandled?: () => void;
   quota?: { blockedUntil: number | null; observedAt: number; partialAccountQuota: boolean };
 }) => Promise<void>;
 
@@ -644,7 +645,11 @@ export function registerCodexAccountSettlement(
   const target = { store, profileId, agentDir };
   codexAccountSettlements.set(host, {
     profileId,
-    settle: async ({ billing, quota, authHandoff }) => {
+    settle: async ({ billing, onBillingHandled, quota, authHandoff }) => {
+      if (billing) {
+        // Do not fall back to a different writer if this one rejects or has an uncertain outcome.
+        onBillingHandled?.();
+      }
       // The SDK facade is also loaded by read-only usage consumers during bootstrap.
       const { settleNativeAuthProfileBilling, settleObservedAuthProfileQuota } =
         await import("../auth-profiles/usage-quota.js");

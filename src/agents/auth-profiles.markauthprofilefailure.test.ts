@@ -326,7 +326,11 @@ it("orders native billing independently of meter commits and successful turns", 
     order: { epoch: observedAt - 100, sequence: 1 },
   });
   const promptError = new Error("Native account quota refusal");
-  recordNativeRateLimitFailure(promptError, { kind: "account", reason: "billing" });
+  recordNativeRateLimitFailure(promptError, {
+    kind: "account",
+    reason: "billing",
+    billingHandled: true,
+  });
   await markFailure({ ...profile, reason: "billing", promptError });
   clearRuntimeAuthProfileStoreSnapshots();
   const store = loadStore(auth.agentDir);

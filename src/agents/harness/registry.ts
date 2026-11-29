@@ -1,6 +1,5 @@
 import { retainCliRegistryHarnesses } from "../../cli/runtime-cleanup-scope.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isOfficialCodexPluginRecord } from "../../plugins/official-runtime-plugins.js";
 import { runPluginCleanup } from "../../plugins/plugin-instance-scope.js";
 import { getPluginRegistryInspectionResources } from "../../plugins/registry-inspection-resources.js";
 import {
@@ -129,7 +128,9 @@ function resolveLoaderOwnedHarnessPlugin(
 export function isOfficialCodexAccountHarness(harness: AgentHarness): boolean {
   const owner =
     harness.id === "codex" ? resolveLoaderOwnedHarnessPlugin(harness, "plugin owner") : undefined;
-  return owner !== undefined && isOfficialCodexPluginRecord(owner);
+  return (
+    owner?.id === "codex" && (owner.origin === "bundled" || owner.trustedOfficialInstall === true)
+  );
 }
 
 /** Bundled sinks migrate with this host; external sinks retain the shipped question projection. */
