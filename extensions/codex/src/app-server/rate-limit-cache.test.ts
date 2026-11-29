@@ -837,6 +837,43 @@ it.each([
   ).toBeUndefined();
 });
 
+it.each([
+  ["metadata only", {}, true],
+  ["one healthy meter", { primary: { usedPercent: 20 }, secondary: null }, true],
+  ["both meters healthy", { primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } }, false],
+] as const)("settles a typed Reserve refusal after %s", async (_label, update, stillBlocked) => {
+  const now = 1_900_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const reset = now + 120_000;
+  const client = Object.assign(clientIdentity(), {
+    request: vi.fn().mockResolvedValue({
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 100, resetsAt: reset / 1_000 },
+        secondary: { usedPercent: 35 },
+      },
+    }),
+  });
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
+  });
+  mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "gpt-reserve", ...update } });
+  const result = await refreshCodexUsageLimitPromptError({
+    client,
+    checkpoint,
+    promptError: resolveCodexPromptError(
+      { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+      { model: "chat" },
+    ),
+  });
+  expect(result?.turnReserveBlocked).toBe(stillBlocked);
+  expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
+    reset,
+  );
+  expect(result?.promptError).toMatchObject({ status: 429, code: undefined });
+});
+
 it("does not treat the raw cache as streamed retry guidance", async () => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);

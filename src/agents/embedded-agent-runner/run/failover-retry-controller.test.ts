@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as diagnosticsTimeline from "../../../infra/diagnostics-timeline.js";
+import { recordNativeRateLimitFailure } from "../../harness/errors.js";
 
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
@@ -258,6 +259,26 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["no floor", undefined, 250],
+  ["floor at the cap", 250, 250],
+  ["floor above the cap", 251, undefined],
+] as const)("caps the native route retry wait with %s", async (_label, retryAfterMs, delayMs) => {
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  const promptError = new Error("Reserve temporarily unavailable");
+  recordNativeRateLimitFailure(promptError, { kind: "route" });
+  await checkRetry(
+    { reason: "rate_limit", promptError, retryAfterMs, maxRetryDelayMs: 250, onRetry },
+    delayMs !== undefined,
+  );
+  if (delayMs === undefined) {
+    expectNoRetry();
+  } else {
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(delayMs, undefined);
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ delayMs }));
+  }
+});
 
 it.each([false, true])("honors a floor beyond the native timer limit (abort=%s)", async (abort) => {
   await useRealSleep();

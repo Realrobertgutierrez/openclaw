@@ -468,17 +468,20 @@ export function mergeCodexRateLimitsUpdate(
       : currentState?.accountMeters;
   let reserveEvidence: CodexRateLimitCacheState["reserveEvidence"];
   if (limitId === "gpt-reserve") {
+    let healthyMeters = 0;
     for (const { key, window } of readCodexReserveWindows(observation.value)) {
       if (window.usedPercent !== undefined) {
-        (reserveEvidence ??= { ...currentState?.reserveEvidence })[key] = {
-          value: update[key] ?? null,
-          order,
-        };
+        healthyMeters += Number(window.usedPercent < 100);
+        const evidence = (reserveEvidence ??= { ...currentState?.reserveEvidence });
+        evidence[key] = { value: update[key] ?? null, order };
       }
     }
     if (update.rateLimitReachedType === "rate_limit_reached") {
       reserveEvidence ??= { ...currentState?.reserveEvidence };
       reserveEvidence.rateLimitReachedType = { value: update.rateLimitReachedType, order };
+    } else if (update.rateLimitReachedType == null && healthyMeters === 2) {
+      // Only a complete healthy Reserve notice retires its earlier typed refusal.
+      delete reserveEvidence?.rateLimitReachedType;
     }
   }
   rateLimitsByClient.set(client, {
