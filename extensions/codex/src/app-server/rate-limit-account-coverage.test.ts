@@ -68,7 +68,7 @@ it("does not treat the raw cache as streamed retry guidance", async () => {
     checkpoint,
   });
   expect(available?.message).toContain("current account usage does not report an exhausted limit");
-  expect(available?.turnReserveBlocked).toBe(false);
+  expect(available?.reserveRefusal).toBeUndefined();
   const reset = now + 120_000;
   mergeCodexRateLimitsUpdate(client, {
     rateLimits: {
@@ -443,7 +443,7 @@ it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"]
       ? reserve.rateLimits.rateLimitReachedType
       : billing.rateLimits.rateLimitReachedType;
     expect(result?.promptError).toMatchObject({ code });
-    expect(result?.turnReserveBlocked).toBe(reserveOwnsFailure);
+    expect(result?.reserveRefusal).toBe(reserveOwnsFailure ? "blocked" : undefined);
     if (billingSource !== "inline refusal") {
       const promptError = resolveCodexPromptError(
         {
@@ -454,7 +454,7 @@ it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"]
       );
       const streamed = await refreshCodexUsageLimitPromptError({ client, promptError, checkpoint });
       expect(streamed?.promptError).toMatchObject({ code });
-      expect(streamed?.turnReserveBlocked).toBe(reserveOwnsFailure);
+      expect(streamed?.reserveRefusal).toBe(reserveOwnsFailure ? "blocked" : undefined);
     }
   },
 );
@@ -576,7 +576,7 @@ it.each([
     } else {
       expect(result?.accountBilling).toBeUndefined();
     }
-    expect(result?.turnReserveBlocked).toBe(!ordinaryFailure);
+    expect(result?.reserveRefusal).toBe(ordinaryFailure ? undefined : "blocked");
     expect(result?.promptError).toHaveProperty("code", "rate_limit_reached");
     if (billing === "depleted") {
       expect(result?.message?.includes("restore workspace credits")).toBe(ordinaryFailure);
@@ -802,8 +802,8 @@ it.each(["split notices", "before refusal", "after receipt", "during refresh"] a
       error,
     });
     expect(result?.promptError).toMatchObject({ code: "rate_limit_reached" });
-    expect(result?.turnReserveBlocked).toBe(
-      scenario === "split notices" || scenario === "before refusal",
+    expect(result?.reserveRefusal).toBe(
+      scenario === "split notices" || scenario === "before refusal" ? "blocked" : "recovered",
     );
   },
 );
@@ -997,7 +997,7 @@ it.each([
     expect(settled?.message).not.toContain("Next reset in");
   }
   if (depletedCredits) {
-    expect(settled?.turnReserveBlocked).toBe(reserveBlocked);
+    expect(settled?.reserveRefusal).toBe(reserveBlocked ? "blocked" : undefined);
     expect(settled?.promptError).toHaveProperty("code", undefined);
     expect(settled?.message).not.toContain("does not report an exhausted limit");
     if (!reserveBlocked || untimedReserve) {

@@ -786,7 +786,7 @@ it.each(["prior turn", "before failure", "after failure", "during account read"]
       "workspace_owner_credits_depleted",
     );
     expect(settled?.promptError).toMatchObject({ status: 429, code: undefined });
-    expect(settled?.turnReserveBlocked).toBe(arrival === "before failure");
+    expect(settled?.reserveRefusal).toBe(arrival === "before failure" ? "blocked" : undefined);
   },
 );
 
@@ -850,7 +850,7 @@ it.each([
     promptError: native,
     checkpoint,
   });
-  expect(failure?.turnReserveBlocked).toBe(true);
+  expect(failure?.reserveRefusal).toBe("blocked");
   expect(failure?.promptError).toMatchObject({ status: 429, code: undefined });
   if ("primary" in update) {
     expect(failure?.message).not.toMatch(
@@ -894,7 +894,7 @@ it.each([
     checkpoint,
     promptError,
   });
-  expect(result?.turnReserveBlocked).toBe(stillBlocked);
+  expect(result?.reserveRefusal).toBe(stillBlocked ? "blocked" : "recovered");
   expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
     reset,
   );

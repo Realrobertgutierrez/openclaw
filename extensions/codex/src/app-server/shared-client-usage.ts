@@ -94,7 +94,7 @@ export async function readSharedCodexAppServerUsage(
   if (!entry?.ready || !client || !captureSharedClientRegistration(client)()) {
     return undefined;
   }
-  const rateLimits = readRecentCodexRateLimitState(client, maxAgeMs, "account-usage")?.value;
+  const rateLimits = readRecentCodexRateLimitState(client, maxAgeMs)?.value;
   const accountEmail = store.profiles[profileId]?.email;
   return rateLimits === undefined
     ? undefined

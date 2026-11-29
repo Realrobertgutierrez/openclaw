@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import type { JsonValue } from "./protocol.js";
-import { captureCodexRateLimitCheckpoint } from "./rate-limit-cache.js";
+import {
+  captureCodexRateLimitCheckpoint,
+  rememberCodexRateLimitsRead,
+} from "./rate-limit-cache.js";
 import { resolveCodexAccountUsageLimitResetAtMs } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import { createClientHarness } from "./test-support.js";
@@ -22,6 +25,32 @@ const allowances = {
     rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
   },
 };
+
+it("keeps the captured streamed billing cause when refreshing ordinary quota", async () => {
+  const nativeMessage = "You've reached your usage limit.";
+  const capacity = {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 45 }, secondary: { usedPercent: 20 } },
+  };
+  const request = vi.fn().mockResolvedValue({ ...capacity, ordinaryUsageAllowed: true });
+  const client = { request } as unknown as CodexAppServerClient;
+  rememberCodexRateLimitsRead(client, capacity);
+  const promptError = resolveCodexPromptError(
+    {
+      message: nativeMessage,
+      codexErrorInfo: "usageLimitExceeded",
+      rateLimits: allowances.depleted,
+    },
+    { model: "gpt-5.5" },
+  );
+  const refreshed = await refreshCodexUsageLimitPromptError({ client, promptError });
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["account/rateLimits/read"]);
+  expect(refreshed?.promptError).toMatchObject({
+    nativeMessage,
+    code: "workspace_owner_credits_depleted",
+  });
+  expect(refreshed?.accountBilling?.state).toBe("allowed");
+  expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
+});
 
 it("finishes an exact ordinary quota refusal while the billing probe is still unanswered", async () => {
   vi.useFakeTimers();

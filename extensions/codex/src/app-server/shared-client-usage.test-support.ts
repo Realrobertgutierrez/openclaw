@@ -116,11 +116,11 @@ export function registerSharedClientUsageTests() {
             : startOptions,
         config: { models: { usage: { cacheTtlMs } } },
       });
-      const cacheHit = scenario === "fresh" || scenario === "configured" || freshBilling;
+      const cacheHit = scenario === "fresh" || scenario === "configured" || freshReserve;
       expect(result.rateLimits).toMatchObject({
         rateLimits: {
           primary: { usedPercent: cacheHit ? 25 : 80 },
-          ...(freshBilling ? { credits: { balance: "8" } } : {}),
+          ...(freshReserve ? { credits: { balance: "8" } } : {}),
         },
       });
       if (freshReserve) {

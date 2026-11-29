@@ -24,7 +24,6 @@ import {
   runCodexAccountUsageAttemptForTest as runCodexAppServerAttempt,
   tempDir,
 } from "./run-attempt-test-harness.js";
-import { refreshCodexUsageLimitPromptError, resolveCodexPromptError } from "./usage-limit-error.js";
 
 type Harness = ReturnType<typeof createStartedThreadHarness>;
 type Result = Awaited<ReturnType<typeof runCodexAppServerAttempt>>;
@@ -362,35 +361,6 @@ export function registerCodexUsageLimitTests() {
       expect(persisted.usageStats?.["openai:work"]?.blockedUntil).toBe(originalHold);
     });
 
-    it("keeps the captured streamed billing cause when refreshing ordinary quota", async () => {
-      const billing = "workspace_owner_credits_depleted";
-      const capacity = { rateLimits: ordinaryCapacity({ usedPercent: 45 }) };
-      const harness = createStartedThreadHarness(async (method) =>
-        method === "account/rateLimits/read"
-          ? { ...capacity, ordinaryUsageAllowed: true }
-          : undefined,
-      );
-      const projected = resolveCodexPromptError(
-        {
-          ...usageError,
-          rateLimits: { rateLimits: { limitId: "codex", rateLimitReachedType: billing } },
-        },
-        { model: "gpt-5.5" },
-      );
-      rememberCodexRateLimitsRead(harness.client, capacity);
-      const refreshed = await refreshCodexUsageLimitPromptError({
-        client: harness.client,
-        promptError: projected,
-      });
-      expectRateRead(harness, true);
-      expect(refreshed?.promptError).toMatchObject({
-        nativeMessage: usageError.message,
-        code: billing,
-      });
-      expect(refreshed?.accountBilling?.state).toBe("allowed");
-      expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
-    });
-
     it("does not turn inline Reserve exhaustion into an account reset after a capacity refresh", async () => {
       const now = Math.floor(Date.now() / 1000);
       const ordinary = {
@@ -418,26 +388,32 @@ export function registerCodexUsageLimitTests() {
       expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
     });
 
-    it.each(["startup", "streamed"] as const)(
-      "reads ordinary account quota after a Reserve-only %s failure",
-      async (phase) => {
+    it.each(["startup", "streamed", "startup recovered", "streamed recovered"])(
+      "settles ordinary account quota after a Reserve failure: %s",
+      async (scenario) => {
+        const [phase, recovered] = scenario.split(" ");
         const resetsAt = Math.ceil(Date.now() / 1000) + 110;
         const reserve = {
-          method: "account/rateLimits/updated",
-          params: {
-            rateLimits: {
-              limitName: "gpt-reserve",
-              primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: resetsAt + 600 },
-              secondary: { usedPercent: 35 },
-            },
-          },
+          ...exhaustedLimit(resetsAt + 600, "gpt-reserve"),
+          ...(recovered
+            ? {}
+            : { limitId: null, limitName: "gpt-reserve", rateLimitReachedType: null }),
+          secondary: { usedPercent: 35 },
         };
+        const available = { ...ordinaryCapacity({ usedPercent: 20 }), limitId: "gpt-reserve" };
+        const notify = (rateLimits: JsonValue) =>
+          harness.notify({ method: "account/rateLimits/updated", params: { rateLimits } });
         const harness: Harness = createStartedThreadHarness(async (method) => {
           if (method === "turn/start" && phase === "startup") {
-            await harness.notify(reserve);
-            throwUsageError();
+            if (!recovered) {
+              await notify(reserve);
+            }
+            throwUsageError(recovered ? { rateLimits: reserve } : undefined);
           }
           if (method === "account/rateLimits/read") {
+            if (recovered) {
+              await notify(available);
+            }
             return { rateLimits: { ...exhaustedLimit(resetsAt), secondary: { usedPercent: 45 } } };
           }
           return undefined;
@@ -447,20 +423,24 @@ export function registerCodexUsageLimitTests() {
         const run = runCodexAppServerAttempt(params);
         if (phase === "streamed") {
           await waitForRequest(harness, run, "turn/start");
-          await harness.notify(reserve);
+          await notify(reserve);
           await harness.notify(
             turnCompleted({ id: "turn-1", status: "failed", error: usageError }),
           );
         }
-        const error = expectResetError(await run);
+        const error = expectUsageLimitPromptError(await run);
         expectRateRead(harness, true);
-        expect(error.message).toContain("Next reset in 12 minutes");
         const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
         expect(persisted.usageStats?.["openai:work"]).toMatchObject({
           blockedUntil: resetsAt * 1000,
           blockedSource: "codex_rate_limits",
         });
         expect(persisted.usageStats?.["openai:work"]?.modelCooldowns).toBeUndefined();
+        const guidance = recovered ? "Reserve has recovered" : "Next reset in 12 minutes";
+        expect(error.message).toContain(guidance);
+        if (recovered) {
+          expect(error).toMatchObject({ code: "rate_limit_reached" });
+        }
       },
     );
 

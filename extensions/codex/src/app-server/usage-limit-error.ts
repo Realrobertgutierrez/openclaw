@@ -116,7 +116,7 @@ type CodexUsageLimitErrorResult = {
   rateLimitsForProfile?: CodexRateLimitObservation;
   accountBilling?: CodexAccountBillingObservation;
   authHandoff?: CodexAppServerAuthHandoff;
-  turnReserveBlocked?: boolean;
+  reserveRefusal?: "blocked" | "recovered";
 };
 
 // HTTP 429 alone is not subscription exhaustion and must not inherit its reset cooldown.
@@ -272,7 +272,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     rateLimitsForProfile: observation,
     accountBilling,
     promptError,
-    turnReserveBlocked,
+    reserveRefusal,
   } = params.failure;
   const settledReset = resolveObservedAccountReset(observation);
   const blockedUntil =
@@ -282,7 +282,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   const confirmedCreditDepletion = accountBilling?.state === "depleted";
   // Ordinary quota can update a saved profile without explaining a separate Reserve failure.
   // Carry the retry disposition even for a native-owned account with no profile to update.
-  if (!turnReserveBlocked && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
+  if (!reserveRefusal && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
     recordNativeRateLimitFailure(promptError, {
       kind: "account",
       ...(confirmedCreditDepletion ? { reason: "billing" } : {}),
@@ -501,17 +501,21 @@ async function refreshCodexUsageLimitError(params: {
           (latest?.reserveRecoveryOrder ?? 0) > (reserveCheckpoint?.order ?? Infinity),
         )
       : reserveRefused;
-  const message = formatCodexUsageLimitErrorMessage({
-    ...params.source,
-    rateLimits:
-      settledObservation?.value ?? (params.checkpoint ? undefined : params.source.rateLimits),
-    nowMs: now,
-    turnReserveBlock,
-    knownSpendControlReached: spending,
-    rateLimitsAuthoritative: !keepInitial && confirmedCapacity === true,
-    minimumResetOnly: settledObservation?.minimumResetOnly,
-    creditDepleted: turnReserveBlock === null && accountRead?.billing?.state === "depleted",
-  });
+  const reserveRefusal = reserveRefused ? (turnReserveBlock ? "blocked" : "recovered") : undefined;
+  const message =
+    reserveRefusal === "recovered"
+      ? "Codex reported that Reserve has recovered. Retry the request."
+      : formatCodexUsageLimitErrorMessage({
+          ...params.source,
+          rateLimits:
+            settledObservation?.value ?? (params.checkpoint ? undefined : params.source.rateLimits),
+          nowMs: now,
+          turnReserveBlock,
+          knownSpendControlReached: spending,
+          rateLimitsAuthoritative: !keepInitial && confirmedCapacity === true,
+          minimumResetOnly: settledObservation?.minimumResetOnly,
+          creditDepleted: !reserveRefusal && accountRead?.billing?.state === "depleted",
+        });
   if (!message) {
     return undefined;
   }
@@ -520,22 +524,19 @@ async function refreshCodexUsageLimitError(params: {
     params.source.message,
     params.source.nativeRateLimitReachedType,
   );
-  if (turnReserveBlock) {
-    const retryAt = selectSnapshotBlockingReset(
-      turnReserveBlock,
-      now,
-      undefined,
-      "lower-bound",
-    )?.resetsAtMs;
+  if (reserveRefusal) {
     recordNativeRateLimitFailure(promptError, {
       kind: "route",
-      retryAt,
+      // Recovery removes the Reserve wait, not the turn's Reserve attribution.
+      retryAt: turnReserveBlock
+        ? selectSnapshotBlockingReset(turnReserveBlock, now, undefined, "lower-bound")?.resetsAtMs
+        : now,
       nativeMessage: params.source.message ?? undefined,
     });
   }
   return {
     message,
-    turnReserveBlocked: turnReserveBlock !== null,
+    reserveRefusal,
     promptError,
     accountBilling: accountRead?.billing,
     authHandoff,

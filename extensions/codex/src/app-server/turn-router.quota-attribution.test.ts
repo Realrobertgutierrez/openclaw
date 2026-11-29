@@ -108,9 +108,7 @@ it.each([false, true])(
     });
     expect(settled?.promptError).toMatchObject({ status: 429, code: reserve.rateLimitReachedType });
     expect(settled?.rateLimitsForProfile?.value).toMatchObject({ rateLimits: ordinary });
-    expect(settled?.turnReserveBlocked).toBe(latePeer);
-    if (latePeer) {
-      expect(settled?.message).toContain("2 seconds");
-    }
+    expect(settled?.reserveRefusal).toBe(latePeer ? "blocked" : "recovered");
+    expect(settled?.message).toContain(latePeer ? "2 seconds" : "Reserve has recovered");
   },
 );
