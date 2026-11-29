@@ -137,12 +137,10 @@ export function formatCodexUsageLimitErrorMessage(params: {
   );
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const ordinarySnapshot = snapshots.find(isCodexLimitSnapshot);
-  const usageSnapshot = ordinarySnapshot ?? params.turnReserveBlock ?? snapshots[0];
   const blockingSnapshot =
     params.turnReserveBlock ?? selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
-  const usageSummary = usageSnapshot
-    ? summarizeRateLimitUsage(usageSnapshot, blockingSnapshot, nowMs)
-    : undefined;
+  const usageSummary =
+    blockingSnapshot && summarizeRateLimitUsage(blockingSnapshot, blockingSnapshot, nowMs);
   if (
     params.rateLimitsAuthoritative &&
     !spendControlReached &&
@@ -155,19 +153,15 @@ export function formatCodexUsageLimitErrorMessage(params: {
       "Retry the request, use another Codex account if available, or switch to another configured model/provider.",
     ].join(" ");
   }
+  const ordinaryBlock = blockingSnapshot && isCodexLimitSnapshot(blockingSnapshot);
+  const spending = ordinaryBlock ? spendControlReached : undefined;
   const blockingReset =
-    blockingSnapshot &&
-    selectSnapshotBlockingReset(
-      blockingSnapshot,
-      nowMs,
-      isCodexLimitSnapshot(blockingSnapshot) ? spendControlReached : undefined,
-    );
-  // The measured window can set a hold even when another window has no known reset.
+    blockingSnapshot && selectSnapshotBlockingReset(blockingSnapshot, nowMs, spending);
   const minimumReset =
-    (!blockingReset || params.minimumResetOnly) &&
     blockingSnapshot &&
-    isCodexLimitSnapshot(blockingSnapshot)
-      ? selectSnapshotBlockingReset(blockingSnapshot, nowMs, spendControlReached, "lower-bound")
+    (ordinaryBlock || params.turnReserveBlock) &&
+    (!blockingReset || (ordinaryBlock && params.minimumResetOnly))
+      ? selectSnapshotBlockingReset(blockingSnapshot, nowMs, spending, "lower-bound")
       : undefined;
   const nextReset =
     blockingReset ??
@@ -175,7 +169,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
     !params.rateLimitsAuthoritative &&
     !spendControlReached &&
     ordinaryUsageAllowed === undefined &&
-    !usageSummary?.blocked
+    !blockingSnapshot
       ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
       : undefined);
   return formatCodexQuotaRetryGuidance({
@@ -634,7 +628,7 @@ function formatCodexCreditSummary(credits: RateLimitSnapshot["credits"]): string
 export const isUntimedCodexRateLimitCause = (cause?: string) =>
   cause !== undefined && cause !== "rate_limit_reached";
 
-function selectSnapshotBlockingReset(
+export function selectSnapshotBlockingReset(
   snapshot: RateLimitSnapshot,
   nowMs: number,
   spendControlReached = snapshot.spendControlReached,

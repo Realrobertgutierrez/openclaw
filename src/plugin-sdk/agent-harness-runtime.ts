@@ -172,7 +172,7 @@ export {
   AgentHarnessRuntimeUpdateRequiredError,
   AgentHarnessSessionCleanupError,
   AgentHarnessSessionSupersededError,
-  recordNativeAccountLimitFailure,
+  recordNativeRateLimitFailure,
 } from "../agents/harness/errors.js";
 export { projectSettledTurnFinalizationAttemptResult } from "../agents/harness/settled-turn-finalization-result.js";
 export const agentHarnessAttemptTerminal = {

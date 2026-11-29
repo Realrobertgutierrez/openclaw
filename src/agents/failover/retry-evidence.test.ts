@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { recordNativeRateLimitFailure } from "../harness/errors.js";
 import {
   classifyRateLimitWindow,
   hasOrganizationTpmRateLimitEvidence,
@@ -36,6 +37,18 @@ describe("resolveRetryAfterMs", () => {
     if (expected === Infinity) {
       expect(classifyRateLimitWindow(message, NOW_MS)).toEqual({ kind: "long" });
     }
+  });
+
+  it("honors the native route's measured deadline and a longer original provider hint", () => {
+    const error = new Error("Rate limit reached. Next reset in 5 minutes.");
+    recordNativeRateLimitFailure(error, { kind: "route", retryAt: NOW_MS + 300_000 });
+    expectDelay("Please try again in 1s", 300_000, error);
+    recordNativeRateLimitFailure(error, {
+      kind: "route",
+      retryAt: NOW_MS + 300_000,
+      nativeMessage: "Please try again in 301s",
+    });
+    expectDelay(error.message, 301_000, error);
   });
 
   it("reads Google RetryInfo delays from projected Gemini errors", () => {

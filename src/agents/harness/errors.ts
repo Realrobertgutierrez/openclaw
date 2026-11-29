@@ -57,15 +57,19 @@ export class AgentHarnessSessionCleanupError extends Error {
   }
 }
 
-// An account refusal belongs to this exact attempt, even if the native account has no saved profile.
-const nativeAccountLimitFailures = new WeakSet<Error>();
+type NativeRateLimitFailure =
+  | { kind: "account" }
+  | { kind: "route"; retryAt?: number; nativeMessage?: string };
 
-export function recordNativeAccountLimitFailure(error: Error): void {
-  nativeAccountLimitFailures.add(error);
+// A native refusal belongs to this attempt, even when there is no saved profile.
+const nativeRateLimitFailures = new WeakMap<Error, NativeRateLimitFailure>();
+
+export function recordNativeRateLimitFailure(error: Error, failure: NativeRateLimitFailure): void {
+  nativeRateLimitFailures.set(error, failure);
 }
 
-export function isNativeAccountLimitFailure(error: unknown): boolean {
-  return error instanceof Error && nativeAccountLimitFailures.has(error);
+export function readNativeRateLimitFailure(error: unknown): NativeRateLimitFailure | undefined {
+  return error instanceof Error ? nativeRateLimitFailures.get(error) : undefined;
 }
 
 /** A model-independent harness preflight failed before an attempt could start. */

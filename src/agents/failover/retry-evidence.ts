@@ -12,6 +12,7 @@ import {
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { readNativeRateLimitFailure } from "../harness/errors.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
   INCOMPLETE_ASSISTANT_STREAM_RE,
@@ -107,7 +108,7 @@ function retryTextSeconds(message: string | undefined, nowMs: number): number | 
 
 /**
  * Extracts the provider retry floor from error text and response headers. The greatest
- * explicit instruction (Retry-After headers, RetryInfo, retry prose) wins; an exhausted
+ * explicit instruction (including a native route deadline) wins; an exhausted
  * bucket's full-refill reset applies only when the provider gave no explicit time.
  */
 export function resolveRetryAfterMs(
@@ -117,9 +118,13 @@ export function resolveRetryAfterMs(
 ): number | undefined {
   const body = typeof errorBody === "string" ? safeParseJsonRecord(errorBody) : errorBody;
   const headers = parseRetryAfterErrorTiming(body, nowMs);
+  const native = readNativeRateLimitFailure(body);
+  const route = native?.kind === "route" ? native : undefined;
   const seconds =
     maxDefined(
       headers?.explicitSeconds,
+      route?.retryAt === undefined ? undefined : Math.max(0, route.retryAt - nowMs) / 1000,
+      retryTextSeconds(route?.nativeMessage, nowMs),
       retryTextSeconds(message, nowMs),
       parseGoogleRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;

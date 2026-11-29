@@ -23,7 +23,7 @@ import {
   renderRateLimitRecoveryStopped,
   renderRateLimitRetryExhaustion,
 } from "../../failover/user-copy.js";
-import { isNativeAccountLimitFailure } from "../../harness/errors.js";
+import { readNativeRateLimitFailure } from "../../harness/errors.js";
 import { isConfigBackedInlineProviderApiKey } from "../../model-auth.js";
 import { log } from "../logger.js";
 import type { TraceAttempt } from "../types.js";
@@ -379,7 +379,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const rateLimit = retry.reason === "rate_limit";
-      if (rateLimit && isNativeAccountLimitFailure(retry.promptError)) {
+      if (rateLimit && readNativeRateLimitFailure(retry.promptError)?.kind === "account") {
         recordDecision("rejected", "non_transient");
         return false;
       }

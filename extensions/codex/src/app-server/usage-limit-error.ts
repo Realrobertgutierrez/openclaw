@@ -3,7 +3,7 @@ import {
   AgentHarnessRuntimeUpdateRequiredError,
   embeddedAgentLog,
   formatErrorMessage,
-  recordNativeAccountLimitFailure,
+  recordNativeRateLimitFailure,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { markAuthProfileBlockedUntil } from "openclaw/plugin-sdk/agent-runtime";
@@ -35,6 +35,7 @@ import {
   readCodexRateLimitReachedType,
   resolveCodexAccountUsageLimitResetAtMs,
   resolveCodexTurnReserveBlock,
+  selectSnapshotBlockingReset,
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
@@ -280,7 +281,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
         (readCause === "workspace_owner_credits_depleted" ||
           readCause === "workspace_member_credits_depleted")))
   ) {
-    recordNativeAccountLimitFailure(promptError);
+    recordNativeRateLimitFailure(promptError, { kind: "account" });
   }
   const authProfileId = params.authProfileId?.trim();
   if (blockedUntil === undefined || !authProfileId || !params.params.authProfileStore) {
@@ -482,14 +483,28 @@ async function refreshCodexUsageLimitError(params: {
   if (!message) {
     return undefined;
   }
+  const promptError = new CodexUsageLimitPromptError(
+    message,
+    params.source.message,
+    params.source.nativeRateLimitReachedType,
+  );
+  if (turnReserveBlock) {
+    const retryAt = selectSnapshotBlockingReset(
+      turnReserveBlock,
+      now,
+      undefined,
+      "lower-bound",
+    )?.resetsAtMs;
+    recordNativeRateLimitFailure(promptError, {
+      kind: "route",
+      retryAt,
+      nativeMessage: params.source.message ?? undefined,
+    });
+  }
   return {
     message,
     turnReserveBlocked: turnReserveBlock !== null,
-    promptError: new CodexUsageLimitPromptError(
-      message,
-      params.source.message,
-      params.source.nativeRateLimitReachedType,
-    ),
+    promptError,
     rateLimitsForProfile: settledObservation
       ? {
           ...settledObservation,

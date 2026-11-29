@@ -19,7 +19,7 @@ import { sqlitePrimaryResultCode } from "../../infra/sqlite-error-diagnostics.js
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { isNativeAccountLimitFailure } from "../harness/errors.js";
+import { readNativeRateLimitFailure } from "../harness/errors.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
@@ -596,7 +596,7 @@ export async function markAuthProfileFailure(params: {
   if (
     !profile ||
     profile.setup?.replacement ||
-    (reason === "rate_limit" && isNativeAccountLimitFailure(params.promptError)) ||
+    (reason === "rate_limit" && readNativeRateLimitFailure(params.promptError) !== undefined) ||
     isRetiredLocalCooldownReason(reason) ||
     isAuthCooldownBypassedForProvider(profile.provider, reason)
   ) {

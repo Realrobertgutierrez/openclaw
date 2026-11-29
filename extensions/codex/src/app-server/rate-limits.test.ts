@@ -129,7 +129,7 @@ describe("formatCodexUsageLimitErrorMessage", () => {
         });
         expect(guidance).not.toContain(capacityMessage);
         expect(guidance).not.toContain("Next reset in");
-        expect(guidance).toContain("could not determine a reset time");
+        expect(guidance).toContain("Wait at least 5 minutes; the full reset time is unknown");
       }
     },
   );

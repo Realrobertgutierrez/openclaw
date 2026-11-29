@@ -26,7 +26,7 @@ import {
   resolveInlineProviderApiKeyUsageId as inlineUsageId,
 } from "./auth-profiles/usage.js";
 import { createRetryController } from "./embedded-agent-runner/run/failover-retry-controller.test-support.js";
-import { recordNativeAccountLimitFailure } from "./harness/errors.js";
+import { recordNativeRateLimitFailure } from "./harness/errors.js";
 
 vi.mock("./cli-credentials.js", () => ({
   readCodexCliCredentialsCached: () => null,
@@ -78,7 +78,7 @@ it.each(["timed", "untimed", "native"])("does not retry %s quota", async (timing
     modelId,
     observedAt: now,
   };
-  recordNativeAccountLimitFailure(accountLimitError);
+  recordNativeRateLimitFailure(accountLimitError, { kind: "account" });
   if (blockedUntil !== undefined) {
     await blockUntil({
       ...auth,
@@ -113,9 +113,18 @@ it.each(["timed", "untimed", "native"])("does not retry %s quota", async (timing
 
   await markFailure({ ...throttle, retryAfterMs: 10_000, promptError: new Error(message) });
   await markFailure({ ...throttle, retryAfterMs: 30_000, promptError: accountLimitError });
+  const routeLimitError = new Error(message);
+  recordNativeRateLimitFailure(routeLimitError, { kind: "route", retryAt: now + 60_000 });
+  await markFailure({
+    ...throttle,
+    modelId: "reserve",
+    retryAfterMs: 60_000,
+    promptError: routeLimitError,
+  });
 
   clearRuntimeAuthProfileStoreSnapshots();
   const stats = loadStore(auth.agentDir).usageStats?.[profileId];
+  expect(stats?.modelCooldowns?.reserve).toBeUndefined();
   expect(stats?.modelCooldowns?.[modelId]).toMatchObject({
     until: now + 10_000,
     reason: "rate_limit",
