@@ -443,7 +443,8 @@ function resolveFailoverClassificationFromErrorInternal(
   }
   const signal = normalizeErrorSignal(err, providerHint);
   const nativeQuota = readNativeRateLimitFailure(err);
-  if (!signal.code && nativeQuota?.kind === "account" && nativeQuota.reason === "billing") {
+  // A direct account read can explain a generic throttle without replacing the turn's code.
+  if (nativeQuota?.kind === "account" && nativeQuota.reason === "billing") {
     return { kind: "reason", reason: "billing" };
   }
   const classification = classifyFailoverSignal(signal);
