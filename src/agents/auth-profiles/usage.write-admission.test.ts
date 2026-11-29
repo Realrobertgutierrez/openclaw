@@ -26,6 +26,7 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { withMockedPlatform, withRestoredMocks } from "../../test-utils/vitest-spies.js";
+import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
 import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStoreOwnership,
@@ -48,7 +49,11 @@ import {
 import { saveAuthProfileStore, updateAuthProfileStoreWithLock } from "./store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 import { withAuthProfileUsage } from "./usage-write.js";
-import { markAuthProfileFailure } from "./usage.js";
+import {
+  markAuthProfileBlockedUntil,
+  markAuthProfileFailure,
+  maybeReprobeWhamBlockedProfiles,
+} from "./usage.js";
 
 const profileId = "fixture-provider:admission";
 const saveOptions = { filterExternalAuthProfiles: false, syncExternalCli: false };
@@ -80,6 +85,77 @@ afterEach(() => {
   clearRuntimeAuthProfileStoreSnapshots();
   clearRuntimeConfigSnapshot();
 });
+
+it.each(["admission", "failure"] as const)(
+  "keeps an equal-time native quota hold over WHAM capacity during %s",
+  async (entry) => {
+    await withOpenClawTestState({ label: "auth-quota-tie", scenario: "minimal" }, async (state) => {
+      const agentDir = state.agentDir("main");
+      const codexId = "openai:quota-tie";
+      const store: AuthProfileStore = {
+        version: 1,
+        profiles: {
+          [codexId]: createOAuthRefreshCredential({ expires: Date.now() + 30 * 60_000 }),
+        },
+      };
+      saveAuthProfileStore(store, agentDir, saveOptions);
+      const now = Date.now();
+      const deadline = now + 60_000;
+      const block = (observedAt: number) =>
+        markAuthProfileBlockedUntil({
+          store,
+          profileId: codexId,
+          agentDir,
+          source: "codex_rate_limits",
+          observedAt,
+          blockedUntil: deadline,
+        });
+      if (entry === "admission") {
+        await block(now - 1_000);
+      }
+      const arrived = createDeferredCore();
+      const reply = createDeferredCore<Response>();
+      using fetch = vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => {
+        arrived.resolve();
+        return reply.promise;
+      });
+      using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const settlement =
+        entry === "admission"
+          ? maybeReprobeWhamBlockedProfiles({
+              store,
+              profileIds: [codexId],
+              agentDir,
+            })
+          : markAuthProfileFailure({
+              store,
+              profileId: codexId,
+              agentDir,
+              reason: "no_error_details",
+            });
+      void settlement.catch(() => {});
+      try {
+        await awaitGateBeforeSettlement(arrived.promise, settlement, "WHAM probe did not start");
+        await block(now);
+        const read = () => loadPersistedAuthProfileStore(agentDir)?.usageStats?.[codexId];
+        const hold = {
+          blockedUntil: deadline,
+          blockedSource: "codex_rate_limits",
+          lastAccountQuotaAt: now,
+        };
+        expect(read()).toMatchObject(hold);
+        clock.mockReturnValue(now + 1);
+        reply.resolve(Response.json({ rate_limit: { allowed: true, limit_reached: false } }));
+        await settlement;
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(read()).toMatchObject(hold);
+      } finally {
+        reply.resolve(new Response(null, { status: 503 }));
+        await settlement;
+      }
+    });
+  },
+);
 
 it.for(["current", "relocated", "closed"] as const)(
   "keeps cold auth health behind asynchronous preparation and its %s owner",

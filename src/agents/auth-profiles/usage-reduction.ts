@@ -90,7 +90,7 @@ export function reduceWhamReprobe(
   now: number,
 ): ProfileUsageStats | undefined {
   if (target === null) {
-    return !hasNewerWhamObservation(stats, observedAt, result) &&
+    return !isWhamObservationSuperseded(stats, observedAt, result, now) &&
       isWhamAccountResultApplicable(result, stats, now) &&
       hasWhamAccountBlock(stats, startedAt)
       ? reconcileAccountQuota(stats, result, now, observedAt)
@@ -131,10 +131,22 @@ function isWhamAccountResultApplicable(
   );
 }
 
-function hasNewerWhamObservation(
+function hasTiedAccountHold(
+  stats: ProfileUsageStats | undefined,
+  observedAt: number,
+  now: number,
+): boolean {
+  // The durable time cannot order conflicting quota observations within one tick.
+  return (
+    stats?.lastAccountQuotaAt === observedAt && isBlockedWindowActiveForModel(stats, now, null)
+  );
+}
+
+function isWhamObservationSuperseded(
   stats: ProfileUsageStats | undefined,
   observedAt: number,
   result: WhamCooldownProbeResult,
+  now: number,
 ): boolean {
   // Ordinary observations outrank supplemental renewals and probe scheduling.
   const ordinary = result.available || (result.blockedUntil && !result.additionalOnly);
@@ -143,7 +155,8 @@ function hasNewerWhamObservation(
       stats?.lastSuccessAt ?? 0,
       stats?.lastAccountQuotaAt ?? 0,
       ordinary ? 0 : (stats?.lastProbeAt ?? 0),
-    ) > observedAt
+    ) > observedAt ||
+    (result.available === true && hasTiedAccountHold(stats, observedAt, now))
   );
 }
 
@@ -295,10 +308,7 @@ export function reduceAuthProfileQuota(params: {
   if (
     !key &&
     blockedUntil === null &&
-    (params.partialAccountQuota ||
-      // The durable timestamp cannot order conflicting quota observations within one tick.
-      (existing.lastAccountQuotaAt === observedAt &&
-        isBlockedWindowActiveForModel(existing, now, null)))
+    (params.partialAccountQuota || hasTiedAccountHold(existing, observedAt, now))
   ) {
     return undefined;
   }
@@ -401,7 +411,7 @@ export function reduceAuthProfileFailure(
     reason === "rate_limit" && readModelSuccessAt(previousStats, modelKey) > input.observedAt;
   if (
     currentWhamResult &&
-    hasNewerWhamObservation(previousStats, whamObservedAt, currentWhamResult)
+    isWhamObservationSuperseded(previousStats, whamObservedAt, currentWhamResult, now)
   ) {
     if (
       confirmedAccountExhaustion ||

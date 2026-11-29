@@ -200,10 +200,11 @@ function isLegacyModelScopedCooldownReason(reason: AuthProfileFailureReason | un
   return reason === "rate_limit" || reason === "timeout" || reason === "model_not_found";
 }
 
-/** Resolves the latest active blocked/cooldown/disabled timestamp for a profile. */
+/** Resolves the latest recorded deadline, optionally excluding expired model windows. */
 export function resolveProfileUnusableUntil(
   stats: ProfileUsageStats,
   forModel?: string | null,
+  modelWindowsAfter = 0,
 ): number | null {
   const blockedUntil = isBlockScopedToDifferentModel(stats, forModel)
     ? undefined
@@ -220,7 +221,12 @@ export function resolveProfileUnusableUntil(
       : forModel === null
         ? undefined
         : modelCooldownUntil(readModelCooldown(stats, forModel));
-  const values = [blockedUntil, cooldownUntil, stats.disabledUntil, scopedUntil]
+  const values = [
+    blockedUntil,
+    cooldownUntil,
+    stats.disabledUntil,
+    scopedUntil !== undefined && scopedUntil > modelWindowsAfter ? scopedUntil : undefined,
+  ]
     .map((value) => asDateTimestampMs(value))
     .filter((value): value is number => value !== undefined && value > 0);
   return values.length > 0 ? Math.max(...values) : null;
@@ -318,12 +324,13 @@ export function getSoonestCooldownExpiry(
       continue;
     }
     const forModel = options?.forModel;
-    const entry = forModel ? readModelCooldown(stats, forModel) : undefined;
+    const modelEntry = forModel ? readModelCooldown(stats, forModel) : undefined;
+    const entry = modelCooldownUntil(modelEntry) > ts ? modelEntry : undefined;
     if (!entry && shouldBypassModelScopedCooldown(stats, ts, forModel)) {
       continue;
     }
-    const until = resolveProfileUnusableUntil(stats, options?.forModel);
-    if (until === null || (entry && until <= ts)) {
+    const until = resolveProfileUnusableUntil(stats, forModel, ts);
+    if (until === null) {
       continue;
     }
     const matchingModelScopedCooldown =

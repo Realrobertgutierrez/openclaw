@@ -209,6 +209,18 @@ it("excludes sibling models from model_not_found expiry (#116464)", () => {
   expect(expiry("gpt-4.1")).toBeNull();
 });
 
+it.each([undefined, sonnet])("filters expired model retry deadlines (%s)", (forModel) => {
+  const legacy = now - 2_000;
+  const expiry = (stats: Stats) =>
+    getSoonestCooldownExpiry(makeStore({ [copilot]: stats }), [copilot], { now, forModel });
+  const modelCooldowns = (deadline: number) => ({
+    [sonnet]: { until: deadline, reason: "rate_limit" as const },
+  });
+  expect(expiry({ modelCooldowns: modelCooldowns(now) })).toBeNull();
+  expect(expiry({ cooldownUntil: legacy, modelCooldowns: modelCooldowns(now - 1) })).toBe(legacy);
+  expect(expiry({ modelCooldowns: modelCooldowns(until) })).toBe(until);
+});
+
 const reasonCase = (
   expected: ReturnType<typeof resolveProfilesUnavailableReason>,
   primary: Stats,
