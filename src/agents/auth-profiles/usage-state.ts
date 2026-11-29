@@ -55,7 +55,7 @@ export function resetAuthProfileFailureState(
   overrides?: Partial<ProfileUsageStats>,
   successfulModel?: string | null,
   settledAt = overrides?.lastSuccessAt ?? 0,
-  preserveOrdinaryBilling = false,
+  preserveOrdinaryAccountHolds = false,
 ): ProfileUsageStats {
   const key = successfulModel ? modelCooldownKey(successfulModel) : undefined;
   const succeededAt = overrides?.lastSuccessAt;
@@ -63,10 +63,11 @@ export function resetAuthProfileFailureState(
   const keepAccountBlock =
     succeededAt !== undefined &&
     (existing.blockedUntil ?? 0) > settledAt &&
-    (existing.blockedSource === "codex_rate_limits" ||
+    (preserveOrdinaryAccountHolds ||
+      existing.blockedSource === "codex_rate_limits" ||
       (existing.lastAccountQuotaAt ?? 0) > succeededAt);
   const keepGenericBilling =
-    preserveOrdinaryBilling &&
+    preserveOrdinaryAccountHolds &&
     succeededAt !== undefined &&
     existing.disabledReason === "billing" &&
     isActiveUnusableWindow(existing.disabledUntil, settledAt);

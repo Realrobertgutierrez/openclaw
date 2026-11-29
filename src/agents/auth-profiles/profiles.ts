@@ -691,7 +691,7 @@ export async function markAuthProfileSuccess(params: {
   profileId: string;
   modelId?: string;
   agentDir?: string;
-  preserveOrdinaryBilling?: boolean;
+  preserveOrdinaryAccountHolds?: boolean;
 }): Promise<void> {
   const succeededAt = Date.now();
   const { store, provider, profileId, agentDir } = params;
@@ -710,7 +710,7 @@ export async function markAuthProfileSuccess(params: {
       expectedProfile: profile,
       lastUsed: succeededAt,
       modelId: params.modelId,
-      preserveOrdinaryBilling: params.preserveOrdinaryBilling,
+      preserveOrdinaryAccountHolds: params.preserveOrdinaryAccountHolds,
     };
     if (isUserModelAuthProfileId(profileId)) {
       return preparePersonalAuthProfileUsage(store, profileId).record(reduction);

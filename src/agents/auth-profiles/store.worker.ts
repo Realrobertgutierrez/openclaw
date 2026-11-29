@@ -204,7 +204,7 @@ export const authProfileOperations = {
                 },
                 input.reduction.modelId ?? null,
                 now,
-                input.reduction.preserveOrdinaryBilling,
+                input.reduction.preserveOrdinaryAccountHolds,
               )
             : reduceAuthProfileFailure(profile.credential, previous, input.reduction, now);
         if (!next) {

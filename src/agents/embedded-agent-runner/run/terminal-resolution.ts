@@ -498,7 +498,7 @@ async function completeEmbeddedRun(
       profileId: input.authProfileId,
       // A Codex reply may spend Reserve without proving ordinary capacity.
       ...(input.pluginHarnessOwnsTransport && input.agentHarnessId === CODEX_HARNESS_ID
-        ? { preserveOrdinaryBilling: true }
+        ? { preserveOrdinaryAccountHolds: true }
         : {}),
       profileStore: input.profileFailureStore,
       provider: input.provider,

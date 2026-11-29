@@ -16,7 +16,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
-  readCodexBillingEvidence,
+  acceptCodexBillingEvidence,
   type CodexAccountBillingObservation,
 } from "./rate-limit-billing.js";
 import {
@@ -569,7 +569,7 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
     const observation = rememberCodexRateLimitsRead(params.client, rateLimits, checkpoint);
     return {
       observation,
-      billing: readCodexBillingEvidence(rateLimits, checkpoint, observation),
+      billing: acceptCodexBillingEvidence(params.client, rateLimits, checkpoint),
     };
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {

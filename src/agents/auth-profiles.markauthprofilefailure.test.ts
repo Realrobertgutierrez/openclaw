@@ -429,7 +429,7 @@ it.each(["legacy", "generic", "generic after native"])(
       profileId,
       provider: "anthropic",
       modelId: "chat",
-      preserveOrdinaryBilling: true,
+      preserveOrdinaryAccountHolds: true,
     });
     await settle("allowed", now + 1);
     clearRuntimeAuthProfileStoreSnapshots();

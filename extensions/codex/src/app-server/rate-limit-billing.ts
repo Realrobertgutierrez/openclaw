@@ -1,5 +1,6 @@
+import { defineCodexBuildState } from "../build-state.js";
+import type { CodexAppServerClient } from "./client.js";
 import type { JsonValue } from "./protocol.js";
-import type { CodexRateLimitObservation } from "./rate-limit-cache.js";
 import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-checkpoint.js";
 import {
   collectCodexRateLimitSnapshots,
@@ -26,24 +27,27 @@ export type CodexAccountBillingObservation = {
   observedAt: number;
 };
 
+const latestBillingOrder = defineCodexBuildState(
+  "openclaw.codexAppServerBillingOrder",
+  () => new WeakMap<CodexAppServerClient, number>(),
+)();
+
 /** Direct credit evidence is independent of the window selected for quota settlement. */
-export function readCodexBillingEvidence(
+export function acceptCodexBillingEvidence(
+  client: CodexAppServerClient,
   reply: JsonValue | undefined,
   checkpoint: CodexTurnRateLimitCheckpoint,
-  selected: CodexRateLimitObservation | undefined,
 ): CodexAccountBillingObservation | undefined {
-  const observedAt = checkpoint.requestedAt;
-  if (readOrdinaryUsageAllowed(reply) === true) {
-    return { state: "allowed", observedAt };
-  }
+  const allowed = readOrdinaryUsageAllowed(reply) === true;
   const code = readCodexAccountSnapshot(reply)?.rateLimitReachedType;
-  if (code !== "workspace_owner_credits_depleted" && code !== "workspace_member_credits_depleted") {
+  if (
+    (!allowed &&
+      code !== "workspace_owner_credits_depleted" &&
+      code !== "workspace_member_credits_depleted") ||
+    checkpoint.order <= (latestBillingOrder.get(client) ?? 0)
+  ) {
     return undefined;
   }
-  // Newer meter timing alone does not attest to credit availability.
-  return selected &&
-    selected.order > checkpoint.order &&
-    readOrdinaryUsageAllowed(selected.value) === true
-    ? undefined
-    : { state: "depleted", observedAt };
+  latestBillingOrder.set(client, checkpoint.order);
+  return { state: allowed ? "allowed" : "depleted", observedAt: checkpoint.requestedAt };
 }

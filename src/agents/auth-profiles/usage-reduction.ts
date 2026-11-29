@@ -419,7 +419,7 @@ export type PersonalAuthProfileUsageReduction =
       expectedProfile: AuthProfileCredential;
       lastUsed: number;
       modelId?: string;
-      preserveOrdinaryBilling?: boolean;
+      preserveOrdinaryAccountHolds?: boolean;
     }
   | ({ kind: "failure" } & AuthProfileFailureReduction);
 
