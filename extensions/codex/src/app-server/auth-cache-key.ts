@@ -49,22 +49,6 @@ export function fingerprintApiKeyAuthProfileCacheKey(apiKey: string): string {
 
 export { fingerprintTokenAuthProfileCacheKey };
 
-/** Carry settlement through a verified rotation, never through adoption of a replacement. */
-export function advanceAuthHandoff(
-  previous: CodexAppServerAuthHandoff | undefined,
-  { accessToken, chatgptAccountId }: { accessToken: string; chatgptAccountId: string },
-  rotatedFromAccessFingerprint: string | undefined,
-): CodexAppServerAuthHandoff {
-  const accessFingerprint = fingerprintTokenAuthProfileCacheKey(accessToken);
-  const settlementFromAccessFingerprint =
-    previous &&
-    (previous.accessFingerprint === accessFingerprint ||
-      previous.accessFingerprint === rotatedFromAccessFingerprint)
-      ? (previous.settlementFromAccessFingerprint ?? previous.accessFingerprint)
-      : undefined;
-  return { accessFingerprint, chatgptAccountId, settlementFromAccessFingerprint };
-}
-
 export function shouldReuseCompletedCodexOAuthRotation(params: {
   credential: OAuthCredential | undefined;
   authHandoff: CodexAppServerAuthHandoff | undefined;

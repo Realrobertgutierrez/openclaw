@@ -110,13 +110,18 @@ it("keeps public quota writes deadline-only even for JavaScript callers", async 
         expect(read()?.lastAccountQuotaAt).toBeUndefined();
       }
 
-      await markAuthProfileBlockedUntil({ ...target, source: "wham", blockedUntil: now + 60_000 });
-      await markAuthProfileSuccess({ ...target, provider: "fixture-provider" });
-      expect(read()).toMatchObject({
-        blockedUntil: deadline,
-        blockedSource: "codex_rate_limits",
-        lastSuccessAt: expect.any(Number),
-      });
+      for (const [reported, accepted] of [
+        [now + 60_000, deadline],
+        [now + 180_000, now + 180_000],
+      ] as const) {
+        await markAuthProfileBlockedUntil({ ...target, source: "wham", blockedUntil: reported });
+        await markAuthProfileSuccess({ ...target, provider: "fixture-provider" });
+        expect(read()).toMatchObject({
+          blockedUntil: accepted,
+          blockedSource: "codex_rate_limits",
+          lastSuccessAt: expect.any(Number),
+        });
+      }
 
       await settleObservedAuthProfileQuota({ ...target, blockedUntil: null, observedAt: now + 2 });
       expect(read()?.blockedUntil).toBeUndefined();

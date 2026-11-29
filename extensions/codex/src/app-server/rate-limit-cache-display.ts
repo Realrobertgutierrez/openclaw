@@ -12,13 +12,14 @@ import {
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 type DisplayField = { value: JsonValue; order: number };
 type AccountMetadata = Partial<Record<(typeof SPARSE_ACCOUNT_METADATA_KEYS)[number], DisplayField>>;
-type IndependentDisplayFields = ReadonlyMap<string, DisplayField>;
+type IndependentDisplayField = DisplayField & { observedAt: number };
+type IndependentDisplayFields = ReadonlyMap<string, IndependentDisplayField>;
+const RESERVE_GUIDANCE_FIELDS = ["primary", "secondary", "rateLimitReachedType"] as const;
 
 export type CodexUsageDisplay = {
   value?: JsonValue;
   updatedAtMs: number;
   ordinaryUpdatedAtMs?: number;
-  reserveUpdatedAtMs?: number;
   accountDisplayOrder?: number;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
   accountMetadata?: AccountMetadata;
@@ -48,20 +49,41 @@ export function readFreshCodexRetryGuidance(
   maxAgeMs: number,
 ): JsonValue | undefined {
   const ordinary = readFreshCodexUsage(state, maxAgeMs, "ordinary-meters");
+  const reserve = state?.independentDisplayRows?.get("gpt-reserve");
+  if (!reserve || maxAgeMs <= 0) {
+    return ordinary?.value;
+  }
+  const cutoff = Date.now() - maxAgeMs;
+  const projected: JsonObject = {};
+  let stale = false;
+  for (const key of RESERVE_GUIDANCE_FIELDS) {
+    const field = reserve.get(key);
+    if (field?.value != null) {
+      if (field.observedAt > cutoff) {
+        projected[key] = field.value;
+      } else {
+        stale = true;
+      }
+    }
+  }
   if (ordinary) {
-    return ordinary.value;
+    if (!stale) {
+      return ordinary.value;
+    }
+    const reserveRow = projectIndependentRow(reserve);
+    for (const key of RESERVE_GUIDANCE_FIELDS) {
+      delete reserveRow[key];
+    }
+    return mergeRateLimitUpdate(
+      ordinary.value,
+      { ...reserveRow, ...projected },
+      "gpt-reserve",
+      false,
+    );
   }
-  if (
-    maxAgeMs <= 0 ||
-    state?.reserveUpdatedAtMs === undefined ||
-    Date.now() - state.reserveUpdatedAtMs >= maxAgeMs
-  ) {
-    return undefined;
-  }
-  const reserve = collectCodexRateLimitRows(state.value).find(
-    (row) => resolveCodexRateLimitId(row) === "gpt-reserve",
-  );
-  return reserve && { rateLimits: reserve };
+  return Object.keys(projected).length
+    ? { rateLimits: { limitId: "gpt-reserve", ...projected } }
+    : undefined;
 }
 
 export function projectCodexAccountReadDisplay(
@@ -81,7 +103,6 @@ export function projectCodexAccountReadDisplay(
       updatedAtMs,
       accountDisplayOrder,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
-      reserveUpdatedAtMs: current?.reserveUpdatedAtMs,
       independentDisplayRows: current?.independentDisplayRows,
       accountMetadata: current?.accountMetadata,
       accountMetadataUpdatedAtMs: current?.accountMetadataUpdatedAtMs,
@@ -105,18 +126,14 @@ export function projectCodexAccountReadDisplay(
   const priorRows = current?.independentDisplayRows;
   const independentRows = new Map(keepOrdinary ? priorRows : undefined);
   let updatedIndependent = false;
-  let reserveUpdatedAtMs = current?.reserveUpdatedAtMs;
   for (const row of replyRows) {
     const id = resolveCodexRateLimitId(row);
     if (id === "codex") {
       continue;
     }
     const prior = priorRows?.get(id);
-    const fields = rememberIndependentDisplayFields(prior, row, order);
+    const fields = rememberIndependentDisplayFields(prior, row, order, receivedAt);
     independentRows.set(id, fields);
-    if (id === "gpt-reserve" && hasReserveGuidance(fields, order)) {
-      reserveUpdatedAtMs = receivedAt;
-    }
     if (keepOrdinary ? fields !== prior : prior !== undefined) {
       measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
       updatedIndependent = true;
@@ -137,7 +154,6 @@ export function projectCodexAccountReadDisplay(
     value: applyAccountMetadata(measured, accountMetadata, keepOrdinary && account !== undefined),
     updatedAtMs: !keepOrdinary || updatedIndependent ? receivedAt : updatedAtMs,
     ordinaryUpdatedAtMs: keepOrdinary ? current?.ordinaryUpdatedAtMs : receivedAt,
-    reserveUpdatedAtMs,
     accountDisplayOrder:
       !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
@@ -175,7 +191,6 @@ export function projectCodexInlineAccountDisplay(
     ),
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
-    reserveUpdatedAtMs: current?.reserveUpdatedAtMs,
     accountDisplayOrder: observation.order,
     independentDisplayRows: current?.independentDisplayRows,
     accountMetadata,
@@ -202,7 +217,7 @@ export function projectNoticeDisplay(
   const priorRows = current?.independentDisplayRows;
   const independent = isAccount
     ? undefined
-    : rememberIndependentDisplayFields(priorRows?.get(limitId), update, order, true);
+    : rememberIndependentDisplayFields(priorRows?.get(limitId), update, order, observedAt, true);
   return {
     value: mergeRateLimitUpdate(
       current?.value,
@@ -214,10 +229,6 @@ export function projectNoticeDisplay(
     ),
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
-    reserveUpdatedAtMs:
-      independent && limitId === "gpt-reserve" && hasReserveGuidance(independent, order)
-        ? observedAt
-        : current?.reserveUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
     accountMetadata,
@@ -228,20 +239,14 @@ export function projectNoticeDisplay(
   };
 }
 
-function hasReserveGuidance(fields: IndependentDisplayFields, order: number): boolean {
-  return ["primary", "secondary", "rateLimitReachedType"].some((key) => {
-    const field = fields.get(key);
-    return field?.order === order && field.value != null;
-  });
-}
-
 function rememberIndependentDisplayFields(
   current: IndependentDisplayFields | undefined,
   row: JsonObject,
   order: number,
+  observedAt: number,
   sparseNotice = false,
 ): IndependentDisplayFields {
-  let next: Map<string, DisplayField> | undefined;
+  let next: Map<string, IndependentDisplayField> | undefined;
   for (const [key, value] of Object.entries(row)) {
     // A nullable notification window is not a new meter. An account read can
     // explicitly retire one; older evidence cannot revive a retired window.
@@ -254,7 +259,7 @@ function rememberIndependentDisplayFields(
     ) {
       continue;
     }
-    (next ??= new Map(current)).set(key, { value, order });
+    (next ??= new Map(current)).set(key, { value, order, observedAt });
   }
   return next ?? current ?? new Map();
 }

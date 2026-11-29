@@ -398,7 +398,10 @@ export function reduceAuthProfileQuota(params: {
         ? Math.max(resolveActiveWindowUntil(existing.blockedUntil, now), blockedUntil)
         : blockedUntil,
     blockedReason: "subscription_limit",
-    blockedSource: source,
+    blockedSource:
+      reportedAt === undefined && isBlockedWindowActiveForModel(existing, now, null)
+        ? (existing.blockedSource ?? source)
+        : source,
     lastAccountQuotaAt: reportedAt ?? existing.lastAccountQuotaAt,
     lastRateLimitAt: now,
     blockedModel: undefined,

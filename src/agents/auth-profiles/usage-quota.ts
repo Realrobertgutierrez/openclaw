@@ -4,7 +4,12 @@ import {
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { resolveOpenAICodexAuthIdentity } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
-import { fingerprintCodexAuthAccess, type CodexAuthHandoff } from "./codex-auth-handoff.js";
+import {
+  fingerprintCodexAuthAccess,
+  isCodexOAuthRotationOf,
+  type CodexAuthHandoff,
+} from "./codex-auth-handoff.js";
+import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
 import {
   resolvePersistedAuthProfileOwnerAgentDirAsync,
@@ -20,20 +25,23 @@ import {
 export async function updateOwnedAuthProfileUsage(
   store: AuthProfileStore,
   profileId: string,
-  update: Parameters<typeof updateAuthProfileStoreWithLock>[0],
+  update: Omit<Parameters<typeof updateAuthProfileStoreWithLock>[0], "updater"> & {
+    updater: (store: AuthProfileStore, ownerAgentDir?: string) => boolean;
+  },
 ) {
   // Inherited credentials exist only in the owner's SQLite store. A child lock
   // cannot persist their health state, so resolve the owner before the write.
+  const ownerAgentDir = await resolvePersistedAuthProfileOwnerAgentDirAsync({
+    agentDir: update.agentDir,
+    profileId,
+  });
   let changed = false;
   const updated = await updateAuthProfileStoreWithLock({
     ...update,
     profileId,
-    agentDir: await resolvePersistedAuthProfileOwnerAgentDirAsync({
-      agentDir: update.agentDir,
-      profileId,
-    }),
+    agentDir: ownerAgentDir,
     updater: (freshStore) => {
-      changed = update.updater(freshStore);
+      changed = update.updater(freshStore, ownerAgentDir);
       return changed;
     },
   });
@@ -101,22 +109,27 @@ export function settleNativeAuthProfileBilling(
 function matchesAdmittedQuotaCredential(
   selected: AuthProfileCredential,
   persisted: AuthProfileCredential,
-  handoff?: CodexAuthHandoff,
+  handoff: CodexAuthHandoff | undefined,
+  profileId: string,
+  ownerAgentDir?: string,
 ): boolean {
   if (!handoff || selected.type !== "oauth") {
     return isSameQuotaCredential(selected, persisted);
   }
   // A same-workspace replacement can be used on the wire, but only an owner-verified
   // rotation can carry settlement from the originally admitted credential.
-  const selectedAccess = fingerprintCodexAuthAccess(selected.access.trim());
   return (
-    (selectedAccess === handoff.accessFingerprint ||
-      selectedAccess === handoff.settlementFromAccessFingerprint) &&
     persisted.type === "oauth" &&
     normalizeProviderId(selected.provider) === normalizeProviderId(persisted.provider) &&
     resolveOpenAICodexAuthIdentity(selected).accountId?.trim() === handoff.chatgptAccountId &&
     resolveOpenAICodexAuthIdentity(persisted).accountId?.trim() === handoff.chatgptAccountId &&
-    fingerprintCodexAuthAccess(persisted.access.trim()) === handoff.accessFingerprint
+    fingerprintCodexAuthAccess(persisted.access.trim()) === handoff.accessFingerprint &&
+    isCodexOAuthRotationOf(
+      resolveAuthProfileDatabasePath(ownerAgentDir ?? ""),
+      profileId,
+      fingerprintCodexAuthAccess(selected.access.trim()),
+      handoff.accessFingerprint,
+    )
   );
 }
 
@@ -141,14 +154,20 @@ async function settleAuthProfileQuota(
     blockedUntil === null || (source === "codex_rate_limits" && params.observedAt !== undefined);
   const updated = await updateOwnedAuthProfileUsage(store, profileId, {
     agentDir,
-    updater: (freshStore) => {
+    updater: (freshStore, ownerAgentDir) => {
       const profileLocal = freshStore.profiles[profileId];
       const now = asDateTimestampMs(Date.now());
       if (
         !profileLocal ||
         (accountBilling && profileLocal.setup?.replacement) ||
         (checkCredential &&
-          !matchesAdmittedQuotaCredential(observedProfile, profileLocal, admission?.authHandoff)) ||
+          !matchesAdmittedQuotaCredential(
+            observedProfile,
+            profileLocal,
+            admission?.authHandoff,
+            profileId,
+            ownerAgentDir,
+          )) ||
         now === undefined ||
         (typeof blockedUntil === "number" && blockedUntil <= now)
       ) {

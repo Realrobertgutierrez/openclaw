@@ -75,7 +75,6 @@ type ResolveApiKeyForProfileResult = {
   profileId: string;
   profileType: AuthProfileCredential["type"];
   credential?: AuthProfileCredential;
-  rotatedFromAccessFingerprint?: string;
   /** Retained credential authority; null denotes a runtime-only credential. */
   readCurrentCredential: (() => AuthProfileCredential | undefined) | null;
 };
@@ -89,13 +88,7 @@ function buildApiKeyProfileResult(
     provider: params.provider,
     email: params.email,
   };
-  for (const key of [
-    "profileId",
-    "profileType",
-    "credential",
-    "readCurrentCredential",
-    "rotatedFromAccessFingerprint",
-  ] as const) {
+  for (const key of ["profileId", "profileType", "credential", "readCurrentCredential"] as const) {
     Object.defineProperty(result, key, {
       value: key === "readCurrentCredential" ? (params[key] ?? null) : params[key],
       enumerable: false,
@@ -176,7 +169,6 @@ async function resolveOAuthProfileAccess(
         profileId: params.profileId,
         profileType: credential.type,
         credential: resolved.credential,
-        rotatedFromAccessFingerprint: resolved.rotatedFromAccessFingerprint,
         readCurrentCredential: personalStore?.readCurrentCredential ?? readCurrentCredential,
       })
     : null;

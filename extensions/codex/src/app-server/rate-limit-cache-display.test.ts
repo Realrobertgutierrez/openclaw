@@ -99,6 +99,34 @@ it("reports fresh Reserve retry guidance without reviving expired ordinary meter
   }
 });
 
+it("keeps a stale exhausted Reserve meter for display but not side-question retry guidance", () => {
+  const client = clientIdentity();
+  const start = Date.UTC(2026, 10, 29);
+  using now = vi.spyOn(Date, "now").mockReturnValue(start);
+  const row = (
+    primary: { usedPercent: number; resetsAt: number },
+    secondary: { usedPercent: number; resetsAt: number } | null,
+  ) => ({ rateLimits: { limitId: "gpt-reserve", primary, secondary } });
+  const secondary = { usedPercent: 100, resetsAt: start / 1_000 + 1200 };
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 40 } },
+    rateLimitsByLimitId: {
+      "gpt-reserve": row({ usedPercent: 100, resetsAt: start / 1_000 + 900 }, secondary).rateLimits,
+    },
+  });
+  now.mockReturnValue(start + 601_000);
+  mergeCodexRateLimitsUpdate(
+    client,
+    row({ usedPercent: 100, resetsAt: start / 1_000 + 900 }, null),
+  );
+  expect(readRecentCodexRateLimits(client)).toEqual({
+    rateLimits: {
+      limitId: "gpt-reserve",
+      primary: { usedPercent: 100, resetsAt: start / 1_000 + 900 },
+    },
+  });
+});
+
 it("keeps a repeated plan observation newer than a delayed different plan", () => {
   const client = clientIdentity();
   const reply = (planType: string) => ({

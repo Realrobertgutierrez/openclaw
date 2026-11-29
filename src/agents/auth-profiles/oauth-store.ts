@@ -3,7 +3,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { continueAuthProfileAuthorization } from "./authorization-lifetime.js";
-import { fingerprintCodexAuthAccess } from "./codex-auth-handoff.js";
+import { rememberCodexOAuthRotation } from "./codex-auth-handoff.js";
 import { authProfilesLog } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import { hasUsableOAuthCredential } from "./credential-state.js";
@@ -29,6 +29,7 @@ import {
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import type { PersonalAuthProfileStore } from "./personal-store.js";
 import { getScopedAuthProfileEnv } from "./runtime-scope.js";
+import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   loadAuthProfileStoreWithoutExternalProfilesAsync,
@@ -39,7 +40,6 @@ import type { AuthProfileStore, OAuthCredential } from "./types.js";
 export type ResolvedOAuthAccess = {
   apiKey: string;
   credential: OAuthCredential;
-  rotatedFromAccessFingerprint?: string;
 };
 
 export type OAuthRefreshFailureSettlement = {
@@ -288,7 +288,18 @@ export async function settleOAuthRefreshClaim(params: {
       return false;
     },
   });
-  return result === null || !credential ? null : { credential, persisted };
+  if (result === null || !credential) {
+    return null;
+  }
+  if (persisted) {
+    rememberCodexOAuthRotation(
+      params.personalStore?.databasePath ?? resolveAuthProfileDatabasePath(params.agentDir ?? ""),
+      params.profileId,
+      params.generation,
+      credential,
+    );
+  }
+  return { credential, persisted };
 }
 
 export async function markOAuthRefreshClaimFailed(params: {
@@ -386,13 +397,7 @@ export async function publishOAuthRefreshAccess(
       [claim.profileId]: settled.credential,
     });
   }
-  const result = await buildValidatedOAuthAccess(settled.credential, context);
-  return settled.persisted
-    ? {
-        ...result,
-        rotatedFromAccessFingerprint: fingerprintCodexAuthAccess(claim.credential.access.trim()),
-      }
-    : result;
+  return await buildValidatedOAuthAccess(settled.credential, context);
 }
 
 export async function settleOAuthRefreshPeerClaimsUnderLock(params: {

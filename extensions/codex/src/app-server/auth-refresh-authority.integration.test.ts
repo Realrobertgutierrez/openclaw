@@ -325,10 +325,11 @@ it("returns and persists a retained stdio refresh after its first-turn scope clo
   );
 });
 
-it.each(["rotated", "replaced", "replaced-before-refresh"] as const)(
+it.each(["rotated", "peer-rotated", "replaced", "replaced-before-refresh"] as const)(
   "settles only the OAuth generation handed to Codex: %s",
   (mode) =>
-    withAuthRefreshHarness(async ({ agentDir, harness, retainedStore }) => {
+    withAuthRefreshHarness(async ({ agentDir, harness, retainedStore, refreshOAuth }) => {
+      const peer = mode === "peer-rotated" ? createStdioAuthRefreshHarness() : undefined;
       const host = await createAgentHarnessHostCapabilitiesForTest({
         attempt: {
           runId: "fixture-rotation-settlement",
@@ -351,13 +352,36 @@ it.each(["rotated", "replaced", "replaced-before-refresh"] as const)(
         if (mode === "replaced-before-refresh") {
           await replace();
         }
-        const response = await refreshResponse(harness, "refresh-for-settlement");
+        if (peer) {
+          ensureCodexAppServerClientRuntime(peer.client, {
+            agentDir,
+            authProfileId: PROFILE_ID,
+            authProfileStore: structuredClone(retainedStore),
+            config: {},
+          });
+          recordCodexAppServerAuthHandoff(
+            peer.client,
+            readCodexAppServerAuthHandoff(harness.client),
+          );
+          refreshOAuth.mockImplementation(async (credential) => ({
+            ...oauthProfile("rotated", credential),
+            expires: Date.now() + 3_600_000,
+          }));
+          expect((await refreshResponse(harness, "peer-commits-first")).result).toMatchObject({
+            accessToken: "rotated-access",
+          });
+        }
+        const active = peer ?? harness;
+        const response = await refreshResponse(active, "refresh-for-settlement");
+        if (peer) {
+          expect(refreshOAuth).toHaveBeenCalledTimes(1);
+        }
         expect(response.error).toBeUndefined();
         expect(response.result).toMatchObject({
           accessToken: mode === "replaced-before-refresh" ? "replacement-access" : "rotated-access",
           chatgptAccountId: ACCOUNT_ID,
         });
-        const authHandoff = readCodexAppServerAuthHandoff(harness.client);
+        const authHandoff = readCodexAppServerAuthHandoff(active.client);
         if (mode === "replaced") {
           await replace();
         }
@@ -369,12 +393,12 @@ it.each(["rotated", "replaced", "replaced-before-refresh"] as const)(
         });
         clearRuntimeAuthProfileStoreSnapshots();
         const persisted = loadAuthProfileStoreForSecretsRuntime(agentDir);
-        expectStoredRotation(persisted, mode === "rotated" ? "rotated" : "replacement");
-        expect(persisted.usageStats?.[PROFILE_ID]?.blockedUntil).toBe(
-          mode === "rotated" ? reset : undefined,
-        );
+        const rotated = mode === "rotated" || mode === "peer-rotated";
+        expectStoredRotation(persisted, rotated ? "rotated" : "replacement");
+        expect(persisted.usageStats?.[PROFILE_ID]?.blockedUntil).toBe(rotated ? reset : undefined);
       } finally {
         host.close();
+        await peer?.client.closeAndWait();
       }
     }, createStdioAuthRefreshHarness),
 );
