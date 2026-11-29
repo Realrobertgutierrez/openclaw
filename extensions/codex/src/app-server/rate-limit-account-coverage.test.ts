@@ -25,6 +25,50 @@ const snapshot = (limitId: string, usedPercent: number) => ({
 
 afterEach(() => vi.restoreAllMocks());
 
+it.each(["earlier notice", "inline refusal", "current notice"] as const)(
+  "keeps the startup failure code scoped to the turn and bucket: %s",
+  async (billingSource) => {
+    const client = {
+      request: vi.fn().mockRejectedValue(new Error("quota read unavailable")),
+    } as unknown as CodexAppServerClient;
+    const billing = {
+      rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
+    };
+    if (billingSource === "earlier notice") {
+      mergeCodexRateLimitsUpdate(client, billing);
+    }
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    mergeCodexRateLimitsUpdate(
+      client,
+      billingSource === "current notice"
+        ? billing
+        : { rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" } },
+    );
+    const result = await resolveCodexTurnStartError({
+      client,
+      model: "chat",
+      rateLimitsBeforeTurnStart: checkpoint,
+      error: new CodexAppServerRpcError(
+        {
+          code: -32603,
+          message: "You've reached your usage limit.",
+          data: {
+            codexErrorInfo: "usageLimitExceeded",
+            ...(billingSource === "inline refusal" ? { rateLimits: billing } : {}),
+          },
+        },
+        "turn/start",
+      ),
+    });
+    expect(result?.promptError).toMatchObject({
+      code:
+        billingSource === "earlier notice"
+          ? "rate_limit_reached"
+          : billing.rateLimits.rateLimitReachedType,
+    });
+  },
+);
+
 it.each([
   "untimed exhaustion",
   "explicit allowance",

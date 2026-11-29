@@ -594,12 +594,23 @@ function readCodexTurnStartUsageLimitErrorSource(
           reportedSpendControlReached: inlineSpendControlReached,
         })
       : undefined;
+  // Inline failures own their code. Without one, only the failed turn's
+  // Reserve or ordinary notice can explain the refusal, not the merged cache.
+  const reserveNotice = resolveCodexTurnReserveBlock([
+    readCodexTurnReserveNotification(cached, beforeTurnStart),
+  ]);
+  const nativeRateLimitReachedType =
+    errorPayload.rateLimits !== undefined
+      ? readCodexRateLimitReachedType(errorPayload.rateLimits)
+      : reserveNotice
+        ? reserveNotice.rateLimitReachedType
+        : beforeTurnStart && (cached?.accountRefusalNoticeOrder ?? 0) > beforeTurnStart.order
+          ? readCodexAccountSnapshot(cached?.value)?.rateLimitReachedType
+          : undefined;
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
-    nativeRateLimitReachedType: readCodexRateLimitReachedType(
-      errorPayload.rateLimits ?? cached?.value,
-    ),
+    nativeRateLimitReachedType,
     rateLimits: errorPayload.rateLimits,
     rateLimitsForProfile: newerAccount
       ? {

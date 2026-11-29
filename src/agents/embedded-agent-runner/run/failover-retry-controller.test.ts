@@ -280,19 +280,34 @@ it.each([
   }
 });
 
-it("uses a typed native route floor despite generic subscription prose", async () => {
+it.each([
+  { source: "measured reset", retryAt: 5_000, floor: 5_000 },
+  { source: "explicit short hint", retryAt: undefined, floor: 1_000 },
+  { source: "no timing", retryAt: undefined, floor: undefined },
+])("uses a typed native route floor despite generic usage-limit prose: $source", async (timing) => {
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
   const message = "You've hit your usage limit for this route.";
   const promptError = new Error(message);
-  recordNativeRateLimitFailure(promptError, { kind: "route", retryAt: Date.now() + 5_000 });
-  await checkRetry({
-    reason: "rate_limit",
-    promptError,
-    message,
-    retryAfterMs: 5_000,
-    maxRetryDelayMs: 10_000,
-    onRetry,
+  recordNativeRateLimitFailure(promptError, {
+    kind: "route",
+    retryAt: timing.retryAt === undefined ? undefined : Date.now() + timing.retryAt,
   });
-  expect(sleep).toHaveBeenCalledExactlyOnceWith(5_000, undefined);
+  await checkRetry(
+    {
+      reason: "rate_limit",
+      promptError,
+      message,
+      retryAfterMs: timing.floor,
+      maxRetryDelayMs: 10_000,
+      onRetry,
+    },
+    timing.floor !== undefined,
+  );
+  if (timing.floor === undefined) {
+    expectNoRetry();
+  } else {
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(timing.floor, undefined);
+  }
 });
 
 it.each([false, true])("honors a floor beyond the native timer limit (abort=%s)", async (abort) => {
