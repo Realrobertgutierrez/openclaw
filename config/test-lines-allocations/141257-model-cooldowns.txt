@@ -1,4 +1,4 @@
-# Issue #141257. Net +5622 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5626 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -50,4 +50,5 @@
 # Check loader provenance and verify native billing fallback uses the admitted
 # credential without replaying private settlement or losing the typed refusal code.
 # Preserve warm saved-account reads while expiring sparse Reserve meters independently.
-5222
+# Verify public configured-path settlement persists exact quota, not a lower bound.
+5226

@@ -21,15 +21,17 @@ setupRunAttemptTestHooks();
 it.each([
   "selected",
   "positive report",
+  "positive partial",
   "read-only",
   "replaced",
   "positive read-only",
   "positive replaced",
 ] as const)(
-  "reports native credit depletion and writes only to the admitted credential: %s",
+  "reports native quota or billing and writes only to the admitted credential: %s",
   async (mode) => {
     const params = createTestParams();
     const positiveOnly = mode.startsWith("positive");
+    const partial = mode === "positive partial";
     const replaced = mode.endsWith("replaced");
     const profileId = "openai:work";
     const otherProfileId = "openai:other";
@@ -52,6 +54,14 @@ it.each([
     };
     saveAuthProfileStore(params.authProfileStore, params.agentDir);
     const resetAt = Math.floor(Date.now() / 1000) * 1_000 + 50_000;
+    const quota = {
+      limitId: "codex",
+      rateLimitReachedType: "rate_limit_reached",
+      ...(positiveOnly && {
+        primary: { usedPercent: 100, resetsAt: resetAt / 1_000 },
+        secondary: { usedPercent: partial ? 100 : 25 },
+      }),
+    };
     createStartedThreadHarness(async (method) => {
       if (method === "turn/start") {
         if (replaced) {
@@ -74,22 +84,16 @@ it.each([
             data: {
               message,
               codexErrorInfo: "usageLimitExceeded",
-              rateLimits: {
-                rateLimits: {
-                  limitId: "codex",
-                  rateLimitReachedType: "rate_limit_reached",
-                  ...(positiveOnly && {
-                    primary: { usedPercent: 100, resetsAt: resetAt / 1_000 },
-                    secondary: { usedPercent: 25 },
-                  }),
-                },
-              },
+              rateLimits: { rateLimits: quota },
             },
           },
           method,
         );
       }
       if (method === "account/rateLimits/read") {
+        if (partial) {
+          return { rateLimits: quota };
+        }
         return {
           rateLimits: {
             limitId: "codex",
@@ -107,7 +111,7 @@ it.each([
       expect(promptError).toMatchObject({
         status: 429,
         code: "rate_limit_reached",
-        message: expect.stringMatching(/restore workspace credits/i),
+        message: expect.stringMatching(partial ? /wait at least/i : /restore workspace credits/i),
       });
       const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
       expect(persisted.usageStats?.[otherProfileId]).toBeUndefined();

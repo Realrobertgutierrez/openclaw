@@ -409,14 +409,18 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       profile &&
       params.authProfileStateMode !== "read-only"
     ) {
-      // Configured-path Codex can still report a deadline for its original credential.
+      // Configured-path Codex can report an exact deadline for its original credential.
       // Only the loader-admitted writer can settle recovery or billing.
       const store = {
         ...attemptAuthProfileStore,
         profiles: { [profileId]: structuredClone(profile) },
       };
       settleAccountQuota = async ({ quota }) => {
-        if (!runAbortController.signal.aborted && typeof quota?.blockedUntil === "number") {
+        if (
+          !runAbortController.signal.aborted &&
+          quota?.partialAccountQuota === false &&
+          typeof quota.blockedUntil === "number"
+        ) {
           await markAuthProfileBlockedUntil({
             store,
             profileId,
