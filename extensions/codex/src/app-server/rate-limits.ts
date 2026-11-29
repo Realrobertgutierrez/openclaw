@@ -100,17 +100,23 @@ export type CodexAccountUsageSummary = {
 export function resolveCodexTurnReserveBlock(values: (JsonValue | undefined)[], canClear = true) {
   const snapshots = values.flatMap(collectCodexRateLimitSnapshots).filter(isReserveSnapshot);
   const reserve = snapshots.reduceRight<RateLimitSnapshot | undefined>((older, current, index) => {
-    // A new typed refusal cuts off older meters. A sparse update cannot retire it.
-    if (older && !current.rateLimitReachedType) {
+    // A new typed refusal cuts off older meters. Only complete healthy evidence clears a block.
+    if (
+      !older ||
+      current.rateLimitReachedType ||
+      ((index !== 0 || canClear) &&
+        LIMIT_WINDOW_KEYS.every((key) => (current[key]?.usedPercent ?? 100) < 100))
+    ) {
+      return current;
+    }
+    const retainMeasuredBlock = !snapshotHasLimitBlock(current);
+    current.rateLimitReachedType = older.rateLimitReachedType;
+    for (const key of LIMIT_WINDOW_KEYS) {
       if (
-        (index === 0 && !canClear) ||
-        (current.primary?.usedPercent ?? 100) >= 100 ||
-        (current.secondary?.usedPercent ?? 100) >= 100
+        current[key]?.usedPercent === undefined ||
+        (retainMeasuredBlock && (older[key]?.usedPercent ?? 0) >= 100)
       ) {
-        current.rateLimitReachedType = older.rateLimitReachedType;
-      }
-      for (const key of LIMIT_WINDOW_KEYS) {
-        current[key] = current[key]?.usedPercent === undefined ? older[key] : current[key];
+        current[key] = older[key];
       }
     }
     return current;
@@ -613,10 +619,7 @@ function formatProviderUsageWindowLabel(
 function resolveCodexProviderUsagePlan(snapshot: RateLimitSnapshot): string | undefined {
   const plan = snapshot.planType;
   const creditSummary = formatCodexCreditSummary(snapshot.credits);
-  if (!creditSummary) {
-    return plan;
-  }
-  return plan ? `${plan} (${creditSummary})` : creditSummary;
+  return creditSummary && plan ? `${plan} (${creditSummary})` : (creditSummary ?? plan);
 }
 
 function formatCodexCreditSummary(credits: RateLimitSnapshot["credits"]): string | undefined {
@@ -626,11 +629,7 @@ function formatCodexCreditSummary(credits: RateLimitSnapshot["credits"]): string
   if (credits.unlimited) {
     return "Unlimited credits";
   }
-  const balance = credits.balance;
-  if (balance === undefined || balance <= 0) {
-    return undefined;
-  }
-  const roundedBalance = Math.round(balance);
+  const roundedBalance = Math.round(credits.balance ?? 0);
   return roundedBalance > 0 ? `${roundedBalance} credits` : undefined;
 }
 

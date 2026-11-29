@@ -1,4 +1,4 @@
-# Issue #141257. Net +5396 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5403 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -40,4 +40,5 @@
 # Startup and streamed Reserve recovery retain independent ordinary holds.
 # A complete Reserve recovery retires its old guidance without losing meter details.
 # Cover Reserve-only account display and complete versus stale or partial read recovery.
-4996
+# A healthy primary alone cannot clear a measured Reserve refusal.
+5003

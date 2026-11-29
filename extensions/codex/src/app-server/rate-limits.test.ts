@@ -109,10 +109,11 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       ).toContain("Next reset in 2 minutes");
       const capacityMessage = "current account usage does not report an exhausted limit";
       expect(usageError({ ...options, turnReserveBlock: null })).toContain(capacityMessage);
+      const recoveredReserve = { ...reserve(25, 120), secondary: window(35, null) };
       expect(
         usageError({
           ...options,
-          turnReserveBlock: resolveCodexTurnReserveBlock([reserve(25, 120), reserve(100, 120)]),
+          turnReserveBlock: resolveCodexTurnReserveBlock([recoveredReserve, reserve(100, 120)]),
         }),
       ).toContain(capacityMessage);
       for (const resetsAt of [null, nowSeconds - 1]) {

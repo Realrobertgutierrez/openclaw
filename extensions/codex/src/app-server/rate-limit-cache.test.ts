@@ -812,59 +812,65 @@ it("uses the complete read time when a newer capacity notice agrees", () => {
 });
 
 it.each([
-  ["metadata-only update", {}],
-  ["measurement without a reset", { primary: { usedPercent: 100, resetsAt: null } }],
+  ["metadata-only update", {}, true],
+  ["healthy primary alone", { primary: { usedPercent: 20 } }, true],
+  ["measurement without a reset", { primary: { usedPercent: 100, resetsAt: null } }, false],
   [
     "typed refusal without meters",
     { rateLimitReachedType: "rate_limit_reached", primary: null, secondary: null },
+    false,
   ],
   [
     "typed refusal with only a healthy meter",
     { rateLimitReachedType: "rate_limit_reached", primary: { usedPercent: 20 }, secondary: null },
+    false,
   ],
-] as const)("uses the latest current-turn Reserve timing after a %s", async (_label, update) => {
-  const now = 1_900_000_000_000;
-  vi.spyOn(Date, "now").mockReturnValue(now);
-  const identity = clientIdentity();
-  const client = Object.assign(identity, {
-    request: vi.fn(async () => {
-      mergeCodexRateLimitsUpdate(identity, {
-        rateLimits: { limitId: "gpt-reserve", planType: "pro", ...update },
-      });
-      return {
-        ordinaryUsageAllowed: true,
-        rateLimits: { limitId: "codex", primary: { usedPercent: 45 } },
-      };
-    }),
-  });
-  const checkpoint = captureCodexRateLimitCheckpoint();
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: {
-      limitId: "gpt-reserve",
-      primary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
-    },
-  });
-  const native = streamedQuotaFailure(client, checkpoint);
-  const failure = await refreshCodexUsageLimitPromptError({
-    client,
-    promptError: native,
-    checkpoint,
-  });
-  expect(failure?.reserveRefusal).toBe("blocked");
-  expect(failure?.promptError).toMatchObject({ status: 429, code: undefined });
-  if ("primary" in update) {
-    expect(failure?.message).not.toMatch(
-      /Next reset in|current account usage does not report an exhausted limit/,
-    );
-    expect(failure?.message).toContain("could not determine a reset time");
-  } else {
-    expect(failure?.message).toContain("Wait at least 2 minutes; the full reset time is unknown");
-    expect(failure?.message).not.toContain("Next reset in");
-  }
-  expect(
-    resolveCodexAccountUsageLimitResetAtMs(failure?.rateLimitsForProfile?.value, now),
-  ).toBeUndefined();
-});
+] as const)(
+  "uses the latest current-turn Reserve timing after a %s",
+  async (_label, update, retainsReset) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const identity = clientIdentity();
+    const client = Object.assign(identity, {
+      request: vi.fn(async () => {
+        mergeCodexRateLimitsUpdate(identity, {
+          rateLimits: { limitId: "gpt-reserve", planType: "pro", ...update },
+        });
+        return {
+          ordinaryUsageAllowed: true,
+          rateLimits: { limitId: "codex", primary: { usedPercent: 45 } },
+        };
+      }),
+    });
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: {
+        limitId: "gpt-reserve",
+        primary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+      },
+    });
+    const native = streamedQuotaFailure(client, checkpoint);
+    const failure = await refreshCodexUsageLimitPromptError({
+      client,
+      promptError: native,
+      checkpoint,
+    });
+    expect(failure?.reserveRefusal).toBe("blocked");
+    expect(failure?.promptError).toMatchObject({ status: 429, code: undefined });
+    if (!retainsReset) {
+      expect(failure?.message).not.toMatch(
+        /Next reset in|current account usage does not report an exhausted limit/,
+      );
+      expect(failure?.message).toContain("could not determine a reset time");
+    } else {
+      expect(failure?.message).toContain("Wait at least 2 minutes; the full reset time is unknown");
+      expect(failure?.message).not.toContain("Next reset in");
+    }
+    expect(
+      resolveCodexAccountUsageLimitResetAtMs(failure?.rateLimitsForProfile?.value, now),
+    ).toBeUndefined();
+  },
+);
 
 const healthyReserve = { primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } };
 it.each([
