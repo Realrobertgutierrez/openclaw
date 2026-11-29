@@ -140,6 +140,77 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
   );
 });
 
+it("does not replace newer displayed credit details with an older meterless allowance", () => {
+  const client = {} as CodexAppServerClient;
+  const older = captureCodexRateLimitCheckpoint();
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      limitId: "codex",
+      primary: { usedPercent: 20 },
+      secondary: { usedPercent: 35 },
+      credits: { balance: "8" },
+    },
+  });
+  rememberCodexRateLimitsRead(
+    client,
+    {
+      ordinaryUsageAllowed: true,
+      rateLimits: { limitId: "codex", credits: { balance: "2" } },
+    },
+    older,
+  );
+  const value = readRecentCodexRateLimitState(client)?.value;
+  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+    windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
+    billing: [{ type: "balance", amount: 8, unit: "credits" }],
+  });
+});
+
+it("projects the cold startup refusal meters after a meterless allowance", async () => {
+  const now = 1_900_000_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const client = {
+    request: vi.fn().mockResolvedValue({
+      ordinaryUsageAllowed: true,
+      rateLimits: { limitId: "codex", planType: "pro", credits: { balance: "8" } },
+    }),
+  } as unknown as CodexAppServerClient;
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  const result = await resolveCodexTurnStartError({
+    client,
+    model: "chat",
+    rateLimitsBeforeTurnStart: checkpoint,
+    error: new CodexAppServerRpcError(
+      {
+        code: -32603,
+        message: "Usage limit reached.",
+        data: {
+          codexErrorInfo: "usageLimitExceeded",
+          rateLimits: {
+            rateLimits: {
+              limitId: "codex",
+              rateLimitReachedType: "rate_limit_reached",
+              primary: { usedPercent: 100, resetsAt: now / 1000 + 300 },
+              secondary: { usedPercent: 35 },
+            },
+          },
+        },
+      },
+      "turn/start",
+    ),
+  });
+  expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+  expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
+    now + 300_000,
+  );
+  const value = readRecentCodexRateLimitState(client)?.value;
+  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+    windows: [{ usedPercent: 100, resetAt: now + 300_000 }, { usedPercent: 35 }],
+    plan: "pro",
+    billing: [{ type: "balance", amount: 8, unit: "credits" }],
+  });
+});
+
 it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"] as const)(
   "keeps startup and streamed refusal scope in receipt order: %s",
   async (billingSource) => {

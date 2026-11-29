@@ -1,7 +1,68 @@
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
-import { readOrdinaryUsageAllowed, resolveCodexRateLimitId } from "./rate-limits.js";
+import {
+  collectCodexRateLimitSnapshots,
+  readOrdinaryUsageAllowed,
+  resolveCodexRateLimitId,
+  snapshotHasDisplayableData,
+} from "./rate-limits.js";
 
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
+
+export type CodexUsageDisplay = {
+  value?: JsonValue;
+  updatedAtMs: number;
+  accountDisplayOrder?: number;
+};
+
+export function projectCodexAccountReadDisplay(
+  current: CodexUsageDisplay | undefined,
+  reply: JsonValue | undefined,
+  order: number,
+  receivedAt: number,
+  newer?: { value: JsonValue; reserve?: JsonObject },
+): CodexUsageDisplay {
+  const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
+  if (reply === undefined) {
+    return { value, updatedAtMs, accountDisplayOrder };
+  }
+  if (
+    value !== undefined &&
+    readOrdinaryUsageAllowed(reply) === true &&
+    collectCodexRateLimitSnapshots(reply).every(
+      (snapshot) =>
+        !snapshotHasDisplayableData(snapshot) && snapshot.spendControlReached === undefined,
+    )
+  ) {
+    // A meterless allowance cannot redate a measurement or replace newer credit details.
+    return {
+      value: order > accountDisplayOrder ? mergeCodexAccountDisplayMetadata(value, reply) : value,
+      updatedAtMs,
+      accountDisplayOrder: Math.max(accountDisplayOrder, order),
+    };
+  }
+  return {
+    value: newer ? mergeAccountReadForDisplay(reply, newer.value, newer.reserve) : reply,
+    updatedAtMs: receivedAt,
+    accountDisplayOrder: readOrdinaryRateLimitRow(reply)
+      ? Math.max(accountDisplayOrder, order)
+      : accountDisplayOrder,
+  };
+}
+
+export function projectCodexInlineAccountDisplay(
+  current: CodexUsageDisplay | undefined,
+  observation: { value: JsonValue; order: number; observedAt: number },
+): CodexUsageDisplay | undefined {
+  const row = readOrdinaryRateLimitRow(observation.value);
+  if (!row || (current?.accountDisplayOrder ?? 0) >= observation.order) {
+    return undefined;
+  }
+  return {
+    value: mergeRateLimitUpdate(current?.value, row, "codex", true),
+    updatedAtMs: observation.observedAt,
+    accountDisplayOrder: observation.order,
+  };
+}
 
 export function mergeRateLimitUpdate(
   current: JsonValue | undefined,
@@ -50,7 +111,7 @@ export function mergeRateLimitUpdate(
   return next;
 }
 
-export function mergeAccountReadForDisplay(
+function mergeAccountReadForDisplay(
   read: JsonValue,
   newer: JsonValue,
   reserve: JsonObject | undefined,
@@ -83,7 +144,7 @@ export function mergeAccountReadForDisplay(
   return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
 }
 
-export function mergeCodexAccountDisplayMetadata(current: JsonValue, read: JsonValue): JsonValue {
+function mergeCodexAccountDisplayMetadata(current: JsonValue, read: JsonValue): JsonValue {
   const prior = readOrdinaryRateLimitRow(current);
   const fresh = readOrdinaryRateLimitRow(read);
   if (!fresh) {

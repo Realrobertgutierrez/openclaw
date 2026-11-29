@@ -1,29 +1,8 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { JsonValue } from "./protocol.js";
-import { mergeCodexAccountDisplayMetadata } from "./rate-limit-cache-display.js";
 import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-checkpoint.js";
-import {
-  collectCodexRateLimitSnapshots,
-  readCodexAccountSnapshot,
-  readOrdinaryUsageAllowed,
-  snapshotHasDisplayableData,
-} from "./rate-limits.js";
-
-export function retainDisplayOnMeterlessCodexAllowance(
-  current: JsonValue | undefined,
-  value: JsonValue | undefined,
-): JsonValue | undefined {
-  return current !== undefined &&
-    value !== undefined &&
-    readOrdinaryUsageAllowed(value) === true &&
-    collectCodexRateLimitSnapshots(value).every(
-      (snapshot) =>
-        !snapshotHasDisplayableData(snapshot) && snapshot.spendControlReached === undefined,
-    )
-    ? mergeCodexAccountDisplayMetadata(current, value)
-    : undefined;
-}
+import { readCodexAccountSnapshot, readOrdinaryUsageAllowed } from "./rate-limits.js";
 
 export type CodexAccountBillingObservation = {
   state: "allowed" | "depleted";

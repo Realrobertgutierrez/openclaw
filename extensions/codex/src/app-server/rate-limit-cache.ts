@@ -2,8 +2,12 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
-import { retainDisplayOnMeterlessCodexAllowance } from "./rate-limit-billing.js";
-import { mergeAccountReadForDisplay, mergeRateLimitUpdate } from "./rate-limit-cache-display.js";
+import {
+  mergeRateLimitUpdate,
+  projectCodexAccountReadDisplay,
+  projectCodexInlineAccountDisplay,
+  type CodexUsageDisplay,
+} from "./rate-limit-cache-display.js";
 import {
   captureCodexRateLimitCheckpoint,
   type CodexTurnRateLimitCheckpoint,
@@ -46,9 +50,7 @@ type AccountMeterEvidence = {
   exhausted?: { observation: CodexRateLimitObservation; resetAt: number };
 };
 
-type CodexRateLimitCacheState = {
-  value?: JsonValue;
-  updatedAtMs: number;
+type CodexRateLimitCacheState = CodexUsageDisplay & {
   accountObservation?: CodexRateLimitObservation;
   accountLowerBounds?: readonly {
     observation: CodexRateLimitObservation;
@@ -263,7 +265,9 @@ export function rememberCodexInlineAccountObservation(
     resolveCodexAccountUsageLimitResetAtMs(observation.value, now, false) !== undefined;
   if (holdsAccount) {
     rateLimitsByClient.set(client, {
-      ...(current ?? { updatedAtMs: now }),
+      updatedAtMs: now,
+      ...current,
+      ...projectCodexInlineAccountDisplay(current, observation),
       accountObservation: observation,
     });
   }
@@ -300,8 +304,16 @@ export function rememberCodexRateLimitsRead(
       : undefined;
   const replySpendControl = replyAccount?.spendControlReached;
   const receivedAt = Date.now();
-  // A billing-only reply neither replaces display meters nor makes them fresher.
-  const retainedDisplay = retainDisplayOnMeterlessCodexAllowance(currentState?.value, value);
+  const display = projectCodexAccountReadDisplay(
+    currentState,
+    value,
+    checkpoint.order,
+    receivedAt,
+    newerObservation && {
+      value: newerObservation.value,
+      reserve: readCodexTurnReserveNotification(currentState, checkpoint),
+    },
+  );
   const accountMeters =
     value === undefined
       ? currentState?.accountMeters
@@ -322,17 +334,11 @@ export function rememberCodexRateLimitsRead(
       };
     }
     if (value !== undefined || adoptReplySpending) {
-      const reserve = readCodexTurnReserveNotification(currentState, checkpoint);
       rateLimitsByClient.set(client, {
         ...currentState,
         accountMeters,
         accountRefusalReadOrder,
-        ...(value !== undefined
-          ? {
-              value: retainedDisplay ?? mergeAccountReadForDisplay(value, settled.value, reserve),
-              updatedAtMs: retainedDisplay === undefined ? receivedAt : currentState.updatedAtMs,
-            }
-          : {}),
+        ...display,
         ...(adoptReplySpending
           ? { spendControlReached: replySpendControl, spendControlOrder: checkpoint.order }
           : {}),
@@ -422,9 +428,7 @@ export function rememberCodexRateLimitsRead(
   const hasAccount =
     untimedCause || (coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt));
   rateLimitsByClient.set(client, {
-    value: retainedDisplay ?? value,
-    updatedAtMs:
-      retainedDisplay === undefined ? receivedAt : (currentState?.updatedAtMs ?? receivedAt),
+    ...display,
     accountObservation: hasAccount || refused ? observation : currentState?.accountObservation,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     accountMeters,
@@ -559,6 +563,7 @@ export function mergeCodexRateLimitsUpdate(
   rateLimitsByClient.set(client, {
     value: valueNow,
     updatedAtMs: now,
+    accountDisplayOrder: limitId === "codex" ? order : currentState?.accountDisplayOrder,
     spendControlReached,
     spendControlOrder:
       reportedSpendControlReached === undefined ? currentState?.spendControlOrder : order,
@@ -593,10 +598,7 @@ export function readRecentCodexRateLimitState(
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
 ): CodexRateLimitCacheState | undefined {
   const state = rateLimitsByClient.get(client);
-  if (!state) {
-    return undefined;
-  }
-  return maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs ? undefined : state;
+  return !state || maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs ? undefined : state;
 }
 
 export function readCodexTurnReserveNotification(
