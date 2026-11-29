@@ -756,6 +756,7 @@ it("does not reclassify a streamed Reserve refusal after reading an account bill
     "workspace_owner_credits_depleted",
   );
   expect(settled?.promptError).toMatchObject({ status: 429, code: undefined });
+  expect(settled?.turnReserveBlocked).toBe(true);
 });
 
 it("uses the complete read time when a newer capacity notice agrees", () => {
@@ -814,8 +815,10 @@ it.each([
     checkpoint,
   });
   if ("primary" in update) {
-    expect(failure?.message).not.toContain("Next reset in");
-    expect(failure?.message).toContain("current account usage does not report an exhausted limit");
+    expect(failure?.message).not.toMatch(
+      /Next reset in|current account usage does not report an exhausted limit/,
+    );
+    expect(failure?.message).toContain("could not determine a reset time");
   } else {
     expect(failure?.message).toContain("Next reset in 2 minutes");
   }

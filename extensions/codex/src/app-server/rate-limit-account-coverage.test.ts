@@ -138,7 +138,8 @@ it.each([
   "sparse timed notice contradicted during failed read",
   "sparse timed notice contradicted by successful partial read",
   "sparse timed notice followed by untimed credit depletion",
-  "sparse timed notice followed by untimed credit depletion with current Reserve",
+  "sparse timed notice followed by untimed credit depletion with current timed Reserve",
+  "sparse timed notice followed by untimed credit depletion with current untimed Reserve",
   "older capacity reply",
   "older capacity reply after past-due exhaustion",
   "older capacity reply after exhaustion expires in flight",
@@ -155,7 +156,7 @@ it.each([
   const expiresInFlight = scenario.endsWith("expires in flight");
   const failedSparseNotice = scenario.startsWith("sparse timed notice");
   const depletedCredits = scenario.includes("followed by untimed credit depletion");
-  const reserveBlocked = scenario.endsWith("with current Reserve");
+  const reserveBlocked = scenario.endsWith("Reserve");
   const warmTwoMeter =
     failedSparseNotice || scenario === "null secondary after warm two-meter capacity";
   const prior = {
@@ -201,7 +202,10 @@ it.each([
     mergeCodexRateLimitsUpdate(identity, {
       rateLimits: {
         limitId: "gpt-reserve",
-        primary: { usedPercent: 100, resetsAt: now / 1000 + 9 },
+        primary: {
+          usedPercent: 100,
+          resetsAt: scenario.endsWith("untimed Reserve") ? null : now / 1000 + 9,
+        },
       },
     });
   }

@@ -97,10 +97,7 @@ export type CodexAccountUsageSummary = {
   blockingReason?: string;
 };
 
-export function resolveCodexTurnReserveBlock(
-  values: ReadonlyArray<JsonValue | undefined>,
-  nowMs: number,
-) {
+export function resolveCodexTurnReserveBlock(values: ReadonlyArray<JsonValue | undefined>) {
   const snapshots = values.flatMap(collectCodexRateLimitSnapshots).filter(isReserveSnapshot);
   const reserve = snapshots[0];
   if (!reserve) {
@@ -110,7 +107,7 @@ export function resolveCodexTurnReserveBlock(
   for (const key of LIMIT_WINDOW_KEYS) {
     reserve[key] = snapshots.find((entry) => entry[key]?.usedPercent !== undefined)?.[key];
   }
-  return selectSnapshotBlockingReset(reserve, nowMs) ? reserve : null;
+  return snapshotHasLimitBlock(reserve) ? reserve : null;
 }
 
 export function formatCodexUsageLimitErrorMessage(params: {
@@ -650,7 +647,7 @@ function selectSnapshotBlockingReset(
   const windows = readWindowEntries(snapshot);
   if (
     authority !== "lower-bound" &&
-    isCodexLimitSnapshot(snapshot) &&
+    (isCodexLimitSnapshot(snapshot) || isReserveSnapshot(snapshot)) &&
     windows.some(({ window }) => !isMeasuredRateLimitWindow(window, nowMs))
   ) {
     return undefined;

@@ -101,28 +101,35 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       expect(
         usageError({
           ...options,
-          turnReserveBlock: resolveCodexTurnReserveBlock(
-            [
-              { rateLimits: { limitName: "gpt-reserve", secondary: { usedPercent: 35 } } },
-              { rateLimits: reserve(100, 120) },
-            ],
-            nowMs,
-          ),
+          turnReserveBlock: resolveCodexTurnReserveBlock([
+            { rateLimits: { limitName: "gpt-reserve", secondary: { usedPercent: 35 } } },
+            { rateLimits: reserve(100, 120) },
+          ]),
         }),
       ).toContain("Next reset in 2 minutes");
-      for (const turnReserveRateLimits of [
-        [],
-        [
-          { rateLimits: { limitId: "gpt-reserve", primary: window(100, null) } },
-          { rateLimits: reserve(100, 120) },
-        ],
-      ]) {
+      const capacityMessage = "current account usage does not report an exhausted limit";
+      expect(usageError({ ...options, turnReserveBlock: null })).toContain(capacityMessage);
+      expect(
+        usageError({
+          ...options,
+          turnReserveBlock: resolveCodexTurnReserveBlock([reserve(25, 120), reserve(100, 120)]),
+        }),
+      ).toContain(capacityMessage);
+      for (const resetsAt of [null, nowSeconds - 1]) {
         const guidance = usageError({
           ...options,
-          turnReserveBlock: resolveCodexTurnReserveBlock(turnReserveRateLimits, nowMs),
+          turnReserveBlock: resolveCodexTurnReserveBlock([
+            {
+              ...reserve(100, 120),
+              primary: window(100, resetsAt),
+              secondary: window(100, nowSeconds + 300),
+            },
+            reserve(100, 120),
+          ]),
         });
+        expect(guidance).not.toContain(capacityMessage);
         expect(guidance).not.toContain("Next reset in");
-        expect(guidance).toContain("current account usage does not report an exhausted limit");
+        expect(guidance).toContain("could not determine a reset time");
       }
     },
   );

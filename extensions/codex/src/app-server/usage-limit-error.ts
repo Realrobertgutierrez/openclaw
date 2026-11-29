@@ -107,13 +107,20 @@ type CodexUsageLimitErrorResult = {
 // `code` is Codex's typed rateLimitReachedType; the OpenAI provider classifies it.
 export class CodexUsageLimitPromptError extends Error {
   readonly status = 429;
+  readonly #rateLimits?: JsonValue;
 
   constructor(
     message: string,
     readonly nativeMessage?: string | null,
     readonly code?: string,
+    rateLimits?: JsonValue,
   ) {
     super(message);
+    this.#rateLimits = rateLimits;
+  }
+
+  get nativeRateLimits(): JsonValue | undefined {
+    return this.#rateLimits;
   }
 }
 
@@ -127,6 +134,7 @@ export function resolveCodexPromptError(
       usageLimitMessage,
       source.message,
       readCodexRateLimitReachedType(source.rateLimits),
+      source.rateLimits,
     );
   }
   // Native retry exhaustion is not a permanent model/configuration failure.
@@ -266,11 +274,11 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   // Ordinary credit depletion from a later read does not explain a separate Reserve failure.
   // Carry the retry disposition even for a native-owned account with no profile to update.
   if (
-    !turnReserveBlocked &&
-    (typeof blockedUntil === "number" ||
-      (blockedUntil === undefined &&
-        (readCause === "workspace_owner_credits_depleted" ||
-          readCause === "workspace_member_credits_depleted")))
+    typeof blockedUntil === "number" ||
+    (blockedUntil === undefined &&
+      !turnReserveBlocked &&
+      (readCause === "workspace_owner_credits_depleted" ||
+        readCause === "workspace_member_credits_depleted"))
   ) {
     recordNativeAccountLimitFailure(promptError);
   }
@@ -375,6 +383,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
   }
   return refreshCodexUsageLimitError({
     ...params,
+    streamedRateLimits: params.promptError.nativeRateLimits,
     source: {
       // Refresh from the native cause, never from our already formatted guidance.
       message: params.promptError.nativeMessage,
@@ -387,6 +396,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
 async function refreshCodexUsageLimitError(params: {
   client: CodexAppServerClient;
   source: CodexUsageLimitErrorSource;
+  streamedRateLimits?: JsonValue;
   checkpoint?: CodexTurnRateLimitCheckpoint;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -455,7 +465,10 @@ async function refreshCodexUsageLimitError(params: {
       ? { ...selected, minimumResetOnly: true as const }
       : selected;
   const reserve = readCodexTurnReserveNotification(latest, params.checkpoint);
-  const turnReserveBlock = resolveCodexTurnReserveBlock([reserve, params.source.rateLimits], now);
+  const turnReserveBlock = resolveCodexTurnReserveBlock([
+    reserve,
+    params.streamedRateLimits ?? params.source.rateLimits,
+  ]);
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
     rateLimits:
