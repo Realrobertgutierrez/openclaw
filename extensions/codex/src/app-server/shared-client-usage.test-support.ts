@@ -2,7 +2,6 @@ import { expect, it, vi } from "vitest";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthProfileStore } from "./auth-profile.js";
 import { CodexAppServerClient } from "./client.js";
-import { rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
 import { readCodexAppServerUsage } from "./request.js";
 import {
   createInitializingClientHarness,
@@ -21,10 +20,8 @@ export function registerSharedClientUsageTests() {
     ["fresh", 0, 60_000],
     ["configured", 90_000, 120_000],
     ["stale", 60_000, 60_000],
-    ["fresh billing over stale meters", 60_000, 60_000],
-    ["fresh billing and Reserve over stale meters", 60_000, 60_000],
-    ["Reserve without measured ordinary quota", 0, 60_000],
-    ["credits and Reserve without measured ordinary quota", 0, 60_000],
+    ["typed refusal without a meter", 0, 60_000],
+    ["credits without a meter", 0, 60_000],
     ["disabled", 0, 0],
     ["account", 0, 60_000],
     ["profile", 0, 60_000],
@@ -82,29 +79,18 @@ export function registerSharedClientUsageTests() {
       const observed = new Promise<void>((resolve) => {
         live.client.addNotificationHandler(() => resolve());
       });
-      const reserveOnly = scenario.endsWith("without measured ordinary quota");
+      const snapshot =
+        scenario === "typed refusal without a meter"
+          ? { rateLimitReachedType: "rate_limit_reached" }
+          : scenario === "credits without a meter"
+            ? { credits: { hasCredits: true, balance: "8" } }
+            : { primary: { usedPercent: 25 } };
       live.send({
         method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: reserveOnly ? "gpt-reserve" : "codex",
-            primary: { usedPercent: 25 },
-          },
-        },
+        params: { rateLimits: snapshot },
       });
       await observed;
       now.mockReturnValue(100_000 + age);
-      const freshReserve = scenario === "fresh billing and Reserve over stale meters";
-      const freshBilling = scenario === "fresh billing over stale meters" || freshReserve;
-      if (freshBilling || scenario === "credits and Reserve without measured ordinary quota") {
-        rememberCodexRateLimitsRead(live.client, {
-          ordinaryUsageAllowed: true,
-          rateLimits: { limitId: "codex", credits: { hasCredits: true, balance: "8" } },
-          ...(freshReserve && {
-            rateLimitsByLimitId: { "gpt-reserve": { primary: { usedPercent: 40 } } },
-          }),
-        });
-      }
       if (scenario === "account") {
         credential.accountId = "another-account";
       }
@@ -121,11 +107,10 @@ export function registerSharedClientUsageTests() {
             : startOptions,
         config: { models: { usage: { cacheTtlMs } } },
       });
-      const cacheHit = scenario === "fresh" || scenario === "configured";
+      const cacheHit =
+        scenario === "fresh" || scenario === "configured" || scenario.endsWith("without a meter");
       expect(result.rateLimits).toMatchObject({
-        rateLimits: {
-          primary: { usedPercent: cacheHit ? 25 : 80 },
-        },
+        rateLimits: cacheHit ? snapshot : { primary: { usedPercent: 80 } },
       });
       expect(start).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
       expect(live.writes.map((line) => JSON.parse(line).method)).not.toContain(

@@ -594,9 +594,8 @@ export function readRecentCodexRateLimits(
 export function readRecentCodexRateLimitState(
   client: CodexAppServerClient,
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
-  view?: Parameters<typeof readFreshCodexUsage>[2],
 ): CodexRateLimitCacheState | undefined {
-  return readFreshCodexUsage(rateLimitsByClient.get(client), maxAgeMs, view);
+  return readFreshCodexUsage(rateLimitsByClient.get(client), maxAgeMs);
 }
 
 export function readCodexTurnReserveNotification(
