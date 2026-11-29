@@ -415,7 +415,7 @@ export function reduceAuthProfileQuota(params: {
 
 export type AuthProfileFailureReduction = {
   expectedProfile: AuthProfileCredential;
-  /** Native billing applies to the credential used for the refusal, not its replacement. */
+  /** Billing applies to the credential used for the refusal, not its replacement. */
   requireMatchingCredential?: boolean;
   observedAt: number;
   reason: AuthProfileFailureReason;

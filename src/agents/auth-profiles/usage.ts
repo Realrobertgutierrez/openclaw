@@ -602,10 +602,7 @@ export async function markAuthProfileFailure(params: {
       return persist({
         kind: "failure",
         expectedProfile: profile,
-        requireMatchingCredential:
-          reason === "billing" &&
-          nativeLimit?.kind === "account" &&
-          nativeLimit.reason === "billing",
+        requireMatchingCredential: reason === "billing",
         observedAt,
         reason,
         modelId,

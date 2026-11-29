@@ -51,4 +51,5 @@
 # credential without replaying private settlement or losing the typed refusal code.
 # Preserve warm saved-account reads while expiring sparse Reserve meters independently.
 # Verify public configured-path settlement persists exact quota, not a lower bound.
-5226
+# Check same-ID billing writes when the native observation is missing.
+5235

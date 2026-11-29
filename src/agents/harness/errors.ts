@@ -59,7 +59,12 @@ export class AgentHarnessSessionCleanupError extends Error {
 
 type NativeRateLimitFailure =
   | { kind: "account"; reason?: "billing"; billingHandled?: true }
-  | { kind: "route"; retryAt?: number; nativeMessage?: string };
+  | {
+      kind: "route";
+      retryAt?: number;
+      nativeMessage?: string;
+      billingFallbackObservedAt?: number;
+    };
 
 // A native refusal belongs to this attempt, even when there is no saved profile.
 const nativeRateLimitFailures = new WeakMap<Error, NativeRateLimitFailure>();

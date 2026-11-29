@@ -111,6 +111,7 @@ type CodexUsageLimitErrorResult = {
   accountBilling?: CodexAccountBillingObservation;
   authHandoff?: CodexAppServerAuthHandoff;
   reserveRefusal?: "blocked" | "recovered";
+  reserveRetry?: { retryAt?: number; nativeMessage?: string };
 };
 
 // HTTP 429 alone is not subscription exhaustion and must not inherit its reset cooldown.
@@ -266,7 +267,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     rateLimitsForProfile: observation,
     accountBilling,
     promptError,
-    reserveRefusal,
+    reserveRetry,
   } = params.failure;
   const settledReset = resolveObservedAccountReset(observation);
   const blockedUntil =
@@ -301,8 +302,16 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       });
     }
   }
-  // Retry disposition is independent of profile settlement, and Reserve owns its own failure.
-  if (!reserveRefusal && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
+  // An ordinary billing observation must not classify or time a Reserve retry.
+  if (reserveRetry) {
+    recordNativeRateLimitFailure(promptError, {
+      kind: "route",
+      ...reserveRetry,
+      ...(confirmedCreditDepletion && !settlement.billingHandled
+        ? { billingFallbackObservedAt: accountBilling.observedAt }
+        : {}),
+    });
+  } else if (typeof blockedUntil === "number" || confirmedCreditDepletion) {
     recordNativeRateLimitFailure(promptError, {
       kind: "account",
       ...(confirmedCreditDepletion && {
@@ -556,17 +565,16 @@ async function refreshCodexUsageLimitError(params: {
     nativeMessage,
     params.source.nativeRateLimitReachedType,
   );
-  if (reserveRefusal) {
-    recordNativeRateLimitFailure(promptError, {
-      kind: "route",
-      // Recovery removes the Reserve wait, not the turn's Reserve attribution.
-      retryAt: turnReserveBlock ? reserveResetAt : now,
-      nativeMessage: turnReserveBlock ? (nativeMessage ?? undefined) : undefined,
-    });
-  }
   return {
     message,
     reserveRefusal,
+    reserveRetry: reserveRefusal
+      ? {
+          // Recovery removes the Reserve wait, not the turn's Reserve attribution.
+          retryAt: turnReserveBlock ? reserveResetAt : now,
+          nativeMessage: turnReserveBlock ? (nativeMessage ?? undefined) : undefined,
+        }
+      : undefined,
     promptError,
     accountBilling: accountRead?.billing,
     authHandoff,

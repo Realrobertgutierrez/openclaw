@@ -89,7 +89,12 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-it.each(["no private writer", "handled by private writer", "replaced credential"] as const)(
+it.each([
+  "no private writer",
+  "handled by private writer",
+  "replaced credential",
+  "typed refusal with no native observation after replacement",
+] as const)(
   "records ordinary native billing only for the admitted credential and no private writer: %s",
   async (scenario) => {
     await withOpenClawTestState(
@@ -97,14 +102,18 @@ it.each(["no private writer", "handled by private writer", "replaced credential"
       async (state) => {
         const agentDir = state.agentDir("main");
         const store = createPersistedSnapshot(agentDir);
-        const promptError = new Error("Synthetic workspace billing refusal");
-        const billingHandled = scenario === "handled by private writer";
-        recordNativeRateLimitFailure(promptError, {
-          kind: "account",
-          reason: "billing",
-          ...(billingHandled && { billingHandled: true }),
+        const typedOnly = scenario === "typed refusal with no native observation after replacement";
+        const promptError = Object.assign(new Error("Synthetic workspace billing refusal"), {
+          code: "workspace_owner_credits_depleted",
         });
-        if (scenario === "replaced credential") {
+        if (!typedOnly) {
+          recordNativeRateLimitFailure(promptError, {
+            kind: "account",
+            reason: "billing",
+            ...(scenario === "handled by private writer" && { billingHandled: true }),
+          });
+        }
+        if (typedOnly || scenario === "replaced credential") {
           const replacement = createStore();
           replacement.profiles[profileId] = {
             type: "api_key",

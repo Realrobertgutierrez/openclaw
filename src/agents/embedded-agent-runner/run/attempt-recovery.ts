@@ -17,6 +17,7 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
+import { readNativeRateLimitFailure } from "../../harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
 import { shouldSwitchToLiveModel, clearLiveModelSwitchPending } from "../../live-model-switch.js";
 import { observeReplyDelivery } from "../../reply-completion.js";
@@ -480,6 +481,28 @@ export async function recoverEmbeddedRunAttempt(input: {
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryObservedAt = promptError ? Date.now() : assistantSignal?.observedAt;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
+  const nativeLimit = readNativeRateLimitFailure(promptError);
+  if (
+    !aborted &&
+    promptErrorSource === "prompt" &&
+    runtime.lastProfileId &&
+    nativeLimit?.kind === "route" &&
+    nativeLimit.billingFallbackObservedAt !== undefined
+  ) {
+    // A successful route retry skips terminal failure bookkeeping. Keep the
+    // separately confirmed account hold out of retry classification and timing.
+    try {
+      await failoverRetryController.maybeMarkAuthProfileFailure({
+        profileId: runtime.lastProfileId,
+        reason: failoverRetryController.resolveAuthProfileFailureReason("billing"),
+        modelId: preparedRuntime.modelId,
+        observedAt: nativeLimit.billingFallbackObservedAt,
+        promptError,
+      });
+    } catch (error) {
+      log.warn("ordinary billing failure mark failed: " + String(error));
+    }
+  }
   // The finished attempt has released its tools. Continue its transcript, including
   // partial output and uncertain effects; never resubmit the original user request.
   if (
