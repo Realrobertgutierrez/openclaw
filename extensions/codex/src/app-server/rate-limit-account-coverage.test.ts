@@ -87,6 +87,65 @@ it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"]
   },
 );
 
+it.each(["depleted", "allowed"] as const)(
+  "reads %s billing after a complete ordinary meter and a distinct Reserve refusal",
+  async (billing) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const request = vi.fn(async () =>
+      billing === "allowed"
+        ? { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex" } }
+        : {
+            rateLimits: {
+              limitId: "codex",
+              rateLimitReachedType: "workspace_owner_credits_depleted",
+            },
+          },
+    );
+    const client = { request } as unknown as CodexAppServerClient;
+    const ordinary = {
+      limitId: "codex",
+      primary: { usedPercent: 20 },
+      secondary: { usedPercent: 35 },
+    };
+    rememberCodexRateLimitsRead(client, { rateLimits: ordinary });
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    const reset = now / 1000 + 120;
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: { ...ordinary, primary: { usedPercent: 100, resetsAt: reset } },
+    });
+    const result = await resolveCodexTurnStartError({
+      client,
+      model: "chat",
+      rateLimitsBeforeTurnStart: checkpoint,
+      error: new CodexAppServerRpcError(
+        {
+          code: -32603,
+          message: "Quota exhausted.",
+          data: {
+            codexErrorInfo: "usageLimitExceeded",
+            rateLimits: {
+              rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
+            },
+          },
+        },
+        "turn/start",
+      ),
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "account/rateLimits/read",
+      undefined,
+      expect.anything(),
+    );
+    expect(result?.accountBilling).toEqual({ state: billing, observedAt: now });
+    expect(result?.turnReserveBlocked).toBe(true);
+    expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value)).toBe(
+      reset * 1000,
+    );
+    expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+  },
+);
+
 it.each([
   "untimed exhaustion",
   "explicit denial",

@@ -87,14 +87,31 @@ export async function modelsAuthListCommand(
         : undefined;
     const cooldownUntil = profileCooldownUntil ?? legacyThrottle?.until;
     const cooldownReason = legacyThrottle ? "rate_limit" : usage?.cooldownReason;
+    const overlappingAuthAndBilling =
+      usage?.disabledReason === "auth_permanent" &&
+      isActiveUnusableWindow(usage.disabledUntil, now) &&
+      isActiveUnusableWindow(usage.accountBillingUntil, now);
+    const recoveryReasons = overlappingAuthAndBilling
+      ? (["auth_permanent", "billing"] as const)
+      : [
+          disabledUntil
+            ? disable?.reason
+            : cooldownUntil
+              ? cooldownReason
+              : ("rate_limit" as const),
+        ];
     const recoveryHint =
       disabledUntil || cooldownUntil || modelThrottles.length > 0
-        ? buildAuthProfileUnusableHint({
-            kind: disabledUntil ? "disabled" : "cooldown",
-            reason: disabledUntil ? disable?.reason : cooldownUntil ? cooldownReason : "rate_limit",
-            provider: profile.provider,
-            profileId,
-          })
+        ? recoveryReasons
+            .map((reason) =>
+              buildAuthProfileUnusableHint({
+                kind: disabledUntil ? "disabled" : "cooldown",
+                reason,
+                provider: profile.provider,
+                profileId,
+              }),
+            )
+            .join(" ")
         : undefined;
     summaries.push({
       id: profileId,

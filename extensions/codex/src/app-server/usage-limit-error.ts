@@ -440,17 +440,17 @@ async function refreshCodexUsageLimitError(params: {
       : [params.source.reserveNotice, params.source.rateLimits];
   // A later notice can refine timing but cannot change the failed turn's route.
   const reserveRefused = resolveCodexTurnReserveBlock(initialReserve);
-  // A Reserve reset can explain the failed request without settling account quota.
-  const accountRead =
-    initial &&
-    resolveObservedAccountReset(initial) !== undefined &&
-    hasCompleteAccountCoverage(initial)
-      ? undefined
-      : await readCodexRateLimitsFromAppServerForUsageLimitError(params);
-  const refreshed = accountRead?.observation;
+  const hasExactAccountDeadline = resolveObservedAccountReset(initial) !== undefined;
+  // Even complete quota meters do not settle direct billing or allowance.
+  const accountRead = await readCodexRateLimitsFromAppServerForUsageLimitError(params);
+  // If the turn already supplied an exact account deadline, the additional
+  // read is for billing only. Its sparse reply cannot replace that meter.
+  const refreshed = hasExactAccountDeadline ? undefined : accountRead?.observation;
   const latest = readRecentCodexRateLimitState(params.client);
   const initialObservation =
-    initial && (reconcileCodexAccountObservation(latest, initial) ?? initial);
+    initial && !hasExactAccountDeadline
+      ? (reconcileCodexAccountObservation(latest, initial) ?? initial)
+      : initial;
   const knownSpendControlReached = resolveObservedSpendingState(
     refreshed,
     priorSpendControlReached,

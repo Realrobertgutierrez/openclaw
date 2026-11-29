@@ -222,6 +222,24 @@ describe("modelsAuthListCommand", () => {
     },
   );
 
+  it("shows both recovery actions while permanent auth and native billing are active", async () => {
+    const billingUntil = NOW + 600_000;
+    setOAuthProfile("openai:manual", "openai", {
+      disabledReason: "auth_permanent",
+      disabledUntil: NOW + 300_000,
+      accountBillingUntil: billingUntil,
+    });
+    const { json, text } = await listBoth();
+    const hint =
+      "Re-authenticate with `openclaw models auth login --provider openai --profile-id 'openai:manual'`. Top up credits (provider billing) or switch provider.";
+    expectProfile(json, {
+      disabledReason: "billing",
+      disabledUntil: new Date(billingUntil).toISOString(),
+      recoveryHint: hint,
+    });
+    expect(text.at(-1)).toContain(hint);
+  });
+
   it("shows exact WHAM classification without hiding the canonical reason in JSON", async () => {
     setOAuthProfile("openai:expired", "openai", {
       cooldownUntil: 1_900_000_100_000,
