@@ -13,6 +13,7 @@ import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.j
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
   captureCodexRateLimitCheckpoint,
+  isUntimedCodexAccountRead,
   readCodexTurnReserveNotification,
   readRecentCodexRateLimitState,
   reconcileCodexAccountObservation,
@@ -414,6 +415,7 @@ async function refreshCodexUsageLimitError(params: {
   const keepInitial =
     initialObservation !== undefined &&
     !refreshSettles &&
+    !isUntimedCodexAccountRead(refreshed) &&
     knownSpendControlReached !== true &&
     (resolveObservedAccountReset(initialObservation, "lower-bound", knownSpendControlReached) ??
       0) > (resolveObservedAccountReset(refreshed, "lower-bound", knownSpendControlReached) ?? 0);

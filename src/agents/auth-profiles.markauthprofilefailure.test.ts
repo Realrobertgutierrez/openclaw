@@ -178,6 +178,7 @@ it("only lets complete account evidence relax a hold that arrived after the call
   await record(laterWriter, null, now);
   expect(stored()).toMatchObject({ blockedUntil: heldUntil, lastAccountQuotaAt: now + 1 });
   await record(store, now + 180_000, now + 1, true);
+  await record(laterWriter, null, now + 1);
   expect(stored()).toMatchObject({ blockedUntil: now + 180_000, lastAccountQuotaAt: now + 1 });
   await record(store, now + 30_000, now + 2);
   expect(stored()?.blockedUntil).toBe(now + 30_000);

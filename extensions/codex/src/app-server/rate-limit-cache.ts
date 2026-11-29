@@ -7,6 +7,7 @@ import {
   coversCodexAccountRateLimitWindows,
   isMeasuredRateLimitWindow,
   isUnresolvedCodexAccountExhaustion,
+  isUntimedCodexRateLimitCause,
   type LimitWindowKey,
   readCodexAccountSnapshot,
   readCodexAccountWindows,
@@ -114,6 +115,7 @@ export function selectCodexTurnAccountObservation(
   const usable = (candidate: CodexRateLimitObservation | undefined) =>
     candidate &&
     (!requiresCoverage ||
+      isUntimedCodexAccountRead(candidate) ||
       coversCodexAccountRateLimitWindows(candidate.value, reference) ||
       (resolveCodexAccountUsageLimitResetAtMs(candidate.value, now, false, "lower-bound") ?? 0) >
         referenceReset)
@@ -133,7 +135,8 @@ export function selectCodexTurnAccountObservation(
       !(
         measured &&
         measuredOrder > order &&
-        coversCodexAccountRateLimitWindows(measured.value, exhausted.observation.value)
+        (isUntimedCodexAccountRead(measured) ||
+          coversCodexAccountRateLimitWindows(measured.value, exhausted.observation.value))
       ),
   );
   let bound: NonNullable<CodexRateLimitCacheState["accountLowerBounds"]>[number] | undefined;
@@ -266,7 +269,8 @@ export function rememberCodexRateLimitsRead(
     (currentState?.spendControlOrder ?? 0) > checkpoint.order
       ? currentState?.spendControlReached
       : undefined;
-  const replySpendControl = readCodexAccountSnapshot(value)?.spendControlReached;
+  const replyAccount = readCodexAccountSnapshot(value);
+  const replySpendControl = replyAccount?.spendControlReached;
   const receivedAt = Date.now();
   const accountMeters =
     value === undefined
@@ -342,7 +346,9 @@ export function rememberCodexRateLimitsRead(
     reportedSpendControlReached,
   };
   const coversKnown = coversHeldAccountWindows(currentState, value, receivedAt);
-  const hasAccount = coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt);
+  const untimedCause = isUntimedCodexRateLimitCause(replyAccount?.rateLimitReachedType);
+  const hasAccount =
+    untimedCause || (coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt));
   rateLimitsByClient.set(client, {
     value,
     updatedAtMs: receivedAt,
@@ -364,11 +370,19 @@ export function rememberCodexRateLimitsRead(
     false,
   );
   return coversKnown ||
+    untimedCause ||
     reportedSpendControlReached !== undefined ||
     hasUnresolvedAccountExhaustion(value, receivedAt) ||
     (reset !== undefined && reset > (previousReset ?? 0))
     ? observation
     : undefined;
+}
+
+export function isUntimedCodexAccountRead(observation: CodexRateLimitObservation | undefined) {
+  return Boolean(
+    observation?.fromAccountRead &&
+    isUntimedCodexRateLimitCause(readCodexAccountSnapshot(observation.value)?.rateLimitReachedType),
+  );
 }
 
 /** Merges a sparse rolling notification into one physical client's latest read response. */

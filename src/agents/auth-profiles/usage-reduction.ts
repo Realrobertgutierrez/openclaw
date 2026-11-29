@@ -289,7 +289,17 @@ export function reduceAuthProfileQuota(params: {
   const latest = key
     ? readModelSuccessAt(existing, key)
     : Math.max(existing.lastSuccessAt ?? 0, existing.lastAccountQuotaAt ?? 0);
-  if (latest > observedAt || (!key && params.partialAccountQuota && blockedUntil === null)) {
+  if (latest > observedAt) {
+    return undefined;
+  }
+  if (
+    !key &&
+    blockedUntil === null &&
+    (params.partialAccountQuota ||
+      // The durable timestamp cannot order conflicting quota observations within one tick.
+      (existing.lastAccountQuotaAt === observedAt &&
+        isBlockedWindowActiveForModel(existing, now, null)))
+  ) {
     return undefined;
   }
   if (

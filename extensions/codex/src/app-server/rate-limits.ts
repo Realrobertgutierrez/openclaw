@@ -632,14 +632,16 @@ function formatCodexCreditSummary(credits: RateLimitSnapshot["credits"]): string
   return roundedBalance > 0 ? `${roundedBalance} credits` : undefined;
 }
 
+export const isUntimedCodexRateLimitCause = (cause?: string) =>
+  cause !== undefined && cause !== "rate_limit_reached";
+
 function selectSnapshotBlockingReset(
   snapshot: RateLimitSnapshot,
   nowMs: number,
   spendControlReached = snapshot.spendControlReached,
   authority?: "lower-bound",
 ): RateLimitReset | undefined {
-  const { rateLimitReachedType: cause } = snapshot; // Caps and credit depletion are untimed.
-  if (spendControlReached || (cause && cause !== "rate_limit_reached")) {
+  if (spendControlReached || isUntimedCodexRateLimitCause(snapshot.rateLimitReachedType)) {
     return undefined;
   }
   const windows = readWindowEntries(snapshot);

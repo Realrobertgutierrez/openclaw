@@ -91,6 +91,7 @@ it.each([
   "sparse timed notice after warm two-meter capacity and failed read",
   "sparse timed notice contradicted during failed read",
   "sparse timed notice contradicted by successful partial read",
+  "sparse timed notice followed by untimed credit depletion",
   "older capacity reply",
   "older capacity reply after past-due exhaustion",
   "older capacity reply after exhaustion expires in flight",
@@ -149,6 +150,14 @@ it.each([
   }
   const client = Object.assign(identity, {
     request: vi.fn(async () => {
+      if (scenario === "sparse timed notice followed by untimed credit depletion") {
+        return {
+          rateLimits: {
+            limitId: "codex",
+            rateLimitReachedType: "workspace_owner_credits_depleted",
+          },
+        };
+      }
       if (scenario === "sparse timed notice contradicted by successful partial read") {
         return { rateLimits: snapshot("codex", 20) };
       }
@@ -233,6 +242,10 @@ it.each([
     resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, Date.now()),
   ).toBe(extended ? now + 300_000 : retained ? now + 120_000 : undefined);
   expect(settled?.message).not.toContain("Next reset in");
+  if (scenario === "sparse timed notice followed by untimed credit depletion") {
+    expect(settled?.promptError.code).toBeUndefined();
+    expect(settled?.message).not.toMatch(/Wait at least|does not report an exhausted limit/);
+  }
   if (failedSparseNotice) {
     expect(settled?.message?.includes("Wait at least 2 minutes")).toBe(retained);
   }
