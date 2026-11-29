@@ -114,7 +114,7 @@ This is a `settings.json` setting, not an `openclaw.json` key. OpenClaw merges a
 
 Native harnesses prepare this count from their admitted Gateway-local execution directory before tools or inference. Remote/container execution, ACP, Agents API, and external harnesses that do not report a local settings scope retain their existing retry count/default; OpenClaw does not read remote paths as local settings directories.
 
-Only the retry count is shared. `retry.provider.maxRetryDelayMs` and `timeoutMs` retain their embedded-runtime scope; native harness request retries, delays, and timeouts remain native-owned. Disabling continuation retries does not disable the separate tool-free finalizer for completed work. Automatic recovery requires no new configuration.
+An explicit `retry.provider.maxRetryDelayMs` also caps OpenClaw’s continuation wait for a Codex Reserve refusal on an admitted local route. Omitting the cap preserves the native attempt’s existing policy. Native request retries, delays, and timeouts remain native-owned; `retry.provider.timeoutMs` remains embedded-only. Disabling continuation retries does not disable the separate tool-free finalizer for completed work. Automatic recovery requires no new configuration.
 
 ## Notes
 

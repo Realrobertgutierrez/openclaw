@@ -24,6 +24,8 @@ type PreparedSettingsParams = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 };
 
+type ContinuationRetrySettings = Readonly<{ maxRetries?: number; maxRetryDelayMs?: number }>;
+
 type PreparedSettings = {
   cwd: string;
   agentDir: string;
@@ -33,7 +35,7 @@ type PreparedSettings = {
   globalSettings: AgentSettingsSnapshot;
   projectSettings: AgentSettingsSnapshot;
   pluginSettings: AgentSettingsSnapshot;
-  providerRetryCount: number | undefined;
+  continuationRetry: ContinuationRetrySettings;
   embeddedSnapshot?: AgentSettingsSnapshot;
 };
 
@@ -69,6 +71,12 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
       ...params,
       pluginMetadataSnapshot: metadata,
     });
+    const retry = buildEmbeddedAgentSettingsSnapshot({
+      globalSettings,
+      pluginSettings,
+      projectSettings,
+      policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
+    }).retry?.provider;
     prepared = {
       cwd: params.cwd,
       agentDir: params.agentDir,
@@ -78,12 +86,7 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
       globalSettings,
       projectSettings,
       pluginSettings,
-      providerRetryCount: buildEmbeddedAgentSettingsSnapshot({
-        globalSettings,
-        pluginSettings,
-        projectSettings,
-        policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
-      }).retry?.provider?.maxRetries,
+      continuationRetry: { maxRetries: retry?.maxRetries, maxRetryDelayMs: retry?.maxRetryDelayMs },
     };
   }
   preparedSessionSettings.delete(params.sessionId);
@@ -92,7 +95,9 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
   return prepared;
 }
 
-/** Absence must preserve a harness's shipped result budget and the host defaults. */
-export function prepareAgentProviderRetryCount(params: PreparedSettingsParams): number | undefined {
-  return prepareAgentSettingsSnapshot(params).providerRetryCount;
+/** Explicit settings only: absence preserves harness policy and host defaults. */
+export function prepareAgentContinuationRetrySettings(
+  params: PreparedSettingsParams,
+): ContinuationRetrySettings {
+  return prepareAgentSettingsSnapshot(params).continuationRetry;
 }
