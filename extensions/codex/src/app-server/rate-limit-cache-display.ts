@@ -10,15 +10,15 @@ import {
 } from "./rate-limits.js";
 
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
-type AccountMetadata = Partial<
-  Record<(typeof SPARSE_ACCOUNT_METADATA_KEYS)[number], { value: JsonValue; order: number }>
->;
+type DisplayField = { value: JsonValue; order: number };
+type AccountMetadata = Partial<Record<(typeof SPARSE_ACCOUNT_METADATA_KEYS)[number], DisplayField>>;
+type IndependentDisplayFields = ReadonlyMap<string, DisplayField>;
 
 export type CodexUsageDisplay = {
   value?: JsonValue;
   updatedAtMs: number;
   accountDisplayOrder?: number;
-  independentDisplayOrders?: ReadonlyMap<string, number>;
+  independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
   accountMetadata?: AccountMetadata;
 };
 
@@ -38,7 +38,7 @@ export function projectCodexAccountReadDisplay(
       value,
       updatedAtMs,
       accountDisplayOrder,
-      independentDisplayOrders: current?.independentDisplayOrders,
+      independentDisplayRows: current?.independentDisplayRows,
       accountMetadata: current?.accountMetadata,
     };
   }
@@ -57,35 +57,39 @@ export function projectCodexAccountReadDisplay(
     : newer === undefined
       ? reply
       : mergeAccountReadForDisplay(reply, newer);
-  const priorOrders = current?.independentDisplayOrders;
-  const orders = new Map(keepOrdinary ? priorOrders : undefined);
-  if (!keepOrdinary) {
-    for (const row of replyRows) {
-      const id = resolveCodexRateLimitId(row);
-      if (id !== "codex") {
-        orders.set(id, order);
-      }
-    }
-  }
-  // Rejecting ordinary capacity does not reject independent usage rows. For
-  // those rows, an in-flight read and a notice compete only within their ID.
+  const priorRows = current?.independentDisplayRows;
+  const independentRows = new Map(keepOrdinary ? priorRows : undefined);
   let updatedIndependent = false;
-  for (const row of keepOrdinary ? replyRows : collectCodexRateLimitRows(value)) {
+  for (const row of replyRows) {
     const id = resolveCodexRateLimitId(row);
-    const priorOrder = priorOrders?.get(id) ?? 0;
-    if (id === "codex" || !(keepOrdinary ? order > priorOrder : priorOrder > order)) {
+    if (id === "codex") {
       continue;
     }
-    measured = mergeRateLimitUpdate(measured, row, id, false);
-    orders.set(id, keepOrdinary ? order : priorOrder);
-    updatedIndependent = true;
+    const prior = priorRows?.get(id);
+    const fields = rememberIndependentDisplayFields(prior, row, order);
+    independentRows.set(id, fields);
+    if (keepOrdinary ? fields !== prior : prior !== undefined) {
+      measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
+      updatedIndependent = true;
+    }
+  }
+  if (!keepOrdinary && priorRows) {
+    for (const [id, fields] of priorRows) {
+      if (
+        !independentRows.has(id) &&
+        Array.from(fields.values()).some((field) => field.order > order)
+      ) {
+        measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
+        independentRows.set(id, fields);
+      }
+    }
   }
   return {
     value: applyAccountMetadata(measured, accountMetadata, keepOrdinary && account !== undefined),
     updatedAtMs: !keepOrdinary || updatedIndependent ? receivedAt : updatedAtMs,
     accountDisplayOrder:
       !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
-    independentDisplayOrders: orders.size ? orders : undefined,
+    independentDisplayRows: independentRows.size ? independentRows : undefined,
     accountMetadata,
   };
 }
@@ -115,7 +119,7 @@ export function projectCodexInlineAccountDisplay(
     ),
     updatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
-    independentDisplayOrders: current?.independentDisplayOrders,
+    independentDisplayRows: current?.independentDisplayRows,
     accountMetadata,
   };
 }
@@ -133,20 +137,52 @@ export function projectNoticeDisplay(
     isAccount ? update : undefined,
     order,
   );
+  const priorRows = current?.independentDisplayRows;
+  const independent = isAccount
+    ? undefined
+    : rememberIndependentDisplayFields(priorRows?.get(limitId), update, order, true);
   return {
     value: mergeRateLimitUpdate(
       current?.value,
-      isAccount ? applyAccountMetadataToRow(update, accountMetadata) : update,
+      independent
+        ? projectIndependentRow(independent)
+        : applyAccountMetadataToRow(update, accountMetadata),
       limitId,
       ordinaryObservation,
     ),
     updatedAtMs: observedAt,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
-    independentDisplayOrders: isAccount
-      ? current?.independentDisplayOrders
-      : new Map(current?.independentDisplayOrders).set(limitId, order),
+    independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
     accountMetadata,
   };
+}
+
+function rememberIndependentDisplayFields(
+  current: IndependentDisplayFields | undefined,
+  row: JsonObject,
+  order: number,
+  sparseNotice = false,
+): IndependentDisplayFields {
+  let next: Map<string, DisplayField> | undefined;
+  for (const [key, value] of Object.entries(row)) {
+    // A nullable notification window is not a new meter. An account read can
+    // explicitly retire one; older evidence cannot revive a retired window.
+    if (
+      value === undefined ||
+      (value === null &&
+        (SPARSE_ACCOUNT_METADATA_KEYS.some((field) => field === key) ||
+          (sparseNotice && (key === "primary" || key === "secondary")))) ||
+      order <= (current?.get(key)?.order ?? 0)
+    ) {
+      continue;
+    }
+    (next ??= new Map(current)).set(key, { value, order });
+  }
+  return next ?? current ?? new Map();
+}
+
+function projectIndependentRow(fields: IndependentDisplayFields): JsonObject {
+  return Object.fromEntries(Array.from(fields, ([key, field]) => [key, field.value]));
 }
 
 function mergeRateLimitUpdate(

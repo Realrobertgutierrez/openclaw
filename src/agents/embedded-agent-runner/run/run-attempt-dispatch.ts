@@ -9,6 +9,7 @@ import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-appr
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { prepareDelegationCapability } from "../../delegation-capability.js";
 import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
+import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../../model-auth.js";
 import { resolveTurnCyberAccessProgram } from "../../model-catalog-access-programs.js";
 import { recordAdmittedModelRoutingDecision } from "../../model-routing-decision.js";
 import { assertParticipationRuntime } from "../../participation-ceiling.js";
@@ -35,7 +36,7 @@ import { prepareAttemptSystemPromptAdditions } from "./attempt-system-prompt-add
 import { flushEmbeddedAttemptTrajectoryRecorder } from "./attempt-trajectory-flush.js";
 import { prepareEmbeddedHarnessTrajectory } from "./attempt-trajectory.js";
 import { resolveAttemptDispatchSessionTarget } from "./attempt-transcript-helpers.js";
-import { resolveAttemptDispatchModelAuth } from "./auth-store.js";
+import { resolveAttemptDispatchApiKey } from "./auth-store.js";
 import { runEmbeddedAttemptWithBackend } from "./backend.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
@@ -90,6 +91,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     resolveRunAttemptAuthProfileStore,
   } = preparedRuntime;
   const runtime = preparedRuntime.snapshot();
+  const { apiKeyInfo, runtimeAuthState: auth, transportConfig } = runtime;
   const ceiling = runAdmission.readRunOperatorAuthority(params)?.participationCeiling;
   assertParticipationRuntime(ceiling, runtime.agentHarness.id);
   const effectiveModel = attachModelProviderRuntimePluginHandle(
@@ -380,6 +382,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
+  const dispatchModel = applyLocalNoAuthHeaderOverride(effectiveModel, auth ?? apiKeyInfo);
+  const { contextTokenBudget, modelContextWindow, authoredContextTokenCap } = runtime;
   const attemptParams: EmbeddedRunAttemptInternalParams & {
     agentId: string;
     sessionKey: string;
@@ -465,15 +469,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           contextWindowInfo: runtime.contextWindowInfo,
         }
       : {}),
-    ...(runtime.contextTokenBudget === undefined
-      ? {}
-      : { contextTokenBudget: runtime.contextTokenBudget }),
-    ...(runtime.modelContextWindow === undefined
-      ? {}
-      : { modelContextWindow: runtime.modelContextWindow }),
-    ...(runtime.authoredContextTokenCap === undefined
-      ? {}
-      : { authoredContextTokenCap: runtime.authoredContextTokenCap }),
+    ...(contextTokenBudget !== undefined && { contextTokenBudget }),
+    ...(modelContextWindow !== undefined && { modelContextWindow }),
+    ...(authoredContextTokenCap !== undefined && { authoredContextTokenCap }),
     skillsSnapshot,
     prompt: remapSkillReferencePaths(
       pluginHarnessPrompt ?? preparedExecApprovalContinuation.prompt,
@@ -538,7 +536,12 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : {}),
     runtimePlan,
     observeToolTerminal: createToolTerminalObserver(params.runId),
-    ...resolveAttemptDispatchModelAuth(effectiveModel, runtime),
+    model: applyAuthHeaderOverride(
+      dispatchModel,
+      auth !== null ? null : apiKeyInfo,
+      transportConfig,
+    ),
+    resolvedApiKey: resolveAttemptDispatchApiKey(runtime),
     authProfileId: runtime.lastProfileId,
     authProfileIdSource: params.authProfileBinding
       ? params.authProfileIdSource

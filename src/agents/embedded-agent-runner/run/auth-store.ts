@@ -1,11 +1,5 @@
-import type { OpenClawConfig } from "../../../config/config.js";
-import type { Model } from "../../../llm/types.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
-import {
-  applyAuthHeaderOverride,
-  applyLocalNoAuthHeaderOverride,
-  type ResolvedProviderAuth,
-} from "../../model-auth.js";
+import type { ResolvedProviderAuth } from "../../model-auth.js";
 import type { RuntimeAuthState } from "./helpers.js";
 
 export function resolveAttemptDispatchApiKey(params: {
@@ -20,22 +14,6 @@ export function resolveAttemptDispatchApiKey(params: {
     return params.pluginHarnessOwnsTransport ? params.runtimeAuthState.sourceApiKey : undefined;
   }
   return params.apiKeyInfo?.apiKey;
-}
-
-export function resolveAttemptDispatchModelAuth(
-  model: Model,
-  runtime: Parameters<typeof resolveAttemptDispatchApiKey>[0] & {
-    transportConfig?: OpenClawConfig;
-  },
-) {
-  return {
-    model: applyAuthHeaderOverride(
-      applyLocalNoAuthHeaderOverride(model, runtime.runtimeAuthState ?? runtime.apiKeyInfo),
-      runtime.runtimeAuthState !== null ? null : runtime.apiKeyInfo,
-      runtime.transportConfig,
-    ),
-    resolvedApiKey: resolveAttemptDispatchApiKey(runtime),
-  };
 }
 
 export function createScopedAuthProfileStore(
