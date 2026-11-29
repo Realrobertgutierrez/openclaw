@@ -2,9 +2,16 @@
 import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fingerprintCodexAuthAccess as fingerprintTokenAuthProfileCacheKey } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import type { OAuthCredential } from "openclaw/plugin-sdk/agent-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import {
+  hasUsableOAuthCredential,
+  resolveOpenAICodexAuthIdentity,
+} from "openclaw/plugin-sdk/provider-auth";
 import { readSecretFile } from "openclaw/plugin-sdk/secret-file";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexAppServerAuthHandoff } from "./auth-types.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
 import { resolveCodexAppServerSpawnEnv } from "./transport-stdio.js";
 
@@ -40,7 +47,46 @@ export function fingerprintApiKeyAuthProfileCacheKey(apiKey: string): string {
   return fingerprintAuthCacheKey("api_key", "auth-profile-api-key", apiKey);
 }
 
-export { fingerprintCodexAuthAccess as fingerprintTokenAuthProfileCacheKey } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+export { fingerprintTokenAuthProfileCacheKey };
+
+/** Carry settlement through a verified rotation, never through adoption of a replacement. */
+export function advanceAuthHandoff(
+  previous: CodexAppServerAuthHandoff | undefined,
+  { accessToken, chatgptAccountId }: { accessToken: string; chatgptAccountId: string },
+  rotatedFromAccessFingerprint: string | undefined,
+): CodexAppServerAuthHandoff {
+  const accessFingerprint = fingerprintTokenAuthProfileCacheKey(accessToken);
+  const settlementFromAccessFingerprint =
+    previous &&
+    (previous.accessFingerprint === accessFingerprint ||
+      previous.accessFingerprint === rotatedFromAccessFingerprint)
+      ? (previous.settlementFromAccessFingerprint ?? previous.accessFingerprint)
+      : undefined;
+  return { accessFingerprint, chatgptAccountId, settlementFromAccessFingerprint };
+}
+
+export function shouldReuseCompletedCodexOAuthRotation(params: {
+  credential: OAuthCredential | undefined;
+  authHandoff: CodexAppServerAuthHandoff | undefined;
+  previousAccountId?: string | null;
+}): boolean {
+  const handoff = params.authHandoff;
+  const credential = params.credential;
+  if (
+    !handoff ||
+    !credential ||
+    !hasUsableOAuthCredential(credential) ||
+    fingerprintTokenAuthProfileCacheKey(credential.access.trim()) === handoff.accessFingerprint
+  ) {
+    return false;
+  }
+  const accountId = resolveOpenAICodexAuthIdentity(credential).accountId?.trim();
+  const previousAccountId = params.previousAccountId?.trim();
+  return (
+    accountId === handoff.chatgptAccountId &&
+    (!previousAccountId || previousAccountId === handoff.chatgptAccountId)
+  );
+}
 
 function fingerprintAuthCacheKey(prefix: string, domain: string, ...parts: string[]): string {
   const hash = sha256Hex(`openclaw:codex:app-server-${domain}:v1\0${parts.join("\0")}`);

@@ -213,6 +213,7 @@ async function withAuthRefreshHarness(
             agentDir,
             authProfileId: PROFILE_ID,
             authProfileStore: retainedStore,
+            config: {},
             onAuthRefreshFailure: () => authRefreshFailed.resolve(),
           });
           recordCodexAppServerAuthHandoff(harness.client, {
@@ -324,7 +325,7 @@ it("returns and persists a retained stdio refresh after its first-turn scope clo
   );
 });
 
-it.each(["rotated", "replaced"] as const)(
+it.each(["rotated", "replaced", "replaced-before-refresh"] as const)(
   "settles only the OAuth generation handed to Codex: %s",
   (mode) =>
     withAuthRefreshHarness(async ({ agentDir, harness, retainedStore }) => {
@@ -341,18 +342,24 @@ it.each(["rotated", "replaced"] as const)(
       try {
         const settle = resolveCodexAccountSettlement(host.capabilities, PROFILE_ID);
         expect(settle).toBeDefined();
+        const replace = () =>
+          upsertAuthProfileAsync({
+            agentDir,
+            profileId: PROFILE_ID,
+            credential: { ...oauthProfile("replacement"), expires: Date.now() + 3_600_000 },
+          });
+        if (mode === "replaced-before-refresh") {
+          await replace();
+        }
         const response = await refreshResponse(harness, "refresh-for-settlement");
+        expect(response.error).toBeUndefined();
         expect(response.result).toMatchObject({
-          accessToken: "rotated-access",
+          accessToken: mode === "replaced-before-refresh" ? "replacement-access" : "rotated-access",
           chatgptAccountId: ACCOUNT_ID,
         });
         const authHandoff = readCodexAppServerAuthHandoff(harness.client);
         if (mode === "replaced") {
-          await upsertAuthProfileAsync({
-            agentDir,
-            profileId: PROFILE_ID,
-            credential: oauthProfile("replacement"),
-          });
+          await replace();
         }
         const now = Date.now(),
           reset = now + 120_000;

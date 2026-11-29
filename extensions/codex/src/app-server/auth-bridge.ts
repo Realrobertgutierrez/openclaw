@@ -23,6 +23,7 @@ import {
   fingerprintTokenAuthProfileCacheKey,
   readCodexCliAuthFileApiKey,
   readFirstNonEmptyEnv,
+  shouldReuseCompletedCodexOAuthRotation,
 } from "./auth-cache-key.js";
 import { assertNoUnimportedAgentCodexAuthFile } from "./auth-legacy-file.js";
 import { unresolvedCodexOAuthError } from "./auth-oauth-unresolved.js";
@@ -469,7 +470,7 @@ export async function refreshCodexAppServerAuthTokens(
     authHandoff?: CodexAppServerAuthHandoff;
     previousAccountId?: string | null;
   },
-): Promise<CodexChatgptAuthTokensRefreshResponse> {
+): Promise<CodexChatgptAuthTokensRefreshResponse & { rotatedFromAccessFingerprint?: string }> {
   const previousAccountId = params.previousAccountId?.trim();
   const handoffAccountId = params.authHandoff?.chatgptAccountId.trim();
   if (previousAccountId && handoffAccountId && previousAccountId !== handoffAccountId) {
@@ -489,8 +490,10 @@ export async function refreshCodexAppServerAuthTokens(
       throw codexWorkspaceChangedError("before");
     }
   }
+  const rotation: { fromAccessFingerprint?: string } = {};
   const loginParams = await resolveCodexAppServerAuthProfileLoginParamsInternal({
     ...params,
+    rotation,
     forceOAuthRefresh: true,
   });
   if (!loginParams || loginParams.type !== "chatgptAuthTokens") {
@@ -508,6 +511,9 @@ export async function refreshCodexAppServerAuthTokens(
     accessToken: loginParams.accessToken,
     chatgptAccountId: loginParams.chatgptAccountId,
     chatgptPlanType: loginParams.chatgptPlanType ?? null,
+    ...(rotation.fromAccessFingerprint
+      ? { rotatedFromAccessFingerprint: rotation.fromAccessFingerprint }
+      : {}),
   };
 }
 
@@ -517,6 +523,7 @@ async function resolveCodexAppServerAuthProfileLoginParamsInternal(
     authHandoff?: CodexAppServerAuthHandoff;
     previousAccountId?: string | null;
     forceOAuthRefresh?: boolean;
+    rotation?: { fromAccessFingerprint?: string };
   },
 ): Promise<CodexLoginAccountParams | undefined> {
   const store = await resolveCodexAppServerAuthProfileStore(params);
@@ -606,6 +613,7 @@ async function resolveOAuthCredentialForCodexAppServer(
     store: AuthProfileStore;
     preferStoreCredential: boolean;
     forceRefresh: boolean;
+    rotation?: { fromAccessFingerprint?: string };
     authHandoff?: CodexAppServerAuthHandoff;
     previousAccountId?: string | null;
     config?: AuthProfileOrderConfig;
@@ -723,6 +731,9 @@ async function resolveOAuthCredentialForCodexAppServer(
   ) {
     throw unresolvedCodexOAuthError(profileId, [currentCredential, store.profiles[profileId]]);
   }
+  if (params.rotation) {
+    params.rotation.fromAccessFingerprint = resolved.rotatedFromAccessFingerprint;
+  }
   const candidate = { ...resolved.credential, access: resolved.apiKey };
   if (isDeepStrictEqual(params.store.profiles[profileId], credential)) {
     // Persisted refreshes rotate refresh tokens. Keep an isolated prepared
@@ -730,29 +741,6 @@ async function resolveOAuthCredentialForCodexAppServer(
     params.store.profiles[profileId] = candidate;
   }
   return candidate;
-}
-
-function shouldReuseCompletedCodexOAuthRotation(params: {
-  credential: OAuthCredential | undefined;
-  authHandoff: CodexAppServerAuthHandoff | undefined;
-  previousAccountId?: string | null;
-}): boolean {
-  const handoff = params.authHandoff;
-  const credential = params.credential;
-  if (
-    !handoff ||
-    !credential ||
-    !hasUsableOAuthCredential(credential) ||
-    fingerprintTokenAuthProfileCacheKey(credential.access.trim()) === handoff.accessFingerprint
-  ) {
-    return false;
-  }
-  const accountId = resolveOpenAICodexAuthIdentity(credential).accountId?.trim();
-  const previousAccountId = params.previousAccountId?.trim();
-  return (
-    accountId === handoff.chatgptAccountId &&
-    (!previousAccountId || previousAccountId === handoff.chatgptAccountId)
-  );
 }
 
 function hasMatchingOAuthIdentity(persisted: OAuthCredential, supplied: OAuthCredential): boolean {

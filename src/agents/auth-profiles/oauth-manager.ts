@@ -10,7 +10,6 @@ import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { OAUTH_REFRESH_CALL_TIMEOUT_MS, authProfilesLog } from "./constants.js";
-import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import { hasUsableOAuthCredential } from "./credential-state.js";
 import { resolveEffectiveOAuthCredentialCore } from "./effective-oauth.js";
 import {
@@ -67,6 +66,7 @@ import {
   loadStoredOAuthRefreshStore,
   markOAuthRefreshClaimFailed,
   persistOAuthRefreshClaim,
+  publishOAuthRefreshAccess,
   rollbackOAuthRefreshOwnerClaim,
   rollbackTransientOAuthRefreshClaim,
   resolveOAuthAccessBesideStateOwner,
@@ -756,12 +756,7 @@ export function createOAuthManager() {
         if (!settled) {
           throw new Error("Failed to persist refreshed OAuth credential");
         }
-        if (!params.personalStore) {
-          observeCanonicalAuthProfileCredentials(claim.authPath, {
-            [params.profileId]: settled.credential,
-          });
-        }
-        return await buildValidatedOAuthAccess(settled.credential, params);
+        return await publishOAuthRefreshAccess(claim, settled, params);
       } catch (error) {
         if (error instanceof OAuthRefreshPeerFenceError && hasSqliteWorkerOutcomeUnknown(error)) {
           // The owner commit has not started. Settle exact captured fences without

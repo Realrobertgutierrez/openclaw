@@ -4,6 +4,8 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 export type CodexAuthHandoff = Readonly<{
   accessFingerprint: string;
   chatgptAccountId: string;
+  /** Startup generation connected to this token by owner-verified rotations. */
+  settlementFromAccessFingerprint?: string;
 }>;
 
 export function fingerprintCodexAuthAccess(accessToken: string): string {

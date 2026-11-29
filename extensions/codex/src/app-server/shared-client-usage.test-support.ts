@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthProfileStore } from "./auth-profile.js";
 import { CodexAppServerClient } from "./client.js";
-import { readRecentCodexRateLimits, rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
+import { readRecentCodexRateLimitState, rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
 import { readCodexAppServerUsage } from "./request.js";
 import {
   createInitializingClientHarness,
@@ -96,7 +96,9 @@ export function registerSharedClientUsageTests() {
             rateLimitsByLimitId: { "gpt-reserve": { primary: { usedPercent: 40 } } },
           }),
         });
-        expect(readRecentCodexRateLimits(live.client, cacheTtlMs)).toBeUndefined();
+        expect(
+          readRecentCodexRateLimitState(live.client, cacheTtlMs, "ordinary-meters"),
+        ).toBeUndefined();
       }
       if (scenario === "account") {
         credential.accountId = "another-account";

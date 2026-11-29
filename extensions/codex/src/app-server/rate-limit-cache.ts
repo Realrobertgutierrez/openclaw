@@ -6,8 +6,8 @@ import {
   projectCodexAccountReadDisplay,
   projectCodexInlineAccountDisplay,
   projectNoticeDisplay,
+  readFreshCodexRetryGuidance,
   readFreshCodexUsage,
-  type CodexUsageDisplay,
 } from "./rate-limit-cache-display.js";
 import {
   captureCodexRateLimitCheckpoint,
@@ -51,7 +51,7 @@ type AccountMeterEvidence = {
   exhausted?: { observation: CodexRateLimitObservation; resetAt: number };
 };
 
-type CodexRateLimitCacheState = CodexUsageDisplay & {
+type CodexRateLimitCacheState = ReturnType<typeof projectCodexAccountReadDisplay> & {
   accountObservation?: CodexRateLimitObservation;
   accountLowerBounds?: readonly {
     observation: CodexRateLimitObservation;
@@ -585,12 +585,12 @@ export function mergeCodexRateLimitsUpdate(
   });
 }
 
-/** Reads one physical client's cached rate-limit payload within the max-age window. */
+/** Retry guidance must not let a fresh Reserve notice revive stale ordinary meters. */
 export function readRecentCodexRateLimits(
   client: CodexAppServerClient,
-  maxAgeMs?: number,
+  maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
 ): JsonValue | undefined {
-  return readRecentCodexRateLimitState(client, maxAgeMs, "ordinary-meters")?.value;
+  return readFreshCodexRetryGuidance(rateLimitsByClient.get(client), maxAgeMs);
 }
 
 export function readRecentCodexRateLimitState(

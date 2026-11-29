@@ -106,13 +106,17 @@ function matchesAdmittedQuotaCredential(
   if (!handoff || selected.type !== "oauth") {
     return isSameQuotaCredential(selected, persisted);
   }
-  // Refresh can rotate the token, not the account selected by the admitted attempt.
+  // A same-workspace replacement can be used on the wire, but only an owner-verified
+  // rotation can carry settlement from the originally admitted credential.
+  const selectedAccess = fingerprintCodexAuthAccess(selected.access.trim());
   return (
+    (selectedAccess === handoff.accessFingerprint ||
+      selectedAccess === handoff.settlementFromAccessFingerprint) &&
     persisted.type === "oauth" &&
     normalizeProviderId(selected.provider) === normalizeProviderId(persisted.provider) &&
     resolveOpenAICodexAuthIdentity(selected).accountId?.trim() === handoff.chatgptAccountId &&
     resolveOpenAICodexAuthIdentity(persisted).accountId?.trim() === handoff.chatgptAccountId &&
-    fingerprintCodexAuthAccess(persisted.access) === handoff.accessFingerprint
+    fingerprintCodexAuthAccess(persisted.access.trim()) === handoff.accessFingerprint
   );
 }
 

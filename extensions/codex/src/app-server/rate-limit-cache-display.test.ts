@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import {
   captureCodexRateLimitCheckpoint,
@@ -6,7 +6,10 @@ import {
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
-import { buildCodexAppServerUsageSnapshot } from "./rate-limits.js";
+import {
+  buildCodexAppServerUsageSnapshot,
+  formatCodexUsageLimitErrorMessage,
+} from "./rate-limits.js";
 
 function clientIdentity(): CodexAppServerClient {
   return {} as CodexAppServerClient;
@@ -62,6 +65,39 @@ it.each([false, true])(
     });
   },
 );
+
+it("reports fresh Reserve retry guidance without reviving expired ordinary meters", () => {
+  const client = clientIdentity();
+  const startedAt = Date.UTC(2026, 10, 29);
+  const now = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+  try {
+    rememberCodexRateLimitsRead(client, {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 100, resetsAt: startedAt / 1_000 + 3600 },
+      },
+    });
+    now.mockReturnValue(startedAt + 600_001);
+    const reserve = {
+      limitId: "gpt-reserve",
+      primary: { usedPercent: 100, resetsAt: startedAt / 1_000 + 900 },
+      secondary: { usedPercent: 30, resetsAt: startedAt / 1_000 + 3600 },
+    };
+    mergeCodexRateLimitsUpdate(client, { rateLimits: reserve });
+    const rateLimits = readRecentCodexRateLimits(client);
+    expect(rateLimits).toEqual({ rateLimits: reserve });
+    expect(
+      formatCodexUsageLimitErrorMessage({ codexErrorInfo: "usageLimitExceeded", rateLimits }),
+    ).toContain("Next reset in 5 minutes");
+    now.mockReturnValue(startedAt + 1_200_001);
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: { limitId: "other", primary: { usedPercent: 30 } },
+    });
+    expect(readRecentCodexRateLimits(client)).toBeUndefined();
+  } finally {
+    now.mockRestore();
+  }
+});
 
 it("keeps a repeated plan observation newer than a delayed different plan", () => {
   const client = clientIdentity();

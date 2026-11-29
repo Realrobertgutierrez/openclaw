@@ -1,4 +1,4 @@
-# Issue #141257. Net +5190 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5235 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -32,4 +32,6 @@
 # bounded fallback, independent freshness, and a replacement during the turn.
 # Use the real OAuth refresh handler and persisted store to distinguish rotation
 # from same-workspace replacement; preserve native provenance after SDK reports.
-4790
+# Cover same-workspace replacement before the OAuth callback and fresh Reserve
+# guidance without reviving stale ordinary meters.
+4835

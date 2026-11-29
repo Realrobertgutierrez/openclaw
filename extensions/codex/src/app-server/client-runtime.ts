@@ -1,7 +1,7 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import { refreshCodexAppServerAuthTokens } from "./auth-bridge.js";
-import { fingerprintTokenAuthProfileCacheKey } from "./auth-cache-key.js";
+import { advanceAuthHandoff } from "./auth-cache-key.js";
 import type { CodexAppServerAuthRuntimeContext as ClientRuntimeContext } from "./auth-profile.js";
 import type { CodexAppServerAuthHandoff } from "./auth-types.js";
 import {
@@ -182,7 +182,7 @@ export function ensureCodexAppServerClientRuntime(
         : undefined;
     const authHandoff = runtime.authHandoff;
     try {
-      const tokens = await withTimeout(
+      const { rotatedFromAccessFingerprint, ...tokens } = await withTimeout(
         refreshCodexAppServerAuthTokens({
           agentDir: runtime.context.agentDir,
           authProfileId: runtime.context.authProfileId,
@@ -199,11 +199,8 @@ export function ensureCodexAppServerClientRuntime(
       if (runtime.closed) {
         throw new Error("Codex app-server client closed during ChatGPT token refresh.");
       }
-      runtime.authHandoff = {
-        accessFingerprint: fingerprintTokenAuthProfileCacheKey(tokens.accessToken),
-        chatgptAccountId: tokens.chatgptAccountId,
-      };
-      return { ...tokens };
+      runtime.authHandoff = advanceAuthHandoff(authHandoff, tokens, rotatedFromAccessFingerprint);
+      return tokens;
     } catch (error) {
       // Failed refresh leaves Codex holding its old account. Detach the cached
       // process before another acquisition; existing leases can finish safely.

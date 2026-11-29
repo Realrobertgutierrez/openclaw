@@ -18,6 +18,7 @@ export type CodexUsageDisplay = {
   value?: JsonValue;
   updatedAtMs: number;
   ordinaryUpdatedAtMs?: number;
+  reserveUpdatedAtMs?: number;
   accountDisplayOrder?: number;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
   accountMetadata?: AccountMetadata;
@@ -42,6 +43,27 @@ export function readFreshCodexUsage<T extends CodexUsageDisplay>(
   return Date.now() - updatedAt < maxAgeMs ? state : undefined;
 }
 
+export function readFreshCodexRetryGuidance(
+  state: CodexUsageDisplay | undefined,
+  maxAgeMs: number,
+): JsonValue | undefined {
+  const ordinary = readFreshCodexUsage(state, maxAgeMs, "ordinary-meters");
+  if (ordinary) {
+    return ordinary.value;
+  }
+  if (
+    maxAgeMs <= 0 ||
+    state?.reserveUpdatedAtMs === undefined ||
+    Date.now() - state.reserveUpdatedAtMs >= maxAgeMs
+  ) {
+    return undefined;
+  }
+  const reserve = collectCodexRateLimitRows(state.value).find(
+    (row) => resolveCodexRateLimitId(row) === "gpt-reserve",
+  );
+  return reserve && { rateLimits: reserve };
+}
+
 export function projectCodexAccountReadDisplay(
   current: CodexUsageDisplay | undefined,
   reply: JsonValue | undefined,
@@ -59,6 +81,7 @@ export function projectCodexAccountReadDisplay(
       updatedAtMs,
       accountDisplayOrder,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
+      reserveUpdatedAtMs: current?.reserveUpdatedAtMs,
       independentDisplayRows: current?.independentDisplayRows,
       accountMetadata: current?.accountMetadata,
       accountMetadataUpdatedAtMs: current?.accountMetadataUpdatedAtMs,
@@ -82,6 +105,7 @@ export function projectCodexAccountReadDisplay(
   const priorRows = current?.independentDisplayRows;
   const independentRows = new Map(keepOrdinary ? priorRows : undefined);
   let updatedIndependent = false;
+  let reserveUpdatedAtMs = current?.reserveUpdatedAtMs;
   for (const row of replyRows) {
     const id = resolveCodexRateLimitId(row);
     if (id === "codex") {
@@ -90,6 +114,9 @@ export function projectCodexAccountReadDisplay(
     const prior = priorRows?.get(id);
     const fields = rememberIndependentDisplayFields(prior, row, order);
     independentRows.set(id, fields);
+    if (id === "gpt-reserve" && hasReserveGuidance(fields, order)) {
+      reserveUpdatedAtMs = receivedAt;
+    }
     if (keepOrdinary ? fields !== prior : prior !== undefined) {
       measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
       updatedIndependent = true;
@@ -110,6 +137,7 @@ export function projectCodexAccountReadDisplay(
     value: applyAccountMetadata(measured, accountMetadata, keepOrdinary && account !== undefined),
     updatedAtMs: !keepOrdinary || updatedIndependent ? receivedAt : updatedAtMs,
     ordinaryUpdatedAtMs: keepOrdinary ? current?.ordinaryUpdatedAtMs : receivedAt,
+    reserveUpdatedAtMs,
     accountDisplayOrder:
       !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
@@ -147,6 +175,7 @@ export function projectCodexInlineAccountDisplay(
     ),
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
+    reserveUpdatedAtMs: current?.reserveUpdatedAtMs,
     accountDisplayOrder: observation.order,
     independentDisplayRows: current?.independentDisplayRows,
     accountMetadata,
@@ -185,6 +214,10 @@ export function projectNoticeDisplay(
     ),
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
+    reserveUpdatedAtMs:
+      independent && limitId === "gpt-reserve" && hasReserveGuidance(independent, order)
+        ? observedAt
+        : current?.reserveUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
     accountMetadata,
@@ -193,6 +226,13 @@ export function projectNoticeDisplay(
         ? observedAt
         : current?.accountMetadataUpdatedAtMs,
   };
+}
+
+function hasReserveGuidance(fields: IndependentDisplayFields, order: number): boolean {
+  return ["primary", "secondary", "rateLimitReachedType"].some((key) => {
+    const field = fields.get(key);
+    return field?.order === order && field.value != null;
+  });
 }
 
 function rememberIndependentDisplayFields(

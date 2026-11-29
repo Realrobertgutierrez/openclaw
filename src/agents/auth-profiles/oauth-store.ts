@@ -3,7 +3,9 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { continueAuthProfileAuthorization } from "./authorization-lifetime.js";
+import { fingerprintCodexAuthAccess } from "./codex-auth-handoff.js";
 import { authProfilesLog } from "./constants.js";
+import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import { hasUsableOAuthCredential } from "./credential-state.js";
 import { resolveOAuthMirrorDecision } from "./oauth-identity.js";
 import { buildOAuthApiKey } from "./oauth-provider-operations.js";
@@ -37,6 +39,7 @@ import type { AuthProfileStore, OAuthCredential } from "./types.js";
 export type ResolvedOAuthAccess = {
   apiKey: string;
   credential: OAuthCredential;
+  rotatedFromAccessFingerprint?: string;
 };
 
 export type OAuthRefreshFailureSettlement = {
@@ -370,6 +373,26 @@ export async function buildValidatedOAuthAccess(
       )
     : credential;
   return { apiKey, credential: accepted };
+}
+
+/** Only the owner’s successful CAS establishes a rotation for consumers. */
+export async function publishOAuthRefreshAccess(
+  claim: Extract<OAuthRefreshClaim, { kind: "claimed" }>,
+  settled: NonNullable<Awaited<ReturnType<typeof settleOAuthRefreshClaim>>>,
+  context: Parameters<typeof buildValidatedOAuthAccess>[1],
+): Promise<ResolvedOAuthAccess> {
+  if (!context.personalStore) {
+    observeCanonicalAuthProfileCredentials(claim.authPath, {
+      [claim.profileId]: settled.credential,
+    });
+  }
+  const result = await buildValidatedOAuthAccess(settled.credential, context);
+  return settled.persisted
+    ? {
+        ...result,
+        rotatedFromAccessFingerprint: fingerprintCodexAuthAccess(claim.credential.access.trim()),
+      }
+    : result;
 }
 
 export async function settleOAuthRefreshPeerClaimsUnderLock(params: {
