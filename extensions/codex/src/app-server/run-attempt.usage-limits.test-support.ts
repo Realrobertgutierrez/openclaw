@@ -67,6 +67,9 @@ function exhaustedLimit(resetsAt: number, limitId = "codex", windowDurationMins 
     rateLimitReachedType: "rate_limit_reached",
   };
 }
+function ordinaryCapacity(primary: { usedPercent: number; resetsAt?: number }) {
+  return { limitId: "codex", primary, secondary: { usedPercent: 20 } };
+}
 function throwUsageError(rateLimits?: JsonValue): never {
   const data = rateLimits === undefined ? usageError : { ...usageError, rateLimits };
   throw new CodexAppServerRpcError(
@@ -86,7 +89,9 @@ async function waitForRequest(
   );
 }
 function expectRateRead(harness: Harness, called: boolean) {
-  expect(harness.requests.some(({ method }) => method === "account/rateLimits/read")).toBe(called);
+  expect(
+    harness.requests.filter(({ method }) => method === "account/rateLimits/read"),
+  ).toHaveLength(called ? 1 : 0);
 }
 function expectResetError(result: Result) {
   const error = expectUsageLimitPromptError(result);
@@ -310,7 +315,7 @@ export function registerCodexUsageLimitTests() {
           expect(readAttemptTerminal(result).promptErrorSource).toBe("prompt");
           const error = expectResetError(result);
           expect(error.message).toContain(usageError.message);
-          expectRateRead(harness, false);
+          expectRateRead(harness, true);
           const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
           expect(persisted.usageStats?.["openai:work"]).toMatchObject({
             blockedUntil: resetsAt * 1000,
@@ -360,7 +365,7 @@ export function registerCodexUsageLimitTests() {
 
     it("keeps the captured streamed billing cause when refreshing ordinary quota", async () => {
       const billing = "workspace_owner_credits_depleted";
-      const capacity = { rateLimits: { limitId: "codex", primary: { usedPercent: 45 } } };
+      const capacity = { rateLimits: ordinaryCapacity({ usedPercent: 45 }) };
       const harness = createStartedThreadHarness(async (method) =>
         method === "account/rateLimits/read"
           ? { ...capacity, ordinaryUsageAllowed: true }
@@ -383,6 +388,7 @@ export function registerCodexUsageLimitTests() {
         nativeMessage: usageError.message,
         code: billing,
       });
+      expect(refreshed?.accountBilling?.state).toBe("allowed");
       expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
     });
 
@@ -464,7 +470,7 @@ export function registerCodexUsageLimitTests() {
       async (meter) => {
         const reserve = meter === "Reserve";
         const resetsAt = Math.ceil(Date.now() / 1000) + 110;
-        const current = { limitId: "codex", primary: { usedPercent: 45, resetsAt } };
+        const current = ordinaryCapacity({ usedPercent: 45, resetsAt });
         const harness = createStartedThreadHarness(async (method) => {
           if (method === "account/rateLimits/read") {
             return { ordinaryUsageAllowed: true, rateLimits: current };
@@ -480,7 +486,7 @@ export function registerCodexUsageLimitTests() {
           params: {
             rateLimits: reserve
               ? { limitName: "gpt-reserve", primary: { usedPercent: 100, resetsAt } }
-              : current,
+              : { ...exhaustedLimit(resetsAt), secondary: current.secondary },
           },
         });
         await harness.notify(turnCompleted({ id: "turn-1", status: "failed", error: usageError }));
@@ -498,7 +504,7 @@ export function registerCodexUsageLimitTests() {
     );
 
     it.each([true, null])(
-      "does not block a refreshed account with ordinary permission %s and 100%% usage",
+      "does not infer quota recovery or a reset from ambiguous exhaustion with billing allowance %s",
       async (ordinaryUsageAllowed) => {
         const resetsAt = Math.ceil(Date.now() / 1000) + 120;
         const harness = createStartedThreadHarness(async (method) => {
@@ -525,18 +531,9 @@ export function registerCodexUsageLimitTests() {
 
         const result = await run;
         expect(readAttemptTerminal(result).promptErrorSource).toBe("prompt");
-        const promptError = expectUsageLimitPromptError(result);
-        if (ordinaryUsageAllowed === null) {
-          expect(promptError.message).toContain("could not determine a reset time");
-          expect(promptError.message).not.toContain("Next reset");
-          expect(promptError.message).not.toContain("does not report an exhausted limit");
-        } else {
-          expect(promptError.message).toContain(
-            "current account usage does not report an exhausted limit",
-          );
-          expect(promptError.message).not.toContain("subscription usage limit");
-          expect(promptError.message).not.toContain("could not determine a reset time");
-        }
+        const { message } = expectUsageLimitPromptError(result);
+        expect(message).toContain("could not determine a reset time");
+        expect(message).not.toMatch(/Next reset|does not report an exhausted limit/);
         expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
       },
     );
@@ -583,7 +580,7 @@ export function registerCodexUsageLimitTests() {
           if (method === "account/rateLimits/read") {
             return {
               ordinaryUsageAllowed: true,
-              rateLimits: { limitId: "codex", primary: { usedPercent: 1, resetsAt } },
+              rateLimits: ordinaryCapacity({ usedPercent: 1, resetsAt }),
             };
           }
           return undefined;
@@ -680,7 +677,7 @@ export function registerCodexUsageLimitTests() {
             );
           }
           expectResetError(await run);
-          expectRateRead(harness, phase === "streamed refresh");
+          expectRateRead(harness, true);
           expect(capacityAt).toBeTypeOf("number");
           const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
           expect(persisted.usageStats?.[profileId]).toEqual({
@@ -720,7 +717,7 @@ export function registerCodexUsageLimitTests() {
         expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
           blocked ? resetsAt * 1000 : undefined,
         );
-        expectRateRead(harness, false);
+        expectRateRead(harness, blocked);
       },
     );
   });
