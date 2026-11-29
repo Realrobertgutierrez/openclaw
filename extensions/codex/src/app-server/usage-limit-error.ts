@@ -284,7 +284,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
             !hasCompleteAccountCoverage(observation),
         }
       : undefined;
-  let billingHandled = false;
+  const settlement = { billingHandled: false };
   if (params.settle && (quota || accountBilling)) {
     try {
       await params.settle({
@@ -292,7 +292,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
         billing: accountBilling,
         authHandoff: params.failure.authHandoff,
         onBillingHandled: () => {
-          billingHandled = true;
+          settlement.billingHandled = true;
         },
       });
     } catch (error) {
@@ -307,7 +307,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       kind: "account",
       ...(confirmedCreditDepletion && {
         reason: "billing",
-        ...(billingHandled && { billingHandled: true }),
+        ...(settlement.billingHandled && { billingHandled: true }),
       }),
     });
   }
