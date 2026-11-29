@@ -150,6 +150,8 @@ describe("modelsAuthListCommand", () => {
     expect(text.at(-1)).toContain("for model café\\nforged-model until");
     expect(text.join("")).not.toMatch(/\p{Cc}/u);
     expect(text.at(-1)).toContain("cooldown:rate_limit for model limited until");
+    expect(text.at(-1)).toContain(" — Wait for cooldown or switch provider.");
+    expect(text.at(-1)).not.toContain("cooldown:rate_limit until");
     expect(text.at(-1)).not.toContain("for model expired");
     expectProfile(json, {
       id: profileId,

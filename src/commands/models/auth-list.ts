@@ -87,17 +87,15 @@ export async function modelsAuthListCommand(
         : undefined;
     const cooldownUntil = profileCooldownUntil ?? legacyThrottle?.until;
     const cooldownReason = legacyThrottle ? "rate_limit" : usage?.cooldownReason;
-    const disabledActive = Boolean(disabledUntil);
-    const reason = disabledActive
-      ? usage?.disabledReason
-      : cooldownUntil
-        ? cooldownReason
-        : undefined;
     const recoveryHint =
-      disabledUntil || cooldownUntil
+      disabledUntil || cooldownUntil || (!opts.json && modelThrottles.length > 0)
         ? buildAuthProfileUnusableHint({
-            kind: disabledActive ? "disabled" : "cooldown",
-            reason,
+            kind: disabledUntil ? "disabled" : "cooldown",
+            reason: disabledUntil
+              ? usage?.disabledReason
+              : cooldownUntil
+                ? cooldownReason
+                : "rate_limit",
             provider: profile.provider,
             profileId,
           })

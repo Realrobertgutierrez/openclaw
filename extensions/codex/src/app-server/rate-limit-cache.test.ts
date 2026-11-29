@@ -758,18 +758,21 @@ it("does not reclassify a streamed Reserve refusal after reading an account bill
   expect(settled?.promptError).toMatchObject({ status: 429, code: undefined });
 });
 
-it("keeps read-backed capacity when a newer notice agrees", () => {
+it("uses the complete read time when a newer capacity notice agrees", () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(100);
   const client = clientIdentity();
   const checkpoint = captureCodexRateLimitCheckpoint();
   clock.mockReturnValue(200);
-  const notice = { rateLimits: snapshot("codex", 20) };
+  const secondary = { usedPercent: 35 };
+  const notice = { rateLimits: { ...snapshot("codex", 20), secondary } };
   mergeCodexRateLimitsUpdate(client, notice);
-  const reply = { rateLimits: snapshot("codex", 40) };
+  const reply = { rateLimits: { ...snapshot("codex", 40), secondary } };
+  clock.mockReturnValue(300);
   expect(rememberCodexRateLimitsRead(client, reply, checkpoint)).toMatchObject({
     value: notice,
-    observedAt: 200,
+    observedAt: 100,
     fromAccountRead: true,
+    completeAccountCoverage: true,
   });
   expect(
     rememberCodexRateLimitsRead(client, undefined, checkpoint)?.fromAccountRead,

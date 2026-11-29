@@ -306,13 +306,18 @@ export function rememberCodexRateLimitsRead(
           : {}),
       });
     }
-    // Only a successful reply can authorize clearing the hold; do not promote the cached notice.
+    // Only a complete read can date a clear. A later notice can corroborate it,
+    // but cannot make it newer than an intervening hold.
     return value !== undefined &&
       coversCodexAccountRateLimitWindows(value, settled.value) &&
       confirmsCodexAccountCapacity(value, settled.spendControlReached) &&
       confirmsCodexAccountCapacity(settled.value, settled.spendControlReached)
       ? {
           ...settled,
+          observedAt:
+            settled.fromAccountRead && coversCodexAccountRateLimitWindows(settled.value)
+              ? settled.observedAt
+              : checkpoint.requestedAt,
           fromAccountRead: true,
           ...(coversCodexAccountRateLimitWindows(value) ? { completeAccountCoverage: true } : {}),
         }
