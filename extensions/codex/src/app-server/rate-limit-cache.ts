@@ -8,10 +8,10 @@ import {
   isMeasuredRateLimitWindow,
   isUnresolvedCodexAccountExhaustion,
   type LimitWindowKey,
-  readCodexAccountSpendControlReached,
+  readCodexAccountSnapshot,
   readCodexAccountWindows,
-  readCodexRateLimitReachedType,
   readCodexReserveWindows,
+  readOrdinaryUsageAllowed,
   resolveCodexAccountUsageLimitResetAtMs,
   resolveCodexRateLimitId,
 } from "./rate-limits.js";
@@ -35,6 +35,7 @@ export type CodexTurnRateLimitCheckpoint = { order: number; requestedAt: number 
 type AccountMeterEvidence = {
   order: number;
   value: JsonObject;
+  healthy: boolean;
   exhausted?: { observation: CodexRateLimitObservation; resetAt: number };
 };
 
@@ -267,7 +268,7 @@ export function rememberCodexRateLimitsRead(
     (currentState?.spendControlOrder ?? 0) > checkpoint.order
       ? currentState?.spendControlReached
       : undefined;
-  const replySpendControl = readCodexAccountSpendControlReached(value);
+  const replySpendControl = readCodexAccountSnapshot(value)?.spendControlReached;
   const receivedAt = Date.now();
   const accountMeters =
     value === undefined
@@ -586,18 +587,25 @@ function recordAccountMeters(
       continue;
     }
     const value = encodeCodexAccountMeter(window);
-    const exhausted =
-      window.usedPercent >= 100
-        ? {
-            resetAt: window.resetsAtMs,
-            observation: {
-              ...observation,
-              minimumResetOnly: true as const,
-              value: { rateLimits: { limitId: "codex", [key]: value } },
-            },
-          }
-        : undefined;
-    (next ??= { ...current })[key] = { order, value, exhausted };
+    const healthy = window.usedPercent < 100;
+    let exhausted: AccountMeterEvidence["exhausted"];
+    if (!healthy) {
+      const scoped = projectCodexAccountWindows(observation.value, { [key]: value });
+      // The spending decision is ordered separately from the meter.
+      if (!confirmsCodexAccountCapacity(scoped, false)) {
+        exhausted = {
+          resetAt:
+            resolveCodexAccountUsageLimitResetAtMs(
+              scoped,
+              observation.observedAt,
+              false,
+              "lower-bound",
+            ) ?? 0,
+          observation: { ...observation, value: scoped, minimumResetOnly: true },
+        };
+      }
+    }
+    (next ??= { ...current })[key] = { order, value, healthy, exhausted };
   }
   return next ?? current;
 }
@@ -614,12 +622,7 @@ function replaceContradictedExhaustion(
   const replacement: JsonObject = {};
   for (const { key, window } of windows) {
     const current = meters[key];
-    if (
-      (window.usedPercent ?? 0) >= 100 &&
-      current &&
-      current.order > order &&
-      !current.exhausted
-    ) {
+    if ((window.usedPercent ?? 0) >= 100 && current?.healthy && current.order > order) {
       replacement[key] = current.value;
     }
   }
@@ -627,19 +630,34 @@ function replaceContradictedExhaustion(
     return undefined;
   }
   // Newer measurements can invalidate timing, but a mixed snapshot cannot clear a hold.
-  const rateLimits: JsonObject = { limitId: "codex" };
+  const rateLimits: JsonObject = {};
   for (const { key, window } of windows) {
     rateLimits[key] = replacement[key] ?? encodeCodexAccountMeter(window);
   }
-  const spendControlReached = readCodexAccountSpendControlReached(observation.value);
-  if (spendControlReached !== undefined) {
-    rateLimits.spendControlReached = spendControlReached;
-  }
-  const cause = readCodexRateLimitReachedType(observation.value);
-  if (cause !== undefined) {
-    rateLimits.rateLimitReachedType = cause;
-  }
-  return { ...observation, value: { rateLimits }, minimumResetOnly: true };
+  return {
+    ...observation,
+    value: projectCodexAccountWindows(observation.value, rateLimits),
+    minimumResetOnly: true,
+  };
+}
+
+/** Restrict an account observation to selected meters without changing its authority or cause. */
+function projectCodexAccountWindows(value: JsonValue, windows: JsonObject): JsonObject {
+  const snapshot = readCodexAccountSnapshot(value);
+  const ordinaryUsageAllowed = readOrdinaryUsageAllowed(value);
+  return {
+    ...(ordinaryUsageAllowed === undefined ? {} : { ordinaryUsageAllowed }),
+    rateLimits: {
+      limitId: "codex",
+      ...windows,
+      ...(snapshot?.spendControlReached === undefined
+        ? {}
+        : { spendControlReached: snapshot.spendControlReached }),
+      ...(snapshot?.rateLimitReachedType === undefined
+        ? {}
+        : { rateLimitReachedType: snapshot.rateLimitReachedType }),
+    },
+  };
 }
 
 function encodeCodexAccountMeter(

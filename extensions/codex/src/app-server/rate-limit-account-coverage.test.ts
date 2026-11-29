@@ -22,29 +22,54 @@ const snapshot = (limitId: string, usedPercent: number) => ({
 
 afterEach(() => vi.restoreAllMocks());
 
-it("does not confirm older capacity after a newer read measures untimed exhaustion", async () => {
-  const capacity = {
-    rateLimits: { limitId: "codex", primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } },
-  };
-  const held = Promise.withResolvers<typeof capacity>();
-  const client = {
-    request: vi
-      .fn()
-      .mockImplementationOnce(() => held.promise)
-      .mockResolvedValueOnce({ rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } } }),
-  } as unknown as CodexAppServerClient;
-  const promptError = resolveCodexPromptError(
-    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
-    { model: "chat" },
-  );
-  const older = refreshCodexUsageLimitPromptError({ client, promptError });
-  const newer = await refreshCodexUsageLimitPromptError({ client, promptError });
-  expect(newer?.message).toContain("OpenClaw could not determine a reset time from Codex.");
-  held.resolve(capacity);
-  const settled = await older;
-  expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
-  expect(settled?.message).toContain("OpenClaw could not determine a reset time from Codex.");
-});
+it.each(["untimed exhaustion", "explicit allowance", "typed billing cause"] as const)(
+  "settles older capacity against a newer read with %s",
+  async (qualifier) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const capacity = {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 20 },
+        secondary: { usedPercent: 35 },
+      },
+    };
+    const held = Promise.withResolvers<typeof capacity>();
+    const allowance = qualifier === "explicit allowance";
+    const newerReply =
+      qualifier === "untimed exhaustion"
+        ? { rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } } }
+        : {
+            ...(allowance ? { ordinaryUsageAllowed: true } : {}),
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 },
+              ...(!allowance ? { rateLimitReachedType: "workspace_owner_credits_depleted" } : {}),
+            },
+          };
+    const client = {
+      request: vi
+        .fn()
+        .mockImplementationOnce(() => held.promise)
+        .mockResolvedValueOnce(newerReply),
+    } as unknown as CodexAppServerClient;
+    const promptError = resolveCodexPromptError(
+      { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+      { model: "chat" },
+    );
+    const older = refreshCodexUsageLimitPromptError({ client, promptError });
+    const newer = await refreshCodexUsageLimitPromptError({ client, promptError });
+    expect(newer?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
+      allowance ? true : undefined,
+    );
+    held.resolve(capacity);
+    const settled = await older;
+    expect(settled?.message).not.toMatch(/Next reset in|Wait at least/);
+    expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
+      allowance ? true : undefined,
+    );
+  },
+);
 
 it.each([
   "untimed exhaustion",

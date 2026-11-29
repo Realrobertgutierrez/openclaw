@@ -262,6 +262,10 @@ export function readCodexAccountWindows(value: JsonValue | undefined) {
     .flatMap(readWindowEntries);
 }
 
+export function readCodexAccountSnapshot(value: JsonValue | undefined) {
+  return collectCodexRateLimitSnapshots(value).find(isCodexLimitSnapshot);
+}
+
 export function isUnresolvedCodexAccountExhaustion(window: RateLimitReset, nowMs: number) {
   return (window.usedPercent ?? 0) >= 100 && window.resetsAtMs <= nowMs;
 }
@@ -468,18 +472,12 @@ function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
   return primary ? [primary] : [];
 }
 
-export function readCodexAccountSpendControlReached(
-  value: JsonValue | undefined,
-): boolean | undefined {
-  return collectCodexRateLimitSnapshots(value).find(isCodexLimitSnapshot)?.spendControlReached;
-}
-
 function isCodexSpendControlReached(snapshots: RateLimitSnapshot[], known?: boolean): boolean {
   // An unavailable field is not evidence that a known spending cap recovered.
   return (known ?? snapshots.find(isCodexLimitSnapshot)?.spendControlReached) === true;
 }
 
-function readOrdinaryUsageAllowed(value: JsonValue | undefined): boolean | null | undefined {
+export function readOrdinaryUsageAllowed(value: JsonValue | undefined): boolean | null | undefined {
   const allowed = isJsonObject(value) ? value.ordinaryUsageAllowed : undefined;
   return allowed === null || typeof allowed === "boolean" ? allowed : undefined;
 }

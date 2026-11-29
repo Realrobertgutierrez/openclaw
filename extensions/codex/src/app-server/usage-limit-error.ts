@@ -28,7 +28,7 @@ import {
   isUnresolvedCodexAccountExhaustion,
   readCodexAccountWindows,
   formatCodexUsageLimitErrorMessage,
-  readCodexAccountSpendControlReached,
+  readCodexAccountSnapshot,
   readCodexRateLimitReachedType,
   resolveCodexAccountUsageLimitResetAtMs,
 } from "./rate-limits.js";
@@ -378,7 +378,7 @@ async function refreshCodexUsageLimitError(params: {
   const priorSpendControlReached =
     sourceObservation?.spendControlReached ??
     cached?.spendControlReached ??
-    readCodexAccountSpendControlReached(params.source.rateLimits);
+    readCodexAccountSnapshot(params.source.rateLimits)?.spendControlReached;
   const initialObservation = sourceObservation && {
     ...sourceObservation,
     spendControlReached: priorSpendControlReached,
@@ -520,7 +520,9 @@ function readCodexTurnStartUsageLimitErrorSource(
     beforeTurnStart,
     errorPayload.rateLimits,
   );
-  const inlineSpendControlReached = readCodexAccountSpendControlReached(errorPayload.rateLimits);
+  const inlineSpendControlReached = readCodexAccountSnapshot(
+    errorPayload.rateLimits,
+  )?.spendControlReached;
   const settledSpendControlReached =
     source.codexErrorInfo === "usageLimitExceeded" &&
     beforeTurnStart &&
