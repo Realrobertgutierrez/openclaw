@@ -159,7 +159,7 @@ it("keeps independent meters for display when a newer notice owns the reset", ()
     },
     checkpoint,
   );
-  expect(result).toEqual({ value: notice, observedAt: now });
+  expect(result).toMatchObject({ value: notice, observedAt: now });
   expect(rememberCodexRateLimitsRead(client, undefined, checkpoint)).toEqual(result);
   expect(readRecentCodexRateLimitState(client)?.accountObservation).toEqual(result);
   const display = readRecentCodexRateLimits(client);
@@ -464,8 +464,12 @@ it.each([
     const reply = {
       rateLimits: {
         limitId: "codex",
-        primary: { usedPercent: 20 },
-        ...(complete ? { secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 } } : {}),
+        ...(complete
+          ? {
+              primary: { usedPercent: 20 },
+              secondary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
+            }
+          : { primary: null }),
       },
     };
     const client = Object.assign(clientIdentity(), {

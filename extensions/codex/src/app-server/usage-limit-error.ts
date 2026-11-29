@@ -380,7 +380,7 @@ async function refreshCodexUsageLimitError(params: {
     sourceObservation?.spendControlReached ??
     cached?.spendControlReached ??
     readCodexAccountSnapshot(params.source.rateLimits)?.spendControlReached;
-  let initialObservation: CodexRateLimitObservation | undefined = sourceObservation && {
+  const initial = sourceObservation && {
     ...sourceObservation,
     spendControlReached: priorSpendControlReached,
   };
@@ -388,21 +388,15 @@ async function refreshCodexUsageLimitError(params: {
     return undefined;
   }
   // A Reserve reset can explain the failed request without settling account quota.
-  const refreshCheckpoint =
-    initialObservation &&
-    resolveObservedAccountReset(initialObservation) !== undefined &&
-    hasCompleteAccountCoverage(initialObservation)
+  const refreshed =
+    initial &&
+    resolveObservedAccountReset(initial) !== undefined &&
+    hasCompleteAccountCoverage(initial)
       ? undefined
-      : captureCodexRateLimitCheckpoint();
-  const refreshed = refreshCheckpoint
-    ? await readCodexRateLimitsFromAppServerForUsageLimitError(params, refreshCheckpoint)
-    : undefined;
+      : await readCodexRateLimitsFromAppServerForUsageLimitError(params);
   const latest = readRecentCodexRateLimitState(params.client);
-  if (initialObservation && refreshCheckpoint) {
-    initialObservation =
-      reconcileCodexAccountObservation(latest, initialObservation, refreshCheckpoint.order) ??
-      initialObservation;
-  }
+  const initialObservation =
+    initial && (reconcileCodexAccountObservation(latest, initial) ?? initial);
   const knownSpendControlReached = resolveObservedSpendingState(
     refreshed,
     priorSpendControlReached,
@@ -470,13 +464,16 @@ async function refreshCodexUsageLimitError(params: {
   };
 }
 
-async function readCodexRateLimitsFromAppServerForUsageLimitError(
-  params: { client: CodexAppServerClient; timeoutMs?: number; signal?: AbortSignal },
-  checkpoint: CodexTurnRateLimitCheckpoint,
-): Promise<CodexRateLimitObservation | undefined> {
+async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
+  client: CodexAppServerClient;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<CodexRateLimitObservation | undefined> {
   if (params.signal?.aborted) {
     return undefined;
   }
+  // The backend can sample quota before the app-server's reply arrives.
+  const checkpoint = captureCodexRateLimitCheckpoint();
   try {
     const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
       timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
@@ -538,16 +535,13 @@ function readCodexTurnStartUsageLimitErrorSource(
     source.codexErrorInfo === "usageLimitExceeded" &&
     errorPayload.rateLimits !== undefined &&
     beforeTurnStart
-      ? rememberCodexInlineAccountObservation(
-          client,
-          {
-            value: errorPayload.rateLimits,
-            observedAt: beforeTurnStart.requestedAt,
-            spendControlReached: settledSpendControlReached ?? cached?.spendControlReached,
-            reportedSpendControlReached: inlineSpendControlReached,
-          },
-          beforeTurnStart,
-        )
+      ? rememberCodexInlineAccountObservation(client, {
+          value: errorPayload.rateLimits,
+          observedAt: beforeTurnStart.requestedAt,
+          order: beforeTurnStart.order,
+          spendControlReached: settledSpendControlReached ?? cached?.spendControlReached,
+          reportedSpendControlReached: inlineSpendControlReached,
+        })
       : undefined;
   return {
     message: source.message,

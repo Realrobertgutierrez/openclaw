@@ -90,6 +90,7 @@ it.each([
   "null secondary after warm two-meter capacity",
   "sparse timed notice after warm two-meter capacity and failed read",
   "sparse timed notice contradicted during failed read",
+  "sparse timed notice contradicted by successful partial read",
   "older capacity reply",
   "older capacity reply after past-due exhaustion",
   "older capacity reply after exhaustion expires in flight",
@@ -148,6 +149,9 @@ it.each([
   }
   const client = Object.assign(identity, {
     request: vi.fn(async () => {
+      if (scenario === "sparse timed notice contradicted by successful partial read") {
+        return { rateLimits: snapshot("codex", 20) };
+      }
       if (failedSparseNotice) {
         if (scenario === "sparse timed notice contradicted during failed read") {
           mergeCodexRateLimitsUpdate(identity, { rateLimits: snapshot("codex", 20) });
@@ -224,8 +228,7 @@ it.each([
     recovered ? true : undefined,
   );
   const extended = scenario === "longer measured primary";
-  const retained =
-    failedSparseNotice && scenario !== "sparse timed notice contradicted during failed read";
+  const retained = scenario === "sparse timed notice after warm two-meter capacity and failed read";
   expect(
     resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, Date.now()),
   ).toBe(extended ? now + 300_000 : retained ? now + 120_000 : undefined);
