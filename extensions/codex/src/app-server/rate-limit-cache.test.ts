@@ -728,36 +728,52 @@ it.each([
   }
 });
 
-it("does not reclassify a streamed Reserve refusal after reading an account billing cause", async () => {
-  const now = 1_900_000_000_000;
-  vi.spyOn(Date, "now").mockReturnValue(now);
-  const client = Object.assign(clientIdentity(), {
-    request: vi.fn().mockResolvedValue({
-      rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
-    }),
-  });
-  const promptError = resolveCodexPromptError(
-    {
-      message: "You've reached your usage limit.",
-      codexErrorInfo: "usageLimitExceeded",
+it.each(["prior turn", "before failure", "during account read"])(
+  "settles a streamed refusal using only the failed turn's Reserve notice: %s",
+  async (arrival) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const reserve = {
       rateLimits: {
-        rateLimits: {
-          limitId: "gpt-reserve",
-          primary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
-        },
+        limitId: "gpt-reserve",
+        primary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
       },
-    },
-    { model: "chat" },
-  );
-  expect(promptError).toMatchObject({ status: 429, code: undefined });
-  const settled = await refreshCodexUsageLimitPromptError({ client, promptError });
-  expect(settled?.rateLimitsForProfile?.value).toHaveProperty(
-    "rateLimits.rateLimitReachedType",
-    "workspace_owner_credits_depleted",
-  );
-  expect(settled?.promptError).toMatchObject({ status: 429, code: undefined });
-  expect(settled?.turnReserveBlocked).toBe(true);
-});
+    };
+    const identity = clientIdentity();
+    const client = Object.assign(identity, {
+      request: vi.fn(async () => {
+        if (arrival === "during account read") {
+          mergeCodexRateLimitsUpdate(identity, reserve);
+        }
+        return {
+          rateLimits: {
+            limitId: "codex",
+            rateLimitReachedType: "workspace_owner_credits_depleted",
+          },
+        };
+      }),
+    });
+    if (arrival === "prior turn") {
+      mergeCodexRateLimitsUpdate(client, reserve);
+    }
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    if (arrival === "before failure") {
+      mergeCodexRateLimitsUpdate(client, reserve);
+    }
+    const promptError = resolveCodexPromptError(
+      { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+      { model: "chat" },
+    );
+    expect(promptError).toMatchObject({ status: 429, code: undefined });
+    const settled = await refreshCodexUsageLimitPromptError({ client, promptError, checkpoint });
+    expect(settled?.rateLimitsForProfile?.value).toHaveProperty(
+      "rateLimits.rateLimitReachedType",
+      "workspace_owner_credits_depleted",
+    );
+    expect(settled?.promptError).toMatchObject({ status: 429, code: undefined });
+    expect(settled?.turnReserveBlocked).toBe(arrival === "before failure");
+  },
+);
 
 it("uses the complete read time when a newer capacity notice agrees", () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(100);
@@ -830,7 +846,8 @@ it.each([
     );
     expect(failure?.message).toContain("could not determine a reset time");
   } else {
-    expect(failure?.message).toContain("Next reset in 2 minutes");
+    expect(failure?.message).toContain("Wait at least 2 minutes; the full reset time is unknown");
+    expect(failure?.message).not.toContain("Next reset in");
   }
   expect(
     resolveCodexAccountUsageLimitResetAtMs(failure?.rateLimitsForProfile?.value, now),

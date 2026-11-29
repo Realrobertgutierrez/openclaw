@@ -108,20 +108,13 @@ type CodexUsageLimitErrorResult = {
 // `code` is Codex's typed rateLimitReachedType; the OpenAI provider classifies it.
 export class CodexUsageLimitPromptError extends Error {
   readonly status = 429;
-  readonly #rateLimits?: JsonValue;
 
   constructor(
     message: string,
     readonly nativeMessage?: string | null,
     readonly code?: string,
-    rateLimits?: JsonValue,
   ) {
     super(message);
-    this.#rateLimits = rateLimits;
-  }
-
-  get nativeRateLimits(): JsonValue | undefined {
-    return this.#rateLimits;
   }
 }
 
@@ -135,7 +128,6 @@ export function resolveCodexPromptError(
       usageLimitMessage,
       source.message,
       readCodexRateLimitReachedType(source.rateLimits),
-      source.rateLimits,
     );
   }
   // Native retry exhaustion is not a permanent model/configuration failure.
@@ -384,7 +376,6 @@ export async function refreshCodexUsageLimitPromptError(params: {
   }
   return refreshCodexUsageLimitError({
     ...params,
-    streamedRateLimits: params.promptError.nativeRateLimits,
     source: {
       // Refresh from the native cause, never from our already formatted guidance.
       message: params.promptError.nativeMessage,
@@ -397,7 +388,6 @@ export async function refreshCodexUsageLimitPromptError(params: {
 async function refreshCodexUsageLimitError(params: {
   client: CodexAppServerClient;
   source: CodexUsageLimitErrorSource;
-  streamedRateLimits?: JsonValue;
   checkpoint?: CodexTurnRateLimitCheckpoint;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -417,6 +407,10 @@ async function refreshCodexUsageLimitError(params: {
   if (params.source.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
   }
+  const initialReserve = readCodexTurnReserveNotification(cached, params.checkpoint);
+  // The read can overlap another native turn. Later notices can refine an
+  // existing Reserve refusal, but cannot attribute a different failure to it.
+  const reserveRefused = resolveCodexTurnReserveBlock([initialReserve, params.source.rateLimits]);
   // A Reserve reset can explain the failed request without settling account quota.
   const refreshed =
     initial &&
@@ -465,11 +459,13 @@ async function refreshCodexUsageLimitError(params: {
       ))
       ? { ...selected, minimumResetOnly: true as const }
       : selected;
-  const reserve = readCodexTurnReserveNotification(latest, params.checkpoint);
-  const turnReserveBlock = resolveCodexTurnReserveBlock([
-    reserve,
-    params.streamedRateLimits ?? params.source.rateLimits,
-  ]);
+  const turnReserveBlock = reserveRefused
+    ? resolveCodexTurnReserveBlock([
+        readCodexTurnReserveNotification(latest, params.checkpoint),
+        initialReserve,
+        params.source.rateLimits,
+      ])
+    : null;
   const message = formatCodexUsageLimitErrorMessage({
     ...params.source,
     rateLimits:
@@ -548,6 +544,31 @@ function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(timeoutMs: number | und
   return Math.max(100, Math.min(timeoutMs, CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS));
 }
 
+function readTurnOrdinaryLimitCode(
+  cached: ReturnType<typeof readRecentCodexRateLimitState>,
+  checkpoint: CodexTurnRateLimitCheckpoint | undefined,
+): string | undefined {
+  return checkpoint && (cached?.accountRefusalNoticeOrder ?? 0) > checkpoint.order
+    ? readCodexAccountSnapshot(cached?.value)?.rateLimitReachedType
+    : undefined;
+}
+
+/** Project only observations from this failed turn, never the display cache. */
+export function readCodexTurnRateLimits(
+  client: CodexAppServerClient,
+  checkpoint: CodexTurnRateLimitCheckpoint | undefined,
+): JsonValue | undefined {
+  const cached = readRecentCodexRateLimitState(client);
+  const reserve = readCodexTurnReserveNotification(cached, checkpoint);
+  if (reserve && resolveCodexTurnReserveBlock([reserve])) {
+    return { rateLimits: reserve };
+  }
+  const code = readTurnOrdinaryLimitCode(cached, checkpoint);
+  return code
+    ? { rateLimits: { limitId: "codex", rateLimitReachedType: code } }
+    : selectCodexTurnAccountObservation(cached, checkpoint)?.value;
+}
+
 function readCodexTurnStartUsageLimitErrorSource(
   client: CodexAppServerClient,
   error: unknown,
@@ -604,9 +625,7 @@ function readCodexTurnStartUsageLimitErrorSource(
       ? readCodexRateLimitReachedType(errorPayload.rateLimits)
       : reserveNotice
         ? reserveNotice.rateLimitReachedType
-        : beforeTurnStart && (cached?.accountRefusalNoticeOrder ?? 0) > beforeTurnStart.order
-          ? readCodexAccountSnapshot(cached?.value)?.rateLimitReachedType
-          : undefined;
+        : readTurnOrdinaryLimitCode(cached, beforeTurnStart);
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,

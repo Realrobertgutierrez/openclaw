@@ -348,14 +348,18 @@ it.each([
     resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, Date.now()),
   ).toBe(extended ? now + 300_000 : retained ? now + 120_000 : undefined);
   if (reserveBlocked && !untimedReserve) {
-    expect(settled?.message).toContain("Next reset in 8 seconds");
+    expect(settled?.message).toContain("Wait at least 8 seconds; the full reset time is unknown");
+    expect(settled?.message).not.toContain("Next reset in");
   } else {
     expect(settled?.message).not.toContain("Next reset in");
   }
   if (depletedCredits) {
     expect(settled?.turnReserveBlocked).toBe(reserveBlocked);
     expect(settled?.promptError).toHaveProperty("code", undefined);
-    expect(settled?.message).not.toMatch(/Wait at least|does not report an exhausted limit/);
+    expect(settled?.message).not.toContain("does not report an exhausted limit");
+    if (!reserveBlocked || untimedReserve) {
+      expect(settled?.message).not.toContain("Wait at least");
+    }
   }
   if (failedSparseNotice) {
     expect(settled?.message?.includes("Wait at least 2 minutes")).toBe(retained);

@@ -26,7 +26,7 @@ export type CodexAppServerEventProjectorOptions = {
   onResponseObserved?: (response: NonNullable<ReturnType<CodexUsageProjection["record"]>>) => void;
   onNativePlanUpdate?: (update: CodexNativePlan) => void | Promise<void>;
   prepareNativeMcpAppResultDetails?: (item: CodexThreadItem) => Promise<unknown>;
-  readRecentRateLimits?: () => JsonValue | undefined;
+  readTurnRateLimits?: () => JsonValue | undefined;
   runAbortSignal?: AbortSignal;
   remoteWorkspaceRoot?: string;
   readRemoteWorkspaceFile?: RemoteWorkspaceFileReader;

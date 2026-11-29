@@ -307,6 +307,26 @@ describe("markAuthProfileBlockedUntil", () => {
     expect(inCooldown(store, now + 60_000, [model, sibling])).toEqual([true, false]);
   });
 
+  it("keeps a measured ordinary Codex deadline after a newer inference success", async () => {
+    const lastSuccessAt = now - 1_000;
+    const store = codexStore({ lastSuccessAt });
+    mockLockedUpdateForStore(store);
+    await atTime(now, () =>
+      markAuthProfileBlockedUntil({
+        store,
+        profileId: codexId,
+        source: "codex_rate_limits",
+        observedAt: now - 2_000,
+        blockedUntil: now + 60_000,
+      }),
+    );
+    expect(store.usageStats?.[codexId]).toMatchObject({
+      blockedUntil: now + 60_000,
+      blockedSource: "codex_rate_limits",
+      lastSuccessAt,
+    });
+  });
+
   it.each([false, true])("settles quota with a saved credential (API key: %s)", async (apiKey) => {
     const blockedUntil = now + 60_000;
     const store = codexStore({

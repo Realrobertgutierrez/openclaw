@@ -2,6 +2,7 @@ import path from "node:path";
 import { AgentHarnessModelRequestPolicyError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   loadAuthProfileStoreWithoutExternalProfilesAsync,
+  markAuthProfileBlockedUntil,
   saveAuthProfileStore,
 } from "openclaw/plugin-sdk/agent-runtime";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
@@ -399,14 +400,14 @@ export function registerCodexUsageLimitTests() {
           });
           throwUsageError({ rateLimits: exhaustedLimit(now + 710, "gpt-reserve") });
         }
-        if (method === "account/rateLimits/read") {
-          return { ordinaryUsageAllowed: true, rateLimits: ordinary };
-        }
-        return undefined;
+        return method === "account/rateLimits/read"
+          ? { ordinaryUsageAllowed: true, rateLimits: ordinary }
+          : undefined;
       });
       const params = createUsageParams("startup-inline-reserve");
-      const error = expectResetError(await runCodexAppServerAttempt(params));
-      expect(error.message).toContain("Next reset in 12 minutes");
+      const error = expectUsageLimitPromptError(await runCodexAppServerAttempt(params));
+      expect(error.message).toContain("Wait at least 12 minutes; the full reset time is unknown");
+      expect(error.message).not.toContain("Next reset in");
       expect(error.message).toContain(usageError.message);
       expectRateRead(harness, true);
       expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
@@ -422,6 +423,7 @@ export function registerCodexUsageLimitTests() {
             rateLimits: {
               limitName: "gpt-reserve",
               primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: resetsAt + 600 },
+              secondary: { usedPercent: 35 },
             },
           },
         };
@@ -447,7 +449,7 @@ export function registerCodexUsageLimitTests() {
         }
         const error = expectResetError(await run);
         expectRateRead(harness, true);
-        expect(error.message).toContain("Next reset in 2 minutes");
+        expect(error.message).toContain("Next reset in 12 minutes");
         const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
         expect(persisted.usageStats?.["openai:work"]).toMatchObject({
           blockedUntil: resetsAt * 1000,
@@ -485,7 +487,7 @@ export function registerCodexUsageLimitTests() {
         const { message } = expectUsageLimitPromptError(await run);
         expectRateRead(harness, true);
         if (reserve) {
-          expect(message).toContain("Next reset in 2 minutes");
+          expect(message).toContain("Wait at least 2 minutes; the full reset time is unknown");
         } else {
           expect(message).toContain("current account usage does not report an exhausted limit");
           expect(message).not.toContain("Next reset in");
@@ -610,7 +612,7 @@ export function registerCodexUsageLimitTests() {
       "streamed supplemental update",
       "streamed refresh",
     ] as const)(
-      "keeps a newer persisted sibling success over exhausted quota during a %s",
+      "keeps newer confirmed ordinary capacity over exhausted quota during a %s",
       async (phase) => {
         const startup = phase === "startup hook" || phase === "delayed startup reply";
         const resetsAt = Math.ceil(Date.now() / 1000) + 120;
@@ -618,28 +620,27 @@ export function registerCodexUsageLimitTests() {
         saveAuthProfileStore(params.authProfileStore, params.agentDir);
         const profileId = "openai:work";
         const clock = vi.spyOn(Date, "now");
-        const commitSiblingSuccess = async () => {
+        const commitOrdinaryCapacity = async () => {
           const at = Date.now() + 1_000;
           clock.mockReturnValue(at);
-          await updateAuthProfileStoreWithLock({
+          await markAuthProfileBlockedUntil({
+            store: params.authProfileStore,
             agentDir: params.agentDir,
             profileId,
-            updater: (store) => {
-              store.usageStats ??= {};
-              store.usageStats[profileId] = { lastUsed: at, lastSuccessAt: at };
-              return true;
-            },
+            blockedUntil: null,
+            source: "codex_rate_limits",
+            observedAt: at,
           });
           return at;
         };
-        let successAt: number | undefined;
+        let capacityAt: number | undefined;
         if (phase === "startup hook") {
           initializeGlobalHookRunner(
             createMockPluginRegistry([
               {
                 hookName: "agent_end",
                 handler: async () => {
-                  successAt = await commitSiblingSuccess();
+                  capacityAt = await commitOrdinaryCapacity();
                 },
               },
             ]),
@@ -649,7 +650,7 @@ export function registerCodexUsageLimitTests() {
           if (method === "turn/start" && startup) {
             const exhausted = rateLimitsUpdated(resetsAt, 20).params;
             if (phase === "delayed startup reply") {
-              successAt = await commitSiblingSuccess();
+              capacityAt = await commitOrdinaryCapacity();
             }
             throw Object.assign(new Error(usageError.message), {
               data: { ...usageError, rateLimits: exhausted },
@@ -657,7 +658,7 @@ export function registerCodexUsageLimitTests() {
           }
           if (method === "account/rateLimits/read" && phase === "streamed refresh") {
             const exhausted = rateLimitsUpdated(resetsAt, 20).params;
-            successAt = await commitSiblingSuccess();
+            capacityAt = await commitOrdinaryCapacity();
             return exhausted;
           }
           return undefined;
@@ -668,7 +669,7 @@ export function registerCodexUsageLimitTests() {
             await waitForRequest(harness, run, "turn/start");
             if (phase === "streamed supplemental update") {
               await harness.notify(rateLimitsUpdated(resetsAt, 20));
-              successAt = await commitSiblingSuccess();
+              capacityAt = await commitOrdinaryCapacity();
               await harness.notify({
                 method: "account/rateLimits/updated",
                 params: { rateLimits: exhaustedLimit(resetsAt + 60, "codex_other") },
@@ -680,11 +681,10 @@ export function registerCodexUsageLimitTests() {
           }
           expectResetError(await run);
           expectRateRead(harness, phase === "streamed refresh");
-          expect(successAt).toBeTypeOf("number");
+          expect(capacityAt).toBeTypeOf("number");
           const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
           expect(persisted.usageStats?.[profileId]).toEqual({
-            lastUsed: successAt,
-            lastSuccessAt: successAt,
+            lastAccountQuotaAt: capacityAt,
           });
         } finally {
           clock.mockRestore();

@@ -645,9 +645,7 @@ export function selectSnapshotBlockingReset(
   const windows = readWindowEntries(snapshot);
   if (
     authority !== "lower-bound" &&
-    ((isReserveSnapshot(snapshot) &&
-      snapshot.rateLimitReachedType &&
-      windows.length < LIMIT_WINDOW_KEYS.length) ||
+    ((isReserveSnapshot(snapshot) && windows.length < LIMIT_WINDOW_KEYS.length) ||
       ((isCodexLimitSnapshot(snapshot) || isReserveSnapshot(snapshot)) &&
         windows.some(({ window }) => !isMeasuredRateLimitWindow(window, nowMs))))
   ) {

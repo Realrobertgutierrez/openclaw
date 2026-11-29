@@ -144,7 +144,8 @@ describe("formatCodexUsageLimitErrorMessage", () => {
       nowMs,
       turnReserveBlock: resolveCodexTurnReserveBlock([reserve]),
     });
-    expect(timed).toContain("Next reset in 9 seconds");
+    expect(timed).toContain("Wait at least 9 seconds; the full reset time is unknown");
+    expect(timed).not.toContain("Next reset in");
     expect(timed).not.toContain("5 minutes");
     const untimed = usageError({
       rateLimits,

@@ -666,14 +666,14 @@ describe("CodexAppServerEventProjector terminal errors", () => {
   });
 
   it.each([false, true])(
-    "preserves usage-limit reset details (recent snapshot: %s)",
+    "preserves usage-limit reset details (failed-turn snapshot: %s)",
     async (recent) => {
       const resetsAt = Math.ceil(Date.now() / 1000) + 120;
       const projector = await createProjector(
         undefined,
         recent
           ? {
-              readRecentRateLimits: () => rateLimitsUpdated(resetsAt).params,
+              readTurnRateLimits: () => rateLimitsUpdated(resetsAt).params,
             }
           : undefined,
       );
@@ -709,7 +709,7 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       rateLimitReachedType: "workspace_owner_credits_depleted",
     };
     const projector = await createProjector(undefined, {
-      readRecentRateLimits: () => ({ rateLimits: premium }),
+      readTurnRateLimits: () => ({ rateLimits: premium }),
     });
     await fail(
       projector,

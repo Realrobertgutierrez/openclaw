@@ -299,9 +299,14 @@ export function reduceAuthProfileQuota(params: {
 }): ProfileUsageStats | undefined {
   const { existing, blockedUntil, source, modelId, observedAt, reportedAt, now } = params;
   const key = modelId ? modelCooldownKey(modelId) : "";
+  // Codex's successful turns can spend Reserve, so only observed ordinary
+  // quota can supersede a separate ordinary account read.
   const latest = key
     ? readModelSuccessAt(existing, key)
-    : Math.max(existing.lastSuccessAt ?? 0, existing.lastAccountQuotaAt ?? 0);
+    : Math.max(
+        source === "codex_rate_limits" ? 0 : (existing.lastSuccessAt ?? 0),
+        existing.lastAccountQuotaAt ?? 0,
+      );
   if (latest > observedAt) {
     return undefined;
   }
