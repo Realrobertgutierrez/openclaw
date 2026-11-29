@@ -8,6 +8,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
+import { markAuthProfileSuccess } from "./auth-profiles/profiles.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
 import {
   readPersistedAuthProfileStateRaw,
@@ -302,6 +303,38 @@ it("resets stale billing backoff and preserves its deadline on retry", async () 
   await fail();
   expect(auth.store.usageStats?.[profileId]?.disabledUntil).toBe(deadline);
   expect(loadStore(auth.agentDir).usageStats?.[profileId]?.disabledUntil).toBe(deadline);
+});
+
+it("keeps confirmed ordinary billing after a successful turn and avoids duplicate failure bookkeeping", async () => {
+  const auth = fixture();
+  const observedAt = Date.now();
+  const profile = { ...auth, profileId };
+  await blockUntil({
+    ...profile,
+    source: "codex_rate_limits",
+    accountBillingDepleted: true,
+    observedAt,
+  });
+  const promptError = new Error("Native account quota refusal");
+  recordNativeRateLimitFailure(promptError, { kind: "account", reason: "billing" });
+  await markFailure({ ...profile, reason: "billing", promptError });
+  clearRuntimeAuthProfileStoreSnapshots();
+  const store = loadStore(auth.agentDir);
+  const failure = store.usageStats?.[profileId];
+  expect(failure).toMatchObject({ disabledReason: "billing", failureCounts: { billing: 1 } });
+  assert(failure?.disabledUntil !== undefined);
+  expect(failure.blockedUntil).toBeUndefined();
+
+  await markAuthProfileSuccess({ ...profile, store, provider: "anthropic", modelId: "chat" });
+  clearRuntimeAuthProfileStoreSnapshots();
+  const settled = loadStore(auth.agentDir);
+  expect(settled.usageStats?.[profileId]).toMatchObject({
+    disabledReason: "billing",
+    disabledUntil: failure.disabledUntil,
+    lastSuccessAt: expect.any(Number),
+  });
+  expect(isProfileInCooldown(settled, profileId, failure.disabledUntil - 1, "sibling")).toBe(true);
+  expect(isProfileInCooldown(settled, profileId, failure.disabledUntil, "sibling")).toBe(false);
 });
 
 describe("provider-driven rate-limit cooldowns", () => {

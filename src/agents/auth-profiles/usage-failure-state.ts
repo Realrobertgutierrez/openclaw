@@ -162,6 +162,9 @@ export function computeNextProfileUsageStats(params: {
       : recomputedUntil;
   if (disabledFailureReason) {
     updatedStats.disabledReason = disabledFailureReason;
+    if (disabledFailureReason !== "billing" || updatedStats.disabledUntil !== existingUntil) {
+      updatedStats.disabledSource = undefined;
+    }
   } else {
     updatedStats.cooldownReason = params.reason;
     updatedStats.cooldownClassification = undefined;

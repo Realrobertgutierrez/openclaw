@@ -78,6 +78,9 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   );
   setStat("disabledUntil", asFiniteNumber(raw.disabledUntil));
   setStat("disabledReason", normalizeEnumValue(raw.disabledReason, AUTH_PROFILE_FAILURE_REASONS));
+  if (stats.disabledReason === "billing") {
+    setStat("disabledSource", normalizeEnumValue(raw.disabledSource, AUTH_BLOCKED_SOURCES));
+  }
   setStat("errorCount", asFiniteNumber(raw.errorCount));
   setStat("failureCounts", normalizeFailureCounts(raw.failureCounts));
   setStat("lastFailureAt", asFiniteNumber(raw.lastFailureAt));

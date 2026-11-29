@@ -286,10 +286,11 @@ function reconcileAccountQuota(
   };
 }
 
-/** Apply a provider-timed quota result to the current credential usage row. */
+/** Apply native account or timed model quota evidence to the current usage row. */
 export function reduceAuthProfileQuota(params: {
   existing: ProfileUsageStats;
-  blockedUntil: number | null;
+  /** Undefined is a directly confirmed billing denial with no provider deadline. */
+  blockedUntil: number | null | undefined;
   source: AuthProfileBlockedSource;
   modelId?: string;
   observedAt: number;
@@ -309,6 +310,13 @@ export function reduceAuthProfileQuota(params: {
       );
   if (latest > observedAt) {
     return undefined;
+  }
+  if (blockedUntil === undefined) {
+    return {
+      ...computeNextProfileUsageStats({ existing, now, observedAt, reason: "billing" }),
+      disabledSource: source,
+      lastAccountQuotaAt: observedAt,
+    };
   }
   if (
     !key &&

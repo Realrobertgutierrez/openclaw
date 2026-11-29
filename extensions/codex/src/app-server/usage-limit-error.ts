@@ -277,30 +277,35 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   // Ordinary quota can update a saved profile without explaining a separate Reserve failure.
   // Carry the retry disposition even for a native-owned account with no profile to update.
   if (!turnReserveBlocked && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
-    // A direct account read can establish billing independently of the turn's code.
-    const untyped =
-      promptError instanceof CodexUsageLimitPromptError && promptError.code === undefined;
     recordNativeRateLimitFailure(promptError, {
       kind: "account",
-      ...(confirmedCreditDepletion && untyped ? { reason: "billing" } : {}),
+      ...(confirmedCreditDepletion ? { reason: "billing" } : {}),
     });
   }
   const authProfileId = params.authProfileId?.trim();
-  if (blockedUntil === undefined || !authProfileId || !params.params.authProfileStore) {
+  if (
+    (blockedUntil === undefined && !confirmedCreditDepletion) ||
+    !authProfileId ||
+    !params.params.authProfileStore
+  ) {
     return;
   }
   try {
     await markAuthProfileBlockedUntil({
       store: params.params.authProfileStore,
       profileId: authProfileId,
-      blockedUntil,
       source: "codex_rate_limits",
+      ...(blockedUntil === undefined
+        ? { accountBillingDepleted: true }
+        : {
+            blockedUntil,
+            partialAccountQuota:
+              (typeof blockedUntil === "number" && settledReset === undefined) ||
+              !hasCompleteAccountCoverage(observation),
+          }),
       observedAt: observation.observedAt,
       agentDir: params.params.agentDir,
       runId: params.params.runId,
-      partialAccountQuota:
-        (typeof blockedUntil === "number" && settledReset === undefined) ||
-        !hasCompleteAccountCoverage(observation),
     });
   } catch (error) {
     embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {

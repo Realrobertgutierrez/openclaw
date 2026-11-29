@@ -142,6 +142,8 @@ export type ProfileUsageStats = {
   modelCooldowns?: Record<string, ModelCooldown>;
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
+  /** Ordinary billing verified by a native account read, independent of turn success. */
+  disabledSource?: AuthProfileBlockedSource;
   /** Counts only locally timed failures; provider timing alone bounds rate limits. */
   errorCount?: number;
   failureCounts?: Partial<Record<Exclude<AuthProfileFailureReason, "rate_limit">, number>>;

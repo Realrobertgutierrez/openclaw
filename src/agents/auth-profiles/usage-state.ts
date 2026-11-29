@@ -35,7 +35,7 @@ export const AUTH_PROFILE_FAILURE_REASONS: ReadonlySet<AuthProfileFailureReason>
 const [blockedFields, cooldownFields, disabledFields] = [
   ["blockedUntil", "blockedReason", "blockedSource", "blockedModel", "blockedScope"],
   ["cooldownUntil", "cooldownReason", "cooldownClassification", "cooldownModel"],
-  ["disabledUntil", "disabledReason"],
+  ["disabledUntil", "disabledReason", "disabledSource"],
 ] as const;
 const expiryWindows = [cooldownFields, blockedFields, disabledFields];
 const clearedWindows = Object.fromEntries(
@@ -64,6 +64,11 @@ export function resetAuthProfileFailureState(
     (existing.blockedUntil ?? 0) > settledAt &&
     (existing.blockedSource === "codex_rate_limits" ||
       (existing.lastAccountQuotaAt ?? 0) > succeededAt);
+  const keepAccountBilling =
+    succeededAt !== undefined &&
+    (existing.disabledUntil ?? 0) > settledAt &&
+    existing.disabledReason === "billing" &&
+    existing.disabledSource === "codex_rate_limits";
   const modelCooldowns =
     successfulModel === undefined
       ? undefined
@@ -92,6 +97,13 @@ export function resetAuthProfileFailureState(
         }
       : {}),
     failureCounts: undefined,
+    ...(keepAccountBilling
+      ? {
+          disabledUntil: existing.disabledUntil,
+          disabledReason: existing.disabledReason,
+          disabledSource: existing.disabledSource,
+        }
+      : {}),
     modelCooldowns,
     lastRateLimitAt: keepAccountBlock ? existing.lastRateLimitAt : undefined,
     // A sibling model succeeding does not replenish this model's quota.

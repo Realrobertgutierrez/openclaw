@@ -593,10 +593,12 @@ export async function markAuthProfileFailure(params: {
   const observedAt = params.observedAt ?? Date.now();
   const { store, profileId, reason, agentDir, modelId } = params;
   const profile = store.profiles[profileId];
+  const nativeLimit = readNativeRateLimitFailure(params.promptError);
   if (
     !profile ||
     profile.setup?.replacement ||
-    (reason === "rate_limit" && readNativeRateLimitFailure(params.promptError) !== undefined) ||
+    (reason === "rate_limit" && nativeLimit !== undefined) ||
+    (reason === "billing" && nativeLimit?.kind === "account" && nativeLimit.reason === "billing") ||
     isRetiredLocalCooldownReason(reason) ||
     isAuthCooldownBypassedForProvider(profile.provider, reason)
   ) {
@@ -650,30 +652,46 @@ export async function markAuthProfileFailure(params: {
   }
 }
 
-/** Persists observed native quota timing or clears a confirmed account hold. */
-export async function markAuthProfileBlockedUntil(params: {
-  store: AuthProfileStore;
-  profileId: string;
-  /** Null confirms account capacity. */
-  blockedUntil: number | null;
-  source: AuthProfileBlockedSource;
-  /** Untimestamped reports can only extend an active hold. */
-  observedAt?: number;
-  agentDir?: string;
-  runId?: string;
-  /** Supply only when the provider identifies this quota as belonging to the model. */
-  modelId?: string;
-  /** Partial account evidence can establish or extend, but cannot relax an account hold. */
-  partialAccountQuota?: boolean;
-}): Promise<void> {
-  const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
+/** Settles observed native account capacity, timed quota, or confirmed billing depletion. */
+export async function markAuthProfileBlockedUntil(
+  params: {
+    store: AuthProfileStore;
+    profileId: string;
+    agentDir?: string;
+    runId?: string;
+  } & (
+    | {
+        /** Null confirms account capacity. */
+        blockedUntil: number | null;
+        source: AuthProfileBlockedSource;
+        /** Untimestamped reports can only extend an active hold. */
+        observedAt?: number;
+        /** Supply only when the provider identifies this quota as belonging to the model. */
+        modelId?: string;
+        /** Partial account evidence can establish or extend, but cannot relax an account hold. */
+        partialAccountQuota?: boolean;
+        accountBillingDepleted?: never;
+      }
+    | {
+        /** A directly confirmed balance denial has no provider reset. */
+        accountBillingDepleted: true;
+        source: "codex_rate_limits";
+        observedAt: number;
+        blockedUntil?: never;
+        modelId?: never;
+        partialAccountQuota?: never;
+      }
+  ),
+): Promise<void> {
+  const { store, profileId, blockedUntil, agentDir, modelId, source, accountBillingDepleted } =
+    params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
   const observedProfile = store.profiles[profileId];
   if (
     !observedProfile ||
     observedAt === undefined ||
     (blockedUntil === null && (params.observedAt === undefined || modelId)) ||
-    (blockedUntil !== null && !isFutureDateTimestampMs(blockedUntil))
+    (!accountBillingDepleted && blockedUntil !== null && !isFutureDateTimestampMs(blockedUntil))
   ) {
     return;
   }
@@ -684,14 +702,14 @@ export async function markAuthProfileBlockedUntil(params: {
     agentDir,
     updater: (freshStore) => {
       const profileLocal = freshStore.profiles[profileId];
+      const now = asDateTimestampMs(Date.now());
       if (
         !profileLocal ||
-        (checkCredential && !isSameQuotaCredential(observedProfile, profileLocal))
+        (accountBillingDepleted && profileLocal.setup?.replacement) ||
+        (checkCredential && !isSameQuotaCredential(observedProfile, profileLocal)) ||
+        now === undefined ||
+        (typeof blockedUntil === "number" && blockedUntil <= now)
       ) {
-        return false;
-      }
-      const now = asDateTimestampMs(Date.now());
-      if (now === undefined || (blockedUntil !== null && blockedUntil <= now)) {
         return false;
       }
       const nextStats = reduceAuthProfileQuota({
