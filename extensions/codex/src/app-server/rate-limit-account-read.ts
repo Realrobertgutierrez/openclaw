@@ -1,0 +1,69 @@
+import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { CODEX_CONTROL_METHODS } from "./capabilities.js";
+import type { CodexAppServerClient } from "./client.js";
+import type { JsonValue } from "./protocol.js";
+import {
+  acceptCodexBillingEvidence,
+  type CodexAccountBillingObservation,
+} from "./rate-limit-billing.js";
+import {
+  captureCodexRateLimitCheckpoint,
+  rememberCodexRateLimitsRead,
+  type CodexRateLimitObservation,
+  type CodexTurnRateLimitCheckpoint,
+} from "./rate-limit-cache.js";
+import { collectCodexRateLimitSnapshots, isReserveSnapshot } from "./rate-limits.js";
+
+const CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS = 5_000;
+
+export async function readCodexUsageLimitAccountEvidence(
+  params: { client: CodexAppServerClient; timeoutMs?: number; signal?: AbortSignal },
+  ceilingMs = CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS,
+): Promise<
+  | {
+      observation?: CodexRateLimitObservation;
+      billing?: CodexAccountBillingObservation;
+      reserveRecovery?: { checkpoint: CodexTurnRateLimitCheckpoint; value: JsonValue };
+    }
+  | undefined
+> {
+  if (params.signal?.aborted) {
+    return undefined;
+  }
+  // The backend can sample quota before the app-server's reply arrives.
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  try {
+    const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
+      timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs, ceilingMs),
+      signal: params.signal,
+    });
+    const observation = rememberCodexRateLimitsRead(params.client, rateLimits, checkpoint);
+    const reserve = collectCodexRateLimitSnapshots(rateLimits).find(isReserveSnapshot);
+    // Only a complete healthy response can remove the already attributed Reserve wait.
+    const recovered =
+      !reserve?.rateLimitReachedType &&
+      (reserve?.primary?.usedPercent ?? 100) < 100 &&
+      (reserve?.secondary?.usedPercent ?? 100) < 100;
+    return {
+      observation,
+      billing: acceptCodexBillingEvidence(params.client, rateLimits, checkpoint),
+      reserveRecovery: recovered ? { checkpoint, value: rateLimits } : undefined,
+    };
+  } catch (error) {
+    embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {
+      error: formatErrorMessage(error),
+    });
+    return params.signal?.aborted
+      ? undefined
+      : { observation: rememberCodexRateLimitsRead(params.client, undefined, checkpoint) };
+  }
+}
+
+function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(
+  timeoutMs: number | undefined,
+  ceilingMs: number,
+): number {
+  return timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0
+    ? ceilingMs
+    : Math.max(100, Math.min(timeoutMs, ceilingMs));
+}

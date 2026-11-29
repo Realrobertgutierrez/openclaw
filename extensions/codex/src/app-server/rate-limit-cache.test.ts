@@ -866,40 +866,60 @@ it.each([
   ).toBeUndefined();
 });
 
+const healthyReserve = { primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } };
 it.each([
-  ["metadata only", {}, true],
-  ["one healthy meter", { primary: { usedPercent: 20 }, secondary: null }, true],
-  ["both meters healthy", { primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } }, false],
-] as const)("settles a typed Reserve refusal after %s", async (_label, update, stillBlocked) => {
-  const now = 1_900_000_000_000;
-  vi.spyOn(Date, "now").mockReturnValue(now);
-  const reset = now + 120_000;
-  const client = Object.assign(clientIdentity(), {
-    request: vi.fn().mockResolvedValue({
-      rateLimits: {
-        limitId: "codex",
-        primary: { usedPercent: 100, resetsAt: reset / 1_000 },
-        secondary: { usedPercent: 35 },
-      },
-    }),
-  });
-  const checkpoint = captureCodexRateLimitCheckpoint();
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
-  });
-  const promptError = streamedQuotaFailure(client, checkpoint);
-  mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "gpt-reserve", ...update } });
-  const result = await refreshCodexUsageLimitPromptError({
-    client,
-    checkpoint,
-    promptError,
-  });
-  expect(result?.reserveRefusal).toBe(stillBlocked ? "blocked" : "recovered");
-  expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
-    reset,
-  );
-  expect(result?.promptError).toMatchObject({ status: 429, code: "rate_limit_reached" });
-});
+  ["metadata only", {}, true, "notice"],
+  ["one healthy meter", { primary: { usedPercent: 20 }, secondary: null }, true, "notice"],
+  ["both meters healthy", healthyReserve, false, "notice"],
+  ["one healthy meter in read", { primary: { usedPercent: 20 } }, true, "read"],
+  ["both meters healthy in read", healthyReserve, false, "read"],
+  ["a newer refusal than the healthy read", healthyReserve, true, "stale-read"],
+] as const)(
+  "settles a typed Reserve refusal after %s",
+  async (_label, update, stillBlocked, lane) => {
+    const now = 1_900_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const reset = now + 120_000;
+    const client = Object.assign(clientIdentity(), {
+      request: vi.fn(async () => {
+        if (lane === "stale-read") {
+          mergeCodexRateLimitsUpdate(client, {
+            rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
+          });
+        }
+        const ordinary = {
+          limitId: "codex",
+          primary: { usedPercent: 100, resetsAt: reset / 1_000 },
+          secondary: { usedPercent: 35 },
+        };
+        return {
+          rateLimits: ordinary,
+          ...(lane !== "notice" && {
+            rateLimitsByLimitId: { codex: ordinary, "gpt-reserve": update },
+          }),
+        };
+      }),
+    });
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
+    });
+    const promptError = streamedQuotaFailure(client, checkpoint);
+    if (lane === "notice") {
+      mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "gpt-reserve", ...update } });
+    }
+    const result = await refreshCodexUsageLimitPromptError({
+      client,
+      checkpoint,
+      promptError,
+    });
+    expect(result?.reserveRefusal).toBe(stillBlocked ? "blocked" : "recovered");
+    expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
+      reset,
+    );
+    expect(result?.promptError).toMatchObject({ status: 429, code: "rate_limit_reached" });
+  },
+);
 
 it("keeps read availability across supplemental updates, but not a newer ordinary observation", () => {
   const client = clientIdentity();

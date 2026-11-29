@@ -10,17 +10,13 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexAppServerAuthHandoff } from "./auth-types.js";
-import { CODEX_CONTROL_METHODS } from "./capabilities.js";
 import { readCodexAppServerAuthHandoff } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
+import { readCodexUsageLimitAccountEvidence } from "./rate-limit-account-read.js";
+import type { CodexAccountBillingObservation } from "./rate-limit-billing.js";
 import {
-  acceptCodexBillingEvidence,
-  type CodexAccountBillingObservation,
-} from "./rate-limit-billing.js";
-import {
-  captureCodexRateLimitCheckpoint,
   confirmsMeasuredCodexAccountCapacity,
   isUntimedCodexAccountRead,
   projectCodexAccountWindows,
@@ -29,7 +25,6 @@ import {
   reconcileCodexAccountObservation,
   rememberCodexInlineAccountObservation,
   rememberCodexSpendControl,
-  rememberCodexRateLimitsRead,
   selectCodexTurnAccountObservation,
   type CodexRateLimitObservation,
   type CodexTurnRateLimitCheckpoint,
@@ -96,7 +91,6 @@ function formatCodexUpdateInstruction(facts: CodexRuntimeUpdateFacts): string {
   }
 }
 
-const CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS = 5_000;
 const CODEX_SETTLED_QUOTA_BILLING_PROBE_TIMEOUT_MS = 250;
 
 type CodexUsageLimitErrorSource = {
@@ -443,7 +437,7 @@ async function refreshCodexUsageLimitError(params: {
     hasExactAccountDeadline &&
     !reserveRefused &&
     !isUntimedCodexRateLimitCause(params.source.nativeRateLimitReachedType);
-  const accountRead = await readCodexRateLimitsFromAppServerForUsageLimitError(
+  const accountRead = await readCodexUsageLimitAccountEvidence(
     params,
     settledOrdinaryQuota ? CODEX_SETTLED_QUOTA_BILLING_PROBE_TIMEOUT_MS : undefined,
   );
@@ -494,11 +488,17 @@ async function refreshCodexUsageLimitError(params: {
       : selected;
   const reserveCheckpoint =
     (inlineReserveRefusal ? params.source.turnStartReceipt : undefined) ?? params.checkpoint;
+  const recovery = accountRead?.reserveRecovery;
   const turnReserveBlock =
     reserveRefused && !params.turnRoute?.overlappedNativeTurn
       ? resolveCodexTurnReserveBlock(
-          [readCodexTurnReserveNotification(latest, reserveCheckpoint), ...initialReserve],
-          (latest?.reserveRecoveryOrder ?? 0) > (reserveCheckpoint?.order ?? Infinity),
+          [
+            readCodexTurnReserveNotification(latest, recovery?.checkpoint ?? reserveCheckpoint),
+            recovery?.value,
+            ...initialReserve,
+          ],
+          recovery !== undefined ||
+            (latest?.reserveRecoveryOrder ?? 0) > (reserveCheckpoint?.order ?? Infinity),
         )
       : reserveRefused;
   const reserveRefusal = reserveRefused ? (turnReserveBlock ? "blocked" : "recovered") : undefined;
@@ -548,50 +548,6 @@ async function refreshCodexUsageLimitError(params: {
         }
       : undefined,
   };
-}
-
-async function readCodexRateLimitsFromAppServerForUsageLimitError(
-  params: { client: CodexAppServerClient; timeoutMs?: number; signal?: AbortSignal },
-  ceilingMs = CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS,
-): Promise<
-  | {
-      observation?: CodexRateLimitObservation;
-      billing?: CodexAccountBillingObservation;
-    }
-  | undefined
-> {
-  if (params.signal?.aborted) {
-    return undefined;
-  }
-  // The backend can sample quota before the app-server's reply arrives.
-  const checkpoint = captureCodexRateLimitCheckpoint();
-  try {
-    const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
-      timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs, ceilingMs),
-      signal: params.signal,
-    });
-    const observation = rememberCodexRateLimitsRead(params.client, rateLimits, checkpoint);
-    return {
-      observation,
-      billing: acceptCodexBillingEvidence(params.client, rateLimits, checkpoint),
-    };
-  } catch (error) {
-    embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {
-      error: formatErrorMessage(error),
-    });
-    return params.signal?.aborted
-      ? undefined
-      : { observation: rememberCodexRateLimitsRead(params.client, undefined, checkpoint) };
-  }
-}
-
-function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(
-  timeoutMs: number | undefined,
-  ceilingMs: number,
-): number {
-  return timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0
-    ? ceilingMs
-    : Math.max(100, Math.min(timeoutMs, ceilingMs));
 }
 
 function readTurnQuotaNotice(

@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthProfileStore } from "./auth-profile.js";
 import { CodexAppServerClient } from "./client.js";
-import { readRecentCodexRateLimitState, rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
+import { rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
 import { readCodexAppServerUsage } from "./request.js";
 import {
   createInitializingClientHarness,
@@ -23,6 +23,8 @@ export function registerSharedClientUsageTests() {
     ["stale", 60_000, 60_000],
     ["fresh billing over stale meters", 60_000, 60_000],
     ["fresh billing and Reserve over stale meters", 60_000, 60_000],
+    ["Reserve without measured ordinary quota", 0, 60_000],
+    ["credits and Reserve without measured ordinary quota", 0, 60_000],
     ["disabled", 0, 0],
     ["account", 0, 60_000],
     ["profile", 0, 60_000],
@@ -80,15 +82,21 @@ export function registerSharedClientUsageTests() {
       const observed = new Promise<void>((resolve) => {
         live.client.addNotificationHandler(() => resolve());
       });
+      const reserveOnly = scenario.endsWith("without measured ordinary quota");
       live.send({
         method: "account/rateLimits/updated",
-        params: { rateLimits: { primary: { usedPercent: 25 } } },
+        params: {
+          rateLimits: {
+            limitId: reserveOnly ? "gpt-reserve" : "codex",
+            primary: { usedPercent: 25 },
+          },
+        },
       });
       await observed;
       now.mockReturnValue(100_000 + age);
       const freshReserve = scenario === "fresh billing and Reserve over stale meters";
       const freshBilling = scenario === "fresh billing over stale meters" || freshReserve;
-      if (freshBilling) {
+      if (freshBilling || scenario === "credits and Reserve without measured ordinary quota") {
         rememberCodexRateLimitsRead(live.client, {
           ordinaryUsageAllowed: true,
           rateLimits: { limitId: "codex", credits: { hasCredits: true, balance: "8" } },
@@ -96,9 +104,6 @@ export function registerSharedClientUsageTests() {
             rateLimitsByLimitId: { "gpt-reserve": { primary: { usedPercent: 40 } } },
           }),
         });
-        expect(
-          readRecentCodexRateLimitState(live.client, cacheTtlMs, "ordinary-meters"),
-        ).toBeUndefined();
       }
       if (scenario === "account") {
         credential.accountId = "another-account";

@@ -545,7 +545,7 @@ export function resolveCodexRateLimitId(
     : id;
 }
 
-function isReserveSnapshot(snapshot: RateLimitSnapshot): boolean {
+export function isReserveSnapshot(snapshot: RateLimitSnapshot): boolean {
   return resolveCodexRateLimitId(snapshot) === CODEX_RESERVE_ROUTE;
 }
 

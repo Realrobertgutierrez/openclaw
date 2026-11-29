@@ -9,6 +9,7 @@ import {
   resolveCodexAppServerRuntimeOptions,
 } from "./config-runtime.js";
 import { readRecentCodexRateLimitState } from "./rate-limit-cache.js";
+import { readCodexAccountWindows } from "./rate-limits.js";
 import { createSharedCodexAppServerClientKeyResolver } from "./shared-client-key.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
 import {
@@ -95,8 +96,12 @@ export async function readSharedCodexAppServerUsage(
     return undefined;
   }
   const rateLimits = readRecentCodexRateLimitState(client, maxAgeMs, "ordinary-meters")?.value;
+  if (
+    rateLimits === undefined ||
+    !readCodexAccountWindows(rateLimits).some(({ window }) => window.usedPercent !== undefined)
+  ) {
+    return undefined;
+  }
   const accountEmail = store.profiles[profileId]?.email;
-  return rateLimits === undefined
-    ? undefined
-    : { rateLimits, ...(accountEmail ? { accountEmail } : {}) };
+  return { rateLimits, ...(accountEmail ? { accountEmail } : {}) };
 }
