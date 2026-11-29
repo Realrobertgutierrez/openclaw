@@ -87,9 +87,17 @@ it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"]
   },
 );
 
-it.each(["depleted", "allowed", "corrected deadline"] as const)(
-  "settles a %s read after a complete ordinary meter and a distinct Reserve refusal",
-  async (scenario) => {
+it.each([
+  { scenario: "billing depletion", billing: "depleted", seconds: 120 },
+  { scenario: "billing allowance", billing: "allowed", seconds: 120 },
+  { scenario: "partial shorter meter", meterSeconds: 30, seconds: 120 },
+  { scenario: "partial longer meter", meterSeconds: 300, seconds: 300, minimum: true },
+  { scenario: "complete corrected meter", meterSeconds: 30, complete: true, seconds: 30 },
+  { scenario: "complete healthy meters", complete: true, recovered: true },
+  { scenario: "sparse spending cap", spendingCap: true },
+])(
+  "settles $scenario after a complete ordinary meter and a distinct Reserve refusal",
+  async ({ billing, meterSeconds, complete, seconds, minimum, recovered, spendingCap }) => {
     const now = 1_900_000_000_000;
     vi.spyOn(Date, "now").mockReturnValue(now);
     const ordinary = {
@@ -97,14 +105,23 @@ it.each(["depleted", "allowed", "corrected deadline"] as const)(
       primary: { usedPercent: 20 },
       secondary: { usedPercent: 35 },
     };
-    const correctedReset = now / 1000 + 30;
     const request = vi.fn(async () => {
-      if (scenario === "corrected deadline") {
+      if (spendingCap) {
+        return { rateLimits: { limitId: "codex", spendControlReached: true } };
+      }
+      if (recovered) {
+        return { rateLimits: ordinary };
+      }
+      if (meterSeconds !== undefined) {
         return {
-          rateLimits: { ...ordinary, primary: { usedPercent: 100, resetsAt: correctedReset } },
+          rateLimits: {
+            limitId: "codex",
+            primary: { usedPercent: 100, resetsAt: now / 1000 + meterSeconds },
+            ...(complete ? { secondary: ordinary.secondary } : {}),
+          },
         };
       }
-      return scenario === "allowed"
+      return billing === "allowed"
         ? { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex" } }
         : {
             rateLimits: {
@@ -143,15 +160,23 @@ it.each(["depleted", "allowed", "corrected deadline"] as const)(
       undefined,
       expect.anything(),
     );
-    const corrected = scenario === "corrected deadline";
     expect(result?.accountBilling).toEqual(
-      corrected ? undefined : { state: scenario, observedAt: now },
+      billing ? { state: billing, observedAt: now } : undefined,
     );
     expect(result?.turnReserveBlocked).toBe(true);
-    expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value)).toBe(
-      (corrected ? correctedReset : reset) * 1000,
-    );
-    expect(result?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+    expect(result?.promptError).toHaveProperty("code", "rate_limit_reached");
+    const quota = result?.rateLimitsForProfile;
+    expect(quota?.confirmedAccountCapacity).toBe(recovered);
+    expect(quota?.spendControlReached).toBe(spendingCap);
+    expect(quota?.minimumResetOnly).toBe(minimum);
+    expect(
+      resolveCodexAccountUsageLimitResetAtMs(
+        quota?.value,
+        now,
+        quota?.spendControlReached,
+        "lower-bound",
+      ),
+    ).toBe(seconds === undefined ? undefined : now + seconds * 1000);
   },
 );
 

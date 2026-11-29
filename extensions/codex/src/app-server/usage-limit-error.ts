@@ -443,41 +443,40 @@ async function refreshCodexUsageLimitError(params: {
   const hasExactAccountDeadline = resolveObservedAccountReset(initial) !== undefined;
   // Even complete quota meters do not settle direct billing or allowance.
   const accountRead = await readCodexRateLimitsFromAppServerForUsageLimitError(params);
-  const observation = accountRead?.observation;
-  const meter = readCodexAccountSnapshot(observation?.value);
-  // A complete read can correct an exact deadline. Billing allowance (even
-  // with one healthy meter) only establishes ordinary billing recovery here.
-  const refreshed =
-    !hasExactAccountDeadline ||
-    (meter?.primary?.usedPercent !== undefined && meter.secondary?.usedPercent !== undefined)
-      ? observation
-      : undefined;
+  const refreshed = accountRead?.observation;
   const latest = readRecentCodexRateLimitState(params.client);
   const initialObservation =
     initial && !hasExactAccountDeadline
       ? (reconcileCodexAccountObservation(latest, initial) ?? initial)
       : initial;
-  const knownSpendControlReached = resolveObservedSpendingState(
-    refreshed,
-    priorSpendControlReached,
-  );
-  const confirmedCapacity =
-    refreshed?.fromAccountRead &&
-    hasCompleteAccountCoverage(refreshed) &&
-    confirmsCodexAccountCapacity(refreshed.value, knownSpendControlReached);
-  const refreshSettles =
+  const spending = resolveObservedSpendingState(refreshed, priorSpendControlReached);
+  const meter = readCodexAccountSnapshot(refreshed?.value);
+  // When the turn already reported an exact deadline, billing allowance alone
+  // cannot clear it. Require both measured windows to shorten or clear it.
+  const completeRefresh =
     refreshed &&
     hasCompleteAccountCoverage(refreshed) &&
+    (!hasExactAccountDeadline ||
+      (meter?.primary?.usedPercent !== undefined && meter.secondary?.usedPercent !== undefined))
+      ? refreshed
+      : undefined;
+  const confirmedCapacity =
+    completeRefresh?.fromAccountRead &&
+    confirmsCodexAccountCapacity(completeRefresh.value, spending);
+  const refreshSettles =
+    completeRefresh &&
     (confirmedCapacity ||
-      resolveObservedAccountReset(refreshed, undefined, knownSpendControlReached) !== undefined);
-  // Incomplete refreshes cannot supersede a longer measured bound from this turn.
+      resolveObservedAccountReset(completeRefresh, undefined, spending) !== undefined);
+  // Even an incomplete refresh may extend an earlier bound, while spending
+  // status independently determines whether either meter still gives timing.
+  const turnBound = resolveObservedAccountReset(initialObservation, "lower-bound", spending) ?? 0;
+  const readBound = resolveObservedAccountReset(refreshed, "lower-bound", spending) ?? 0;
   const keepInitial =
     initialObservation !== undefined &&
     !refreshSettles &&
-    !isUntimedCodexAccountRead(refreshed) &&
-    knownSpendControlReached !== true &&
-    (resolveObservedAccountReset(initialObservation, "lower-bound", knownSpendControlReached) ??
-      0) > (resolveObservedAccountReset(refreshed, "lower-bound", knownSpendControlReached) ?? 0);
+    (hasExactAccountDeadline
+      ? turnBound >= readBound
+      : !isUntimedCodexAccountRead(refreshed) && turnBound > readBound);
   const selected = keepInitial ? initialObservation : (refreshed ?? initialObservation);
   // Partial evidence establishes only a lower bound. The same coverage rule
   // gates exact retry guidance and permission to replace a durable hold.
@@ -485,7 +484,9 @@ async function refreshCodexUsageLimitError(params: {
   const settledObservation =
     selected &&
     !refreshSettles &&
-    (!hasCompleteAccountCoverage(selected) ||
+    !(hasExactAccountDeadline && keepInitial) &&
+    (hasExactAccountDeadline ||
+      !hasCompleteAccountCoverage(selected) ||
       initialObservation?.minimumResetOnly ||
       refreshed?.minimumResetOnly ||
       [initialObservation?.value, refreshed?.value].some((value) =>
@@ -510,7 +511,7 @@ async function refreshCodexUsageLimitError(params: {
       settledObservation?.value ?? (params.checkpoint ? undefined : params.source.rateLimits),
     nowMs: now,
     turnReserveBlock,
-    knownSpendControlReached,
+    knownSpendControlReached: spending,
     rateLimitsAuthoritative: !keepInitial && confirmedCapacity === true,
     minimumResetOnly: settledObservation?.minimumResetOnly,
   });
@@ -543,7 +544,7 @@ async function refreshCodexUsageLimitError(params: {
     rateLimitsForProfile: settledObservation
       ? {
           ...settledObservation,
-          spendControlReached: knownSpendControlReached,
+          spendControlReached: spending,
           ...(!keepInitial && confirmedCapacity ? { confirmedAccountCapacity: true } : {}),
         }
       : undefined,

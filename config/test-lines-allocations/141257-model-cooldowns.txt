@@ -1,4 +1,4 @@
-# Issue #141257. Net +4253 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +4278 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -6,6 +6,6 @@
 # independent and joined WHAM probes, SDK display, and CLI/Gateway projection.
 # Native billing coverage verifies independent deadlines and ordering, explicit
 # recovery, replay deduplication, and preservation of ordinary and auth holds.
-# Includes complete-meter corrections, overlapping auth/billing guidance,
-# and independent expiry of generic counters.
-3853
+# Includes complete-meter corrections, sparse quota and spending settlement,
+# overlapping auth/billing guidance, and independent generic expiry.
+3878
