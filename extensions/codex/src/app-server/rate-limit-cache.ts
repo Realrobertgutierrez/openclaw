@@ -2,6 +2,7 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
+import { mergeAccountReadForDisplay, mergeRateLimitUpdate } from "./rate-limit-cache-display.js";
 import {
   confirmsCodexAccountCapacity,
   coversCodexAccountRateLimitWindows,
@@ -19,7 +20,6 @@ import {
 
 const DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS = 10 * 60_000;
 const MAX_ACCOUNT_LOWER_BOUNDS = 16;
-const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 
 export type CodexRateLimitObservation = {
   value: JsonValue;
@@ -56,6 +56,7 @@ type CodexRateLimitCacheState = {
   spendControlReached?: boolean;
   spendControlOrder?: number;
   accountRefusalNoticeOrder?: number;
+  accountDenialReadOrder?: number;
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -90,8 +91,16 @@ export function rememberCodexSpendControl(
   return reached;
 }
 
-function isOlderCapacity(value: JsonValue | undefined, order: number, noticeOrder = 0) {
-  return noticeOrder > order && value !== undefined && confirmsCodexAccountCapacity(value, false);
+function isOlderCapacity(
+  value: JsonValue | undefined,
+  order: number,
+  state: CodexRateLimitCacheState | undefined,
+) {
+  return (
+    Math.max(state?.accountRefusalNoticeOrder ?? 0, state?.accountDenialReadOrder ?? 0) > order &&
+    value !== undefined &&
+    confirmsCodexAccountCapacity(value, false)
+  );
 }
 
 /** Only account evidence gathered at or after this turn's start can settle its quota failure. */
@@ -121,9 +130,10 @@ export function selectCodexTurnAccountObservation(
     (reference !== undefined && hasConclusiveCodexAccountWindows(reference, now));
   const usable = (candidate: CodexRateLimitObservation | undefined) =>
     candidate &&
-    !isOlderCapacity(candidate.value, candidate.order, state.accountRefusalNoticeOrder) &&
+    !isOlderCapacity(candidate.value, candidate.order, state) &&
     (!requiresCoverage ||
       isUntimedCodexAccountRead(candidate) ||
+      readOrdinaryUsageAllowed(candidate.value) === false ||
       coversCodexAccountRateLimitWindows(candidate.value, reference) ||
       (resolveCodexAccountUsageLimitResetAtMs(candidate.value, now, false, "lower-bound") ?? 0) >
         referenceReset)
@@ -272,10 +282,12 @@ export function rememberCodexRateLimitsRead(
   checkpoint = captureCodexRateLimitCheckpoint(),
 ): CodexRateLimitObservation | undefined {
   const currentState = rateLimitsByClient.get(client);
+  const accountDenialReadOrder =
+    readOrdinaryUsageAllowed(reply) === false
+      ? Math.max(checkpoint.order, currentState?.accountDenialReadOrder ?? 0)
+      : currentState?.accountDenialReadOrder;
   // A refusal notice invalidates older capacity, not independent spending or timing.
-  const value = isOlderCapacity(reply, checkpoint.order, currentState?.accountRefusalNoticeOrder)
-    ? undefined
-    : reply;
+  const value = isOlderCapacity(reply, checkpoint.order, currentState) ? undefined : reply;
   const newerObservation = selectCodexTurnAccountObservation(currentState, checkpoint, value);
   const newerSpendControl =
     (currentState?.spendControlOrder ?? 0) > checkpoint.order
@@ -307,9 +319,14 @@ export function rememberCodexRateLimitsRead(
       rateLimitsByClient.set(client, {
         ...currentState,
         accountMeters,
+        accountDenialReadOrder,
         ...(value !== undefined
           ? {
-              value: mergeAccountReadForDisplay(value, settled.value, currentState, checkpoint),
+              value: mergeAccountReadForDisplay(
+                value,
+                settled.value,
+                readCodexTurnReserveNotification(currentState, checkpoint),
+              ),
               updatedAtMs: receivedAt,
             }
           : {}),
@@ -368,16 +385,18 @@ export function rememberCodexRateLimitsRead(
   };
   const coversKnown = coversHeldAccountWindows(currentState, value, receivedAt);
   const untimedCause = isUntimedCodexRateLimitCause(replyAccount?.rateLimitReachedType);
+  const denied = readOrdinaryUsageAllowed(value) === false;
   const hasAccount =
     untimedCause || (coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt));
   rateLimitsByClient.set(client, {
     value,
     updatedAtMs: receivedAt,
-    accountObservation: hasAccount ? observation : currentState?.accountObservation,
+    accountObservation: hasAccount || denied ? observation : currentState?.accountObservation,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     accountMeters,
     reserveEvidence: currentState?.reserveEvidence,
     accountRefusalNoticeOrder: currentState?.accountRefusalNoticeOrder,
+    accountDenialReadOrder,
     spendControlReached,
     spendControlOrder:
       newerSpendControl !== undefined || reportedSpendControlReached === undefined
@@ -393,6 +412,7 @@ export function rememberCodexRateLimitsRead(
   );
   return coversKnown ||
     untimedCause ||
+    denied ||
     reportedSpendControlReached !== undefined ||
     hasUnresolvedAccountExhaustion(value, receivedAt) ||
     (reset !== undefined && reset > (previousReset ?? 0))
@@ -499,6 +519,7 @@ export function mergeCodexRateLimitsUpdate(
       limitId === "codex" && typeof update.rateLimitReachedType === "string"
         ? order
         : currentState?.accountRefusalNoticeOrder,
+    accountDenialReadOrder: currentState?.accountDenialReadOrder,
   });
 }
 
@@ -519,95 +540,6 @@ export function readRecentCodexRateLimitState(
     return undefined;
   }
   return maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs ? undefined : state;
-}
-
-function mergeRateLimitUpdate(
-  current: JsonValue | undefined,
-  update: JsonObject,
-  limitId: string,
-  ordinaryObservation: boolean,
-): JsonObject {
-  const currentEnvelope = isJsonObject(current) ? current : undefined;
-  const currentPrimary = readObjectField(currentEnvelope, "rateLimits");
-  const currentByLimitId = readObjectField(currentEnvelope, "rateLimitsByLimitId");
-  const currentPrimaryLimitId = currentPrimary
-    ? resolveCodexRateLimitId(currentPrimary)
-    : undefined;
-  const currentForLimit =
-    readObjectField(currentByLimitId, limitId) ??
-    (currentPrimaryLimitId === limitId ? currentPrimary : undefined);
-  const merged: JsonObject = { ...update, limitId };
-  // Rolling updates serialize unavailable account metadata as null. Preserve
-  // only those sparse fields; window and reached-state nulls remain authoritative.
-  for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
-    const previous = currentForLimit?.[key] ?? currentPrimary?.[key];
-    if (merged[key] == null && previous != null) {
-      merged[key] = previous;
-    }
-  }
-  const nextPrimary =
-    !currentPrimary || currentPrimaryLimitId === limitId ? merged : currentPrimary;
-  let nextByLimitId: JsonObject | undefined;
-  if (currentByLimitId) {
-    nextByLimitId = { ...currentByLimitId, [limitId]: merged };
-  } else if (currentPrimary && currentPrimaryLimitId && currentPrimaryLimitId !== limitId) {
-    nextByLimitId = {
-      [currentPrimaryLimitId]: currentPrimary,
-      [limitId]: merged,
-    };
-  }
-  const next: JsonObject = {
-    ...currentEnvelope,
-    rateLimits: nextPrimary,
-    ...(nextByLimitId ? { rateLimitsByLimitId: nextByLimitId } : {}),
-  };
-  if (ordinaryObservation) {
-    // This read-only flag is not part of the new ordinary meter observation.
-    delete next.ordinaryUsageAllowed;
-  }
-  return next;
-}
-
-function mergeAccountReadForDisplay(
-  read: JsonValue,
-  newer: JsonValue,
-  state: CodexRateLimitCacheState,
-  checkpoint: CodexTurnRateLimitCheckpoint,
-): JsonValue {
-  const envelope = isJsonObject(read) ? read : undefined;
-  const notice = readObjectField(isJsonObject(newer) ? newer : undefined, "rateLimits");
-  const allowance = readOrdinaryUsageAllowed(newer);
-  if (!envelope) {
-    return read;
-  }
-  if (!notice || resolveCodexRateLimitId(notice) !== "codex") {
-    return allowance === undefined ? read : { ...envelope, ordinaryUsageAllowed: allowance };
-  }
-  const ordinary = readObjectField(envelope, "rateLimits");
-  const bucket = readObjectField(readObjectField(envelope, "rateLimitsByLimitId"), "codex");
-  const prior =
-    bucket && resolveCodexRateLimitId(bucket) === "codex"
-      ? bucket
-      : ordinary && resolveCodexRateLimitId(ordinary) === "codex"
-        ? ordinary
-        : undefined;
-  // Keep the read’s independent meters for display without giving them settlement authority.
-  const reserve = readCodexTurnReserveNotification(state, checkpoint);
-  const readWithReserve = reserve
-    ? mergeRateLimitUpdate(read, reserve, "gpt-reserve", false)
-    : read;
-  const merged = mergeRateLimitUpdate(
-    readWithReserve,
-    {
-      ...prior,
-      ...notice,
-      primary: notice.primary ?? prior?.primary ?? null,
-      secondary: notice.secondary ?? prior?.secondary ?? null,
-    },
-    "codex",
-    true,
-  );
-  return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
 }
 
 export function readCodexTurnReserveNotification(
@@ -717,10 +649,6 @@ function encodeCodexAccountMeter(
       ? { windowDurationMins: window.windowDurationMins }
       : {}),
   };
-}
-
-function readObjectField(value: JsonObject | undefined, key: string): JsonObject | undefined {
-  return value && isJsonObject(value[key]) ? value[key] : undefined;
 }
 
 function hasUnresolvedAccountExhaustion(value: JsonValue, now: number): boolean {

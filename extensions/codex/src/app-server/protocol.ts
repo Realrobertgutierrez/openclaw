@@ -389,6 +389,7 @@ export type CodexPreparedServerNotification = CodexServerNotification & {
   threadId?: string;
   turnId?: string;
   completedTurn: CodexTurn | undefined;
+  rateLimitsAtFailure?: JsonValue;
 };
 
 export type CodexDynamicToolCallParams = {

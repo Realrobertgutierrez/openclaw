@@ -241,7 +241,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
         break;
       }
       case "turn/completed":
-        await this.handleTurnCompleted(notification.completedTurn);
+        await this.handleTurnCompleted(notification);
         break;
       case "rawResponse/completed": {
         const response = this.usageProjection.record(
@@ -279,7 +279,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
           misalignment: isJsonObject(params.error) ? params.error.misalignment : undefined,
           nativeThreadId: this.threadId,
           nativeTurnId: this.turnId,
-          rateLimits: this.options.readTurnRateLimits?.(),
+          rateLimits: notification.rateLimitsAtFailure,
           fallbackMessage: "codex app-server error",
           promptErrorSource: compactionFailure ? "compaction" : "prompt",
         });
@@ -588,7 +588,8 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     });
   }
 
-  private async handleTurnCompleted(turn: CodexTurn | undefined): Promise<void> {
+  private async handleTurnCompleted(notification: CodexPreparedServerNotification): Promise<void> {
+    const { completedTurn: turn, rateLimitsAtFailure } = notification;
     if (!turn || turn.id !== this.turnId) {
       return;
     }
@@ -613,7 +614,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
         misalignment: turn.error?.misalignment,
         nativeThreadId: this.threadId,
         nativeTurnId: this.turnId,
-        rateLimits: this.options.readTurnRateLimits?.(),
+        rateLimits: rateLimitsAtFailure,
         fallbackMessage: "codex app-server turn failed",
         promptErrorSource: compactionFailure ? "compaction" : "prompt",
       });

@@ -27,6 +27,7 @@ import {
   type CodexTurnCompletedNotification,
   type CodexTurnStartResponse,
   type CodexUserInput,
+  type JsonValue,
 } from "./protocol.js";
 
 export function readSupervisionResponseThreadId(value: unknown): unknown {
@@ -210,14 +211,28 @@ function readCodexTurnCompletedNotification(
 export function prepareCodexServerNotification(
   notification: CodexServerNotification,
   scope = readCodexNotificationScope(notification.params),
+  readFailureRateLimits?: () => JsonValue | undefined,
 ): CodexPreparedServerNotification {
+  const completedTurn =
+    notification.method === "turn/completed"
+      ? readCodexTurnCompletedNotification(notification.params)?.turn
+      : undefined;
+  const error =
+    readFailureRateLimits && notification.method === "error"
+      ? readCodexErrorNotification(notification.params)
+      : undefined;
+  const usageFailure =
+    (completedTurn?.status === "failed" &&
+      completedTurn.error?.codexErrorInfo === "usageLimitExceeded") ||
+    (error?.willRetry !== true && error?.error.codexErrorInfo === "usageLimitExceeded");
   return {
     ...notification,
     ...scope,
-    completedTurn:
-      notification.method === "turn/completed"
-        ? readCodexTurnCompletedNotification(notification.params)?.turn
-        : undefined,
+    completedTurn,
+    // Read before buffering or projection allows another turn to publish quota.
+    ...(usageFailure && readFailureRateLimits
+      ? { rateLimitsAtFailure: readFailureRateLimits() }
+      : {}),
   };
 }
 

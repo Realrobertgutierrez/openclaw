@@ -32,7 +32,7 @@ import { readCodexProviderRefusal, type CodexProviderRefusal } from "./event-pro
 import type { CodexTurn, JsonValue } from "./protocol.js";
 import { CodexTranscriptCheckpoint } from "./transcript-checkpoint.js";
 import { attachCodexAssistantItemIds } from "./upstream-prompt-provenance.js";
-import { resolveCodexPromptError } from "./usage-limit-error.js";
+import { CodexUsageLimitPromptError, resolveCodexPromptError } from "./usage-limit-error.js";
 
 const TERMINAL_REPLY_SNAPSHOT_MAX_CHARS = 4_096;
 
@@ -516,7 +516,11 @@ export abstract class CodexTurnProjection {
         {
           message: params.message,
           codexErrorInfo: params.codexErrorInfo,
-          rateLimits: params.rateLimits,
+          // A later terminal snapshot can improve the message, not reattribute its quota route.
+          rateLimits:
+            this.promptError instanceof CodexUsageLimitPromptError
+              ? this.promptError.rateLimitsAtFailure
+              : params.rateLimits,
         },
         { model: this.params.modelId, ...this.options.codexRuntime },
       ) ?? params.fallbackMessage;

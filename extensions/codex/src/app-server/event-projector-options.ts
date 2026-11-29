@@ -3,7 +3,7 @@ import type { RemoteWorkspaceFileReader } from "openclaw/plugin-sdk/file-access-
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import type { CodexUsageProjection } from "./event-projector-usage.js";
 import type { CodexNativePlan } from "./plan-compaction-state.js";
-import type { CodexThreadItem, JsonValue } from "./protocol.js";
+import type { CodexThreadItem } from "./protocol.js";
 import type { CodexTrajectoryRecorder } from "./trajectory.js";
 import type { CodexRuntimeUpdateFacts } from "./usage-limit-error.js";
 
@@ -26,7 +26,6 @@ export type CodexAppServerEventProjectorOptions = {
   onResponseObserved?: (response: NonNullable<ReturnType<CodexUsageProjection["record"]>>) => void;
   onNativePlanUpdate?: (update: CodexNativePlan) => void | Promise<void>;
   prepareNativeMcpAppResultDetails?: (item: CodexThreadItem) => Promise<unknown>;
-  readTurnRateLimits?: () => JsonValue | undefined;
   runAbortSignal?: AbortSignal;
   remoteWorkspaceRoot?: string;
   readRemoteWorkspaceFile?: RemoteWorkspaceFileReader;

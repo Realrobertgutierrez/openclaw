@@ -11,6 +11,7 @@ import {
 import { resolveCodexAccountUsageLimitResetAtMs, summarizeCodexRateLimits } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
+  readCodexTurnRateLimits,
   refreshCodexUsageLimitPromptError,
   resolveCodexPromptError,
   resolveCodexTurnStartError,
@@ -728,7 +729,21 @@ it.each([
   }
 });
 
-it.each(["prior turn", "before failure", "during account read"])(
+function streamedQuotaFailure(
+  client: CodexAppServerClient,
+  checkpoint: ReturnType<typeof captureCodexRateLimitCheckpoint>,
+) {
+  return resolveCodexPromptError(
+    {
+      message: "You've reached your usage limit.",
+      codexErrorInfo: "usageLimitExceeded",
+      rateLimits: readCodexTurnRateLimits(client, checkpoint),
+    },
+    { model: "chat" },
+  );
+}
+
+it.each(["prior turn", "before failure", "after failure", "during account read"])(
   "settles a streamed refusal using only the failed turn's Reserve notice: %s",
   async (arrival) => {
     const now = 1_900_000_000_000;
@@ -760,11 +775,11 @@ it.each(["prior turn", "before failure", "during account read"])(
     if (arrival === "before failure") {
       mergeCodexRateLimitsUpdate(client, reserve);
     }
-    const promptError = resolveCodexPromptError(
-      { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
-      { model: "chat" },
-    );
+    const promptError = streamedQuotaFailure(client, checkpoint);
     expect(promptError).toMatchObject({ status: 429, code: undefined });
+    if (arrival === "after failure") {
+      mergeCodexRateLimitsUpdate(client, reserve);
+    }
     const settled = await refreshCodexUsageLimitPromptError({ client, promptError, checkpoint });
     expect(settled?.rateLimitsForProfile?.value).toHaveProperty(
       "rateLimits.rateLimitReachedType",
@@ -829,10 +844,7 @@ it.each([
       primary: { usedPercent: 100, resetsAt: now / 1_000 + 120 },
     },
   });
-  const native = resolveCodexPromptError(
-    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
-    { model: "chat" },
-  );
+  const native = streamedQuotaFailure(client, checkpoint);
   const failure = await refreshCodexUsageLimitPromptError({
     client,
     promptError: native,
@@ -875,20 +887,18 @@ it.each([
   mergeCodexRateLimitsUpdate(client, {
     rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
   });
+  const promptError = streamedQuotaFailure(client, checkpoint);
   mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "gpt-reserve", ...update } });
   const result = await refreshCodexUsageLimitPromptError({
     client,
     checkpoint,
-    promptError: resolveCodexPromptError(
-      { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
-      { model: "chat" },
-    ),
+    promptError,
   });
   expect(result?.turnReserveBlocked).toBe(stillBlocked);
   expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value, now)).toBe(
     reset,
   );
-  expect(result?.promptError).toMatchObject({ status: 429, code: undefined });
+  expect(result?.promptError).toMatchObject({ status: 429, code: "rate_limit_reached" });
 });
 
 it("does not treat the raw cache as streamed retry guidance", async () => {

@@ -92,6 +92,7 @@ type CodexUsageLimitErrorSource = {
   message?: string | null;
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
+  reserveNotice?: JsonValue;
   // A captured absence is also authoritative; account refresh only updates guidance and quota.
   nativeRateLimitReachedType: string | undefined;
   rateLimitsForProfile?: CodexRateLimitObservation;
@@ -113,6 +114,7 @@ export class CodexUsageLimitPromptError extends Error {
     message: string,
     readonly nativeMessage?: string | null,
     readonly code?: string,
+    readonly rateLimitsAtFailure?: JsonValue,
   ) {
     super(message);
   }
@@ -128,6 +130,7 @@ export function resolveCodexPromptError(
       usageLimitMessage,
       source.message,
       readCodexRateLimitReachedType(source.rateLimits),
+      source.rateLimits,
     );
   }
   // Native retry exhaustion is not a permanent model/configuration failure.
@@ -381,6 +384,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
       message: params.promptError.nativeMessage,
       nativeRateLimitReachedType: params.promptError.code,
       codexErrorInfo: "usageLimitExceeded",
+      reserveNotice: params.promptError.rateLimitsAtFailure,
     },
   });
 }
@@ -407,10 +411,9 @@ async function refreshCodexUsageLimitError(params: {
   if (params.source.codexErrorInfo !== "usageLimitExceeded") {
     return undefined;
   }
-  const initialReserve = readCodexTurnReserveNotification(cached, params.checkpoint);
-  // The read can overlap another native turn. Later notices can refine an
-  // existing Reserve refusal, but cannot attribute a different failure to it.
-  const reserveRefused = resolveCodexTurnReserveBlock([initialReserve, params.source.rateLimits]);
+  const initialReserve = [params.source.reserveNotice, params.source.rateLimits];
+  // A later notice can refine timing but cannot change the failed turn's route.
+  const reserveRefused = resolveCodexTurnReserveBlock(initialReserve);
   // A Reserve reset can explain the failed request without settling account quota.
   const refreshed =
     initial &&
@@ -462,8 +465,7 @@ async function refreshCodexUsageLimitError(params: {
   const turnReserveBlock = reserveRefused
     ? resolveCodexTurnReserveBlock([
         readCodexTurnReserveNotification(latest, params.checkpoint),
-        initialReserve,
-        params.source.rateLimits,
+        ...initialReserve,
       ])
     : null;
   const message = formatCodexUsageLimitErrorMessage({
@@ -617,20 +619,20 @@ function readCodexTurnStartUsageLimitErrorSource(
       : undefined;
   // Inline failures own their code. Without one, only the failed turn's
   // Reserve or ordinary notice can explain the refusal, not the merged cache.
-  const reserveNotice = resolveCodexTurnReserveBlock([
-    readCodexTurnReserveNotification(cached, beforeTurnStart),
-  ]);
+  const reserveNotice = readCodexTurnReserveNotification(cached, beforeTurnStart);
+  const reserveBlock = resolveCodexTurnReserveBlock([reserveNotice]);
   const nativeRateLimitReachedType =
     errorPayload.rateLimits !== undefined
       ? readCodexRateLimitReachedType(errorPayload.rateLimits)
-      : reserveNotice
-        ? reserveNotice.rateLimitReachedType
+      : reserveBlock
+        ? reserveBlock.rateLimitReachedType
         : readTurnOrdinaryLimitCode(cached, beforeTurnStart);
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
     nativeRateLimitReachedType,
     rateLimits: errorPayload.rateLimits,
+    reserveNotice,
     rateLimitsForProfile: newerAccount
       ? {
           ...newerAccount,

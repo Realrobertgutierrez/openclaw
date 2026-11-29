@@ -3,6 +3,7 @@ import type { CodexAttemptNotificationController } from "./run-attempt-notificat
 import type { createCodexAttemptServerRequestController } from "./run-attempt-server-requests.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { readCodexTurnRateLimits } from "./usage-limit-error.js";
 
 export async function prepareCodexAttemptRoute(
   resources: StartedCodexAttemptResources,
@@ -79,6 +80,8 @@ export async function prepareCodexAttemptRoute(
         onNotificationReceived: noteNotificationReceived,
         onNotification: enqueueNotification,
         onRequest: handleServerRequest,
+        readFailureRateLimits: () =>
+          readCodexTurnRateLimits(resourceState.client, state.rateLimitsBeforeLastTurnStart),
       });
       resourceState.routeActivated = true;
     }

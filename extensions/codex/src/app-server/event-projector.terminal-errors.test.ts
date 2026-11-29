@@ -27,6 +27,7 @@ import {
   expectUsageFields,
 } from "./event-projector.test-harness.js";
 import { prepareCodexServerNotification } from "./protocol-validators.js";
+import type { JsonValue } from "./protocol.js";
 import { resolveCodexPromptError } from "./usage-limit-error.js";
 registerCodexEventProjectorTestLifecycle();
 
@@ -85,14 +86,21 @@ describe("CodexAppServerEventProjector terminal errors", () => {
   });
 
   type Projector = Awaited<ReturnType<typeof createProjector>>;
-  function fail(projector: Projector, error: Record<string, unknown>, completed = false) {
-    return fixture.notify(
-      projector,
-      completed ? "turn/completed" : "error",
-      completed
-        ? { turn: { id: TURN_ID, status: "failed", items: [], error } }
-        : { error, willRetry: false },
-    );
+  function fail(
+    projector: Projector,
+    error: Record<string, unknown>,
+    completed = false,
+    rateLimitsAtFailure?: JsonValue,
+  ) {
+    return projector.handleNotification({
+      ...forCurrentTurn(
+        completed ? "turn/completed" : "error",
+        completed
+          ? { turn: { id: TURN_ID, status: "failed", items: [], error } }
+          : { error, willRetry: false },
+      ),
+      rateLimitsAtFailure,
+    });
   }
   function expectTerminal(
     result: ReturnType<typeof fixture.result>,
@@ -669,14 +677,7 @@ describe("CodexAppServerEventProjector terminal errors", () => {
     "preserves usage-limit reset details (failed-turn snapshot: %s)",
     async (recent) => {
       const resetsAt = Math.ceil(Date.now() / 1000) + 120;
-      const projector = await createProjector(
-        undefined,
-        recent
-          ? {
-              readTurnRateLimits: () => rateLimitsUpdated(resetsAt).params,
-            }
-          : undefined,
-      );
+      const projector = await createProjector();
       await fail(
         projector,
         {
@@ -687,6 +688,7 @@ describe("CodexAppServerEventProjector terminal errors", () => {
           additionalDetails: null,
         },
         true,
+        recent ? rateLimitsUpdated(resetsAt).params : undefined,
       );
       const terminal = readAttemptTerminal(fixture.result(projector));
       const { message } = expectUsageLimitPromptError(terminal.promptError);
@@ -708,17 +710,15 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       planType: "team",
       rateLimitReachedType: "workspace_owner_credits_depleted",
     };
-    const projector = await createProjector(undefined, {
-      readTurnRateLimits: () => ({ rateLimits: premium }),
+    const projector = await createProjector();
+    const error = {
+      message: "Your workspace is out of credits. Add credits to continue.",
+      codexErrorInfo: "usageLimitExceeded",
+    };
+    await fail(projector, error, false, { rateLimits: premium });
+    await fail(projector, error, true, {
+      rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
     });
-    await fail(
-      projector,
-      {
-        message: "Your workspace is out of credits. Add credits to continue.",
-        codexErrorInfo: "usageLimitExceeded",
-      },
-      true,
-    );
     const { promptError } = readAttemptTerminal(fixture.result(projector));
     expect(expectUsageLimitPromptError(promptError)).toMatchObject({
       code: "workspace_owner_credits_depleted",

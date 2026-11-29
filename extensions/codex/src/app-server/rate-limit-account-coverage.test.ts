@@ -12,6 +12,7 @@ import {
 } from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
+  readCodexTurnRateLimits,
   refreshCodexUsageLimitPromptError,
   resolveCodexPromptError,
   resolveCodexTurnStartError,
@@ -71,6 +72,7 @@ it.each(["earlier notice", "inline refusal", "current notice"] as const)(
 
 it.each([
   "untimed exhaustion",
+  "explicit denial",
   "explicit allowance",
   "typed billing cause",
   "typed billing notice",
@@ -88,6 +90,7 @@ it.each([
     },
   };
   const held = Promise.withResolvers<typeof capacity>();
+  const denial = qualifier === "explicit denial";
   const allowance = qualifier === "explicit allowance";
   const spendingCap = qualifier === "spending cap behind billing notice";
   const noticeCause =
@@ -97,8 +100,9 @@ it.each([
         ? "workspace_owner_credits_depleted"
         : undefined;
   const timedSibling = qualifier === "typed billing notice with timed sibling";
-  const newerReply =
-    qualifier === "untimed exhaustion"
+  const newerReply = denial
+    ? { ordinaryUsageAllowed: false }
+    : qualifier === "untimed exhaustion"
       ? { rateLimits: { limitId: "codex", secondary: { usedPercent: 100 } } }
       : {
           ...(allowance ? { ordinaryUsageAllowed: true } : {}),
@@ -117,6 +121,14 @@ it.each([
         rateLimits: { ...capacity.rateLimits, spendControlReached: false },
       }),
   } as unknown as CodexAppServerClient;
+  if (denial) {
+    rememberCodexRateLimitsRead(client, {
+      rateLimits: {
+        ...capacity.rateLimits,
+        primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 },
+      },
+    });
+  }
   const promptError = resolveCodexPromptError(
     { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
     { model: "chat" },
@@ -152,6 +164,14 @@ it.each([
   expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
     allowance ? true : undefined,
   );
+  if (denial) {
+    expect(settled?.rateLimitsForProfile?.value).toHaveProperty("ordinaryUsageAllowed", false);
+    expect(
+      resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, now),
+    ).toBeUndefined();
+    const recovered = await refreshCodexUsageLimitPromptError({ client, promptError });
+    expect(recovered?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
+  }
   if (noticeCause) {
     const later = await refreshCodexUsageLimitPromptError({ client, promptError });
     expect(later?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
@@ -327,7 +347,11 @@ it.each([
     }),
   });
   const promptError = resolveCodexPromptError(
-    { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+    {
+      message: "You've reached your usage limit.",
+      codexErrorInfo: "usageLimitExceeded",
+      rateLimits: reserveBlocked ? readCodexTurnRateLimits(client, checkpoint) : undefined,
+    },
     { model: "chat" },
   );
   const settled = await refreshCodexUsageLimitPromptError({

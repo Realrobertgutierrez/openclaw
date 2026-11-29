@@ -37,6 +37,7 @@ type CodexThreadRouteHandlers = {
   onNotificationReceived?: CodexThreadNotificationReceivedHandler;
   onNotification?: CodexThreadNotificationHandler;
   onRequest?: CodexThreadRequestHandler;
+  readFailureRateLimits?: () => JsonValue | undefined;
 };
 
 export type CodexThreadRouteReservation = {
@@ -313,6 +314,7 @@ class ClientTurnRouter {
     route.handlers = {
       onRequest: handlers.onRequest && AsyncResource.bind(handlers.onRequest),
       onNotification: handlers.onNotification && AsyncResource.bind(handlers.onNotification),
+      readFailureRateLimits: handlers.readFailureRateLimits,
       onNotificationReceived:
         handlers.onNotificationReceived &&
         AsyncResource.bind(handlers.onNotificationReceived, undefined, handlers),
@@ -432,7 +434,11 @@ class ClientTurnRouter {
     if (!watchers && !route) {
       return undefined;
     }
-    const notification = prepareCodexServerNotification(rawNotification, scope);
+    const notification = prepareCodexServerNotification(
+      rawNotification,
+      scope,
+      route?.handlers?.readFailureRateLimits,
+    );
     const completedTurn = notification.completedTurn !== undefined;
     if (scope.turnId && watchers) {
       for (const watcher of watchers) {

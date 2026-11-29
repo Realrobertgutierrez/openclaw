@@ -49,7 +49,7 @@ import {
   createCodexAppServerUserMessagePersistenceNotifier,
   mirrorPromptAtTurnStartBestEffort,
 } from "./transcript-mirror.js";
-import { readCodexRuntimeUpdateFacts, readCodexTurnRateLimits } from "./usage-limit-error.js";
+import { readCodexRuntimeUpdateFacts } from "./usage-limit-error.js";
 import { createCodexUserInputBridge } from "./user-input-bridge.js";
 import { buildCodexUserInput } from "./user-input.js";
 import { buildResolvedCodexUserPromptMessage } from "./user-prompt-message.js";
@@ -205,8 +205,6 @@ export function activateCodexAttemptTurn(
           ...delivery,
         });
       },
-      readTurnRateLimits: () =>
-        readCodexTurnRateLimits(resourceState.client, state.rateLimitsBeforeLastTurnStart),
       runAbortSignal: runAbortController.signal,
       remoteWorkspaceRoot: connection.appServer.remoteWorkspaceRoot,
       remoteWorkspaceRequestTimeoutMs: connection.appServer.requestTimeoutMs,
