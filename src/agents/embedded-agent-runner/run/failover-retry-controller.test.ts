@@ -261,10 +261,22 @@ it.each([
 );
 
 it.each([
-  { source: "measured reset", retryAt: 5_000, floor: 5_000 },
-  { source: "explicit short hint", retryAt: undefined, floor: 1_000 },
-  { source: "no timing", retryAt: undefined, floor: undefined },
-])("uses a typed native route floor despite generic usage-limit prose: $source", async (timing) => {
+  {
+    source: "measured reset at the short-window ceiling",
+    retryAt: 60_000,
+    floor: 60_000,
+    retry: true,
+  },
+  { source: "explicit short hint", retryAt: undefined, floor: 1_000, retry: true },
+  { source: "long measured reset", retryAt: 21_600_000, floor: 21_600_000, retry: false },
+  {
+    source: "long effective floor despite a short reset",
+    retryAt: 5_000,
+    floor: 60_001,
+    retry: false,
+  },
+  { source: "no timing", retryAt: undefined, floor: undefined, retry: false },
+])("retries a typed native route only for a short effective floor: $source", async (timing) => {
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   const message = "You've hit your usage limit for this route.";
   const promptError = new Error(message);
@@ -278,12 +290,11 @@ it.each([
       promptError,
       message,
       retryAfterMs: timing.floor,
-      maxRetryDelayMs: 10_000,
       onRetry,
     },
-    timing.floor !== undefined,
+    timing.retry,
   );
-  if (timing.floor === undefined) {
+  if (!timing.retry) {
     expectNoRetry();
   } else {
     expect(sleep).toHaveBeenCalledExactlyOnceWith(timing.floor, undefined);

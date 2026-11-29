@@ -390,12 +390,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
         params.isFinalFallbackAttempt !== true &&
         retry.failoverEligible !== false &&
         (sharedTpmFallback || hasOrganizationTpmRateLimitEvidence(retry.message));
-      const hasNativeRouteTiming =
-        nativeRateLimit?.kind === "route" &&
-        (nativeRateLimit.retryAt !== undefined ||
-          (retry.retryAfterMs !== undefined &&
-            retry.retryAfterMs <= RATE_LIMIT_RETRY_MAX_DELAY_MS));
-      if (rateLimit && !hasNativeRouteTiming && hasLongWindowRateLimitEvidence(retry.message)) {
+      if (
+        rateLimit &&
+        (nativeRateLimit?.kind === "route" && retry.retryAfterMs !== undefined
+          ? retry.retryAfterMs > RATE_LIMIT_RETRY_MAX_DELAY_MS
+          : hasLongWindowRateLimitEvidence(retry.message))
+      ) {
         recordDecision("rejected", "long_window_rate_limit");
         return false;
       }
