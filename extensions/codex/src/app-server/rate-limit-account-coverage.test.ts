@@ -259,6 +259,62 @@ it("adds account billing details without dropping a cached Reserve meter", () =>
   });
 });
 
+it("keeps a name-only Reserve row when a meterless read adds ordinary credits", () => {
+  const client = {} as CodexAppServerClient;
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 20 } },
+    rateLimitsByLimitId: {
+      codex: { limitName: "gpt-reserve", primary: { usedPercent: 35 } },
+    },
+  });
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: true,
+    rateLimits: { limitId: "codex", credits: { balance: "8" } },
+  });
+  const value = readRecentCodexRateLimitState(client)?.value;
+  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+    windows: [
+      { usedPercent: 20 },
+      { usedPercent: 35, groupLabel: expect.stringMatching(/Reserve/) },
+    ],
+    billing: [{ type: "balance", amount: 8, unit: "credits" }],
+  });
+});
+
+it("displays valid credits from a stale allowance without adopting its capacity", () => {
+  const client = {} as CodexAppServerClient;
+  const resetsAt = Math.ceil(Date.now() / 1000) + 300;
+  const capacity = {
+    limitId: "codex",
+    primary: { usedPercent: 20 },
+    secondary: { usedPercent: 25 },
+  };
+  rememberCodexRateLimitsRead(client, { rateLimits: { ...capacity, credits: { balance: "2" } } });
+  const pending = captureCodexRateLimitCheckpoint();
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      ...capacity,
+      primary: { usedPercent: 100, resetsAt },
+      secondary: { usedPercent: 35 },
+      rateLimitReachedType: "rate_limit_reached",
+    },
+  });
+  const settled = rememberCodexRateLimitsRead(
+    client,
+    {
+      ordinaryUsageAllowed: true,
+      rateLimits: { ...capacity, credits: { balance: "8" } },
+    },
+    pending,
+  );
+  expect(resolveCodexAccountUsageLimitResetAtMs(settled?.value)).toBe(resetsAt * 1000);
+  const value = readRecentCodexRateLimitState(client)?.value;
+  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+    windows: [{ usedPercent: 100, resetAt: resetsAt * 1000 }, { usedPercent: 35 }],
+    billing: [{ type: "balance", amount: 8, unit: "credits" }],
+  });
+});
+
 it.each(["enveloped", "bare", "keyed"] as const)(
   "projects %s cold startup refusal meters after a meterless allowance",
   async (shape) => {

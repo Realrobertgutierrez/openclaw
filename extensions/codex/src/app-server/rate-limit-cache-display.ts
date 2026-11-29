@@ -24,8 +24,11 @@ export type CodexUsageDisplay = {
 export function projectCodexAccountReadDisplay(
   current: CodexUsageDisplay | undefined,
   reply: JsonValue | undefined,
-  order: number,
-  receivedAt: number,
+  {
+    order,
+    receivedAt,
+    discardMeters,
+  }: { order: number; receivedAt: number; discardMeters: boolean },
   newer?: { value: JsonValue; reserve?: JsonObject },
 ): CodexUsageDisplay {
   const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
@@ -35,14 +38,15 @@ export function projectCodexAccountReadDisplay(
   const row = readCodexAccountRateLimitRow(reply);
   const accountMetadata = rememberAccountMetadata(current?.accountMetadata, row, order);
   if (
-    value !== undefined &&
-    readOrdinaryUsageAllowed(reply) === true &&
-    collectCodexRateLimitSnapshots(reply).every(
-      (snapshot) =>
-        !snapshotHasDisplayableData(snapshot) && snapshot.spendControlReached === undefined,
-    )
+    discardMeters ||
+    (value !== undefined &&
+      readOrdinaryUsageAllowed(reply) === true &&
+      collectCodexRateLimitSnapshots(reply).every(
+        (snapshot) =>
+          !snapshotHasDisplayableData(snapshot) && snapshot.spendControlReached === undefined,
+      ))
   ) {
-    // A meterless allowance cannot redate a measurement or replace newer credit details.
+    // A stale or meterless reply can supply metadata without replacing or redating meters.
     return {
       value: applyAccountMetadata(value, accountMetadata, row !== undefined),
       updatedAtMs,
@@ -122,7 +126,14 @@ function mergeRateLimitUpdate(
 ): JsonObject {
   const currentEnvelope = asCodexRateLimitEnvelope(current);
   const currentPrimary = readObjectField(currentEnvelope, "rateLimits");
-  const currentByLimitId = readObjectField(currentEnvelope, "rateLimitsByLimitId");
+  let currentByLimitId = readObjectField(currentEnvelope, "rateLimitsByLimitId");
+  const codexKey = readObjectField(currentByLimitId, "codex");
+  if (currentByLimitId && codexKey && resolveCodexRateLimitId(codexKey) === "gpt-reserve") {
+    // The server can put a name-only Reserve row under the ordinary key.
+    currentByLimitId = { ...currentByLimitId };
+    currentByLimitId["gpt-reserve"] ??= codexKey;
+    delete currentByLimitId.codex;
+  }
   const currentPrimaryLimitId = currentPrimary
     ? resolveCodexRateLimitId(currentPrimary)
     : undefined;

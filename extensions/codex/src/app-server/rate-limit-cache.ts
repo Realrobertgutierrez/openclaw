@@ -306,14 +306,14 @@ export function rememberCodexRateLimitsRead(
   const receivedAt = Date.now();
   const display = projectCodexAccountReadDisplay(
     currentState,
-    value,
-    checkpoint.order,
-    receivedAt,
+    reply,
+    { order: checkpoint.order, receivedAt, discardMeters: value !== reply },
     newerObservation && {
       value: newerObservation.value,
       reserve: readCodexTurnReserveNotification(currentState, checkpoint),
     },
   );
+  const displayChanged = display.accountMetadata !== currentState?.accountMetadata;
   const accountMeters =
     value === undefined
       ? currentState?.accountMeters
@@ -333,7 +333,7 @@ export function rememberCodexRateLimitsRead(
         reportedSpendControlReached: replySpendControl,
       };
     }
-    if (value !== undefined || adoptReplySpending) {
+    if (value !== undefined || adoptReplySpending || displayChanged) {
       rateLimitsByClient.set(client, {
         ...currentState,
         accountMeters,
@@ -393,6 +393,9 @@ export function rememberCodexRateLimitsRead(
       : settled;
   }
   if (value === undefined) {
+    if (displayChanged) {
+      rateLimitsByClient.set(client, { ...currentState, ...display });
+    }
     const spendControlReached =
       replySpendControl === undefined
         ? newerSpendControl
