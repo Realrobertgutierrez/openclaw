@@ -8,7 +8,11 @@ import {
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
-import { resolveCodexAccountUsageLimitResetAtMs, summarizeCodexRateLimits } from "./rate-limits.js";
+import {
+  buildCodexAppServerUsageSnapshot,
+  resolveCodexAccountUsageLimitResetAtMs,
+  summarizeCodexRateLimits,
+} from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   readCodexTurnRateLimits,
@@ -108,6 +112,27 @@ it("merges sparse rolling updates without clearing account metadata", () => {
       codex: mergedCodexSnapshot,
       codex_other: { ...snapshot("codex_other", 75), ...account },
     },
+  });
+});
+
+it("keeps a repeated plan observation newer than a delayed different plan", () => {
+  const client = clientIdentity();
+  const reply = (planType: string) => ({
+    ordinaryUsageAllowed: true,
+    rateLimits: { limitId: "codex", planType },
+  });
+  rememberCodexRateLimitsRead(client, reply("pro"));
+  const older = captureCodexRateLimitCheckpoint();
+  const newer = captureCodexRateLimitCheckpoint();
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { ...snapshot("codex", 100), rateLimitReachedType: "rate_limit_reached" },
+  });
+  rememberCodexRateLimitsRead(client, reply("pro"), newer);
+  rememberCodexRateLimitsRead(client, reply("team"), older);
+  const value = readRecentCodexRateLimitState(client)?.value;
+  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+    plan: "pro",
+    windows: [{ usedPercent: 100 }],
   });
 });
 

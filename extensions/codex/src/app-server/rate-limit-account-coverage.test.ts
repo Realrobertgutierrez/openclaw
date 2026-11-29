@@ -125,7 +125,7 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
     promptError,
     checkpoint: second,
   });
-  expect(billing?.accountBilling).toEqual({ state: "allowed", observedAt: now + 1 });
+  expect(billing?.accountBilling).toMatchObject({ state: "allowed", observedAt: now + 1 });
   expect(billing?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
   const display = readRecentCodexRateLimitState(client);
   expect(display?.updatedAtMs).toBe(now);
@@ -281,39 +281,72 @@ it("keeps a name-only Reserve row when a meterless read adds ordinary credits", 
   });
 });
 
-it("displays valid credits from a stale allowance without adopting its capacity", () => {
+it("keeps ordinary meters when a billing allowance also updates Reserve", () => {
   const client = {} as CodexAppServerClient;
-  const resetsAt = Math.ceil(Date.now() / 1000) + 300;
-  const capacity = {
-    limitId: "codex",
-    primary: { usedPercent: 20 },
-    secondary: { usedPercent: 25 },
-  };
-  rememberCodexRateLimitsRead(client, { rateLimits: { ...capacity, credits: { balance: "2" } } });
-  const pending = captureCodexRateLimitCheckpoint();
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: {
-      ...capacity,
-      primary: { usedPercent: 100, resetsAt },
-      secondary: { usedPercent: 35 },
-      rateLimitReachedType: "rate_limit_reached",
-    },
+  rememberCodexRateLimitsRead(client, { rateLimits: snapshot("codex", 20) });
+  const credits = { limitId: "codex", credits: { balance: "8" } };
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: true,
+    rateLimits: credits,
+    rateLimitsByLimitId: { codex: credits, "gpt-reserve": snapshot("gpt-reserve", 35) },
   });
-  const settled = rememberCodexRateLimitsRead(
-    client,
-    {
-      ordinaryUsageAllowed: true,
-      rateLimits: { ...capacity, credits: { balance: "8" } },
-    },
-    pending,
-  );
-  expect(resolveCodexAccountUsageLimitResetAtMs(settled?.value)).toBe(resetsAt * 1000);
-  const value = readRecentCodexRateLimitState(client)?.value;
-  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
-    windows: [{ usedPercent: 100, resetAt: resetsAt * 1000 }, { usedPercent: 35 }],
+  expect(
+    buildCodexAppServerUsageSnapshot(readRecentCodexRateLimitState(client)?.value, {
+      accountDetails: true,
+    }),
+  ).toMatchObject({
+    windows: [
+      { usedPercent: 20 },
+      { usedPercent: 35, groupLabel: expect.stringMatching(/Reserve/) },
+    ],
     billing: [{ type: "balance", amount: 8, unit: "credits" }],
   });
 });
+
+it.each([undefined, 45])(
+  "keeps independent Reserve and credits when ordinary capacity is stale (newer Reserve: %s)",
+  (newerReserve) => {
+    const client = {} as CodexAppServerClient;
+    const resetsAt = Math.ceil(Date.now() / 1000) + 300;
+    const capacity = {
+      limitId: "codex",
+      primary: { usedPercent: 20 },
+      secondary: { usedPercent: 25 },
+    };
+    rememberCodexRateLimitsRead(client, { rateLimits: { ...capacity, credits: { balance: "2" } } });
+    const pending = captureCodexRateLimitCheckpoint();
+    mergeCodexRateLimitsUpdate(client, {
+      rateLimits: {
+        ...capacity,
+        primary: { usedPercent: 100, resetsAt },
+        secondary: { usedPercent: 35 },
+        rateLimitReachedType: "rate_limit_reached",
+      },
+    });
+    if (newerReserve !== undefined) {
+      mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("gpt-reserve", newerReserve) });
+    }
+    const settled = rememberCodexRateLimitsRead(
+      client,
+      {
+        ordinaryUsageAllowed: true,
+        rateLimits: { ...capacity, credits: { balance: "8" } },
+        rateLimitsByLimitId: { "gpt-reserve": snapshot("gpt-reserve", 30) },
+      },
+      pending,
+    );
+    expect(resolveCodexAccountUsageLimitResetAtMs(settled?.value)).toBe(resetsAt * 1000);
+    const value = readRecentCodexRateLimitState(client)?.value;
+    expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+      windows: [
+        { usedPercent: 100, resetAt: resetsAt * 1000 },
+        { usedPercent: 35 },
+        { usedPercent: newerReserve ?? 30, groupLabel: expect.stringMatching(/Reserve/) },
+      ],
+      billing: [{ type: "balance", amount: 8, unit: "credits" }],
+    });
+  },
+);
 
 it.each(["enveloped", "bare", "keyed"] as const)(
   "projects %s cold startup refusal meters after a meterless allowance",
@@ -538,9 +571,11 @@ it.each([
       undefined,
       expect.anything(),
     );
-    expect(result?.accountBilling).toEqual(
-      billing ? { state: billing, observedAt: now } : undefined,
-    );
+    if (billing) {
+      expect(result?.accountBilling).toMatchObject({ state: billing, observedAt: now });
+    } else {
+      expect(result?.accountBilling).toBeUndefined();
+    }
     expect(result?.turnReserveBlocked).toBe(!ordinaryFailure);
     expect(result?.promptError).toHaveProperty("code", "rate_limit_reached");
     if (billing === "depleted") {
@@ -945,7 +980,7 @@ it.each([
   });
   const recovered = scenario === "measured recovery" || scenario === "newer confirmed recovery";
   if (scenario === "explicit allowance") {
-    expect(settled?.accountBilling).toEqual({ state: "allowed", observedAt: now + 1_000 });
+    expect(settled?.accountBilling).toMatchObject({ state: "allowed", observedAt: now + 1_000 });
   }
   expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
     recovered ? true : undefined,

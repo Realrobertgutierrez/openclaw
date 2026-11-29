@@ -30,7 +30,7 @@ it.each([
   );
   const delayed = refreshCodexUsageLimitPromptError({ client, promptError });
   const latest = await refreshCodexUsageLimitPromptError({ client, promptError });
-  expect(latest?.accountBilling).toEqual({ state: newer, observedAt: now });
+  expect(latest?.accountBilling).toMatchObject({ state: newer, observedAt: now });
   pending.resolve(allowances[older]);
   const stale = await delayed;
   expect(stale?.accountBilling).toBeUndefined();

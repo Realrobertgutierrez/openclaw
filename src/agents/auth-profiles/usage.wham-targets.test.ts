@@ -91,10 +91,13 @@ it.each([true, false])(
         cooldownModel: modelId,
         cooldownReason: "rate_limit",
         cooldownUntil: now + 7_200_000,
+        lastProbeAt: now - 300_000,
       }),
     );
     mockWhamResponse(200, whamResponse(true, whamWindow(100, 3_600)));
     mockCommittedStore(store);
+    await atTime(now - 1, () => reprobe(store, { forModel: modelId, now: now - 1 }));
+    expect(fetchMock).not.toHaveBeenCalled();
     await atTime(now, () => reprobe(store, { forModel: modelId, now }));
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(store.usageStats?.[codexId]?.modelCooldowns?.[modelId]?.until).toBe(now + 3_600_000);

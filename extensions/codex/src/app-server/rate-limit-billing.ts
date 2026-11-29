@@ -7,12 +7,12 @@ import { readCodexAccountSnapshot, readOrdinaryUsageAllowed } from "./rate-limit
 export type CodexAccountBillingObservation = {
   state: "allowed" | "depleted";
   observedAt: number;
-  sameTickRecovery?: true;
+  order: { epoch: number; sequence: number };
 };
 
 const latestBilling = defineCodexBuildState(
   "openclaw.codexAppServerBillingObservation",
-  () => new WeakMap<CodexAppServerClient, CodexAccountBillingObservation & { order: number }>(),
+  () => new WeakMap<CodexAppServerClient, number>(),
 )();
 
 /** Direct credit evidence is independent of the window selected for quota settlement. */
@@ -28,18 +28,14 @@ export function acceptCodexBillingEvidence(
     (!allowed &&
       code !== "workspace_owner_credits_depleted" &&
       code !== "workspace_member_credits_depleted") ||
-    checkpoint.order <= (prior?.order ?? 0)
+    checkpoint.order <= (prior ?? 0)
   ) {
     return undefined;
   }
-  const observedAt = checkpoint.requestedAt;
-  const observation: CodexAccountBillingObservation = {
+  latestBilling.set(client, checkpoint.order);
+  return {
     state: allowed ? "allowed" : "depleted",
-    observedAt,
-    ...(allowed && prior?.state === "depleted" && prior.observedAt === observedAt
-      ? { sameTickRecovery: true }
-      : {}),
+    observedAt: checkpoint.requestedAt,
+    order: { epoch: performance.timeOrigin, sequence: checkpoint.order },
   };
-  latestBilling.set(client, { ...observation, order: checkpoint.order });
-  return observation;
 }

@@ -308,12 +308,11 @@ export function rememberCodexRateLimitsRead(
     currentState,
     reply,
     { order: checkpoint.order, receivedAt, discardMeters: value !== reply },
-    newerObservation && {
-      value: newerObservation.value,
-      reserve: readCodexTurnReserveNotification(currentState, checkpoint),
-    },
+    newerObservation?.value,
   );
-  const displayChanged = display.accountMetadata !== currentState?.accountMetadata;
+  const displayChanged =
+    display.value !== currentState?.value ||
+    display.accountMetadata !== currentState?.accountMetadata;
   const accountMeters =
     value === undefined
       ? currentState?.accountMeters

@@ -129,6 +129,8 @@ export type ProfileUsageStats = {
   lastAccountQuotaAt?: number;
   /** Direct ordinary-use allowance and credit depletion share this clock, not the meter clock. */
   lastAccountBillingAt?: number;
+  /** Orders same-millisecond observations from the same runtime, not across restarts. */
+  lastAccountBillingOrder?: { epoch: number; sequence: number };
   /** Billing backoff from a native account read, separate from generic disables. */
   accountBillingUntil?: number;
   blockedReason?: AuthProfileBlockedReason;

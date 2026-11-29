@@ -18,6 +18,7 @@ export type CodexUsageDisplay = {
   value?: JsonValue;
   updatedAtMs: number;
   accountDisplayOrder?: number;
+  independentDisplayOrders?: ReadonlyMap<string, number>;
   accountMetadata?: AccountMetadata;
 };
 
@@ -29,36 +30,62 @@ export function projectCodexAccountReadDisplay(
     receivedAt,
     discardMeters,
   }: { order: number; receivedAt: number; discardMeters: boolean },
-  newer?: { value: JsonValue; reserve?: JsonObject },
+  newer?: JsonValue,
 ): CodexUsageDisplay {
   const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
   if (reply === undefined) {
-    return { value, updatedAtMs, accountDisplayOrder, accountMetadata: current?.accountMetadata };
+    return {
+      value,
+      updatedAtMs,
+      accountDisplayOrder,
+      independentDisplayOrders: current?.independentDisplayOrders,
+      accountMetadata: current?.accountMetadata,
+    };
   }
-  const row = readCodexAccountRateLimitRow(reply);
-  const accountMetadata = rememberAccountMetadata(current?.accountMetadata, row, order);
-  if (
+  const replyRows = collectCodexRateLimitRows(reply);
+  const account = replyRows.find(isCodexLimitSnapshot);
+  const accountMetadata = rememberAccountMetadata(current?.accountMetadata, account, order);
+  const ordinary = collectCodexRateLimitSnapshots(reply).find(isCodexLimitSnapshot);
+  const keepOrdinary =
     discardMeters ||
     (value !== undefined &&
       readOrdinaryUsageAllowed(reply) === true &&
-      collectCodexRateLimitSnapshots(reply).every(
-        (snapshot) =>
-          !snapshotHasDisplayableData(snapshot) && snapshot.spendControlReached === undefined,
-      ))
-  ) {
-    // A stale or meterless reply can supply metadata without replacing or redating meters.
-    return {
-      value: applyAccountMetadata(value, accountMetadata, row !== undefined),
-      updatedAtMs,
-      accountDisplayOrder,
-      accountMetadata,
-    };
+      (!ordinary ||
+        (!snapshotHasDisplayableData(ordinary) && ordinary.spendControlReached === undefined)));
+  let measured = keepOrdinary
+    ? value
+    : newer === undefined
+      ? reply
+      : mergeAccountReadForDisplay(reply, newer);
+  const priorOrders = current?.independentDisplayOrders;
+  const orders = new Map(keepOrdinary ? priorOrders : undefined);
+  if (!keepOrdinary) {
+    for (const row of replyRows) {
+      const id = resolveCodexRateLimitId(row);
+      if (id !== "codex") {
+        orders.set(id, order);
+      }
+    }
   }
-  const measured = newer ? mergeAccountReadForDisplay(reply, newer.value, newer.reserve) : reply;
+  // Rejecting ordinary capacity does not reject independent usage rows. For
+  // those rows, an in-flight read and a notice compete only within their ID.
+  let updatedIndependent = false;
+  for (const row of keepOrdinary ? replyRows : collectCodexRateLimitRows(value)) {
+    const id = resolveCodexRateLimitId(row);
+    const priorOrder = priorOrders?.get(id) ?? 0;
+    if (id === "codex" || !(keepOrdinary ? order > priorOrder : priorOrder > order)) {
+      continue;
+    }
+    measured = mergeRateLimitUpdate(measured, row, id, false);
+    orders.set(id, keepOrdinary ? order : priorOrder);
+    updatedIndependent = true;
+  }
   return {
-    value: applyAccountMetadata(measured, accountMetadata),
-    updatedAtMs: receivedAt,
-    accountDisplayOrder: row ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
+    value: applyAccountMetadata(measured, accountMetadata, keepOrdinary && account !== undefined),
+    updatedAtMs: !keepOrdinary || updatedIndependent ? receivedAt : updatedAtMs,
+    accountDisplayOrder:
+      !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
+    independentDisplayOrders: orders.size ? orders : undefined,
     accountMetadata,
   };
 }
@@ -88,6 +115,7 @@ export function projectCodexInlineAccountDisplay(
     ),
     updatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
+    independentDisplayOrders: current?.independentDisplayOrders,
     accountMetadata,
   };
 }
@@ -114,6 +142,9 @@ export function projectNoticeDisplay(
     ),
     updatedAtMs: observedAt,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
+    independentDisplayOrders: isAccount
+      ? current?.independentDisplayOrders
+      : new Map(current?.independentDisplayOrders).set(limitId, order),
     accountMetadata,
   };
 }
@@ -172,11 +203,7 @@ function mergeRateLimitUpdate(
   return next;
 }
 
-function mergeAccountReadForDisplay(
-  read: JsonValue,
-  newer: JsonValue,
-  reserve: JsonObject | undefined,
-): JsonValue {
+function mergeAccountReadForDisplay(read: JsonValue, newer: JsonValue): JsonValue {
   const envelope = asCodexRateLimitEnvelope(read);
   const notice = readCodexAccountRateLimitRow(newer);
   const allowance = readOrdinaryUsageAllowed(newer);
@@ -187,12 +214,8 @@ function mergeAccountReadForDisplay(
     return allowance === undefined ? read : { ...envelope, ordinaryUsageAllowed: allowance };
   }
   const prior = readCodexAccountRateLimitRow(envelope);
-  // Keep the read’s independent meters for display without giving them settlement authority.
-  const readWithReserve = reserve
-    ? mergeRateLimitUpdate(read, reserve, "gpt-reserve", false)
-    : read;
   const merged = mergeRateLimitUpdate(
-    readWithReserve,
+    read,
     {
       ...prior,
       ...notice,

@@ -322,6 +322,7 @@ it("orders native billing independently of meter commits and successful turns", 
     ...profile,
     state: "depleted",
     observedAt,
+    order: { epoch: observedAt - 100, sequence: 1 },
   });
   const promptError = new Error("Native account quota refusal");
   recordNativeRateLimitFailure(promptError, { kind: "account", reason: "billing" });
@@ -355,7 +356,12 @@ it("orders native billing independently of meter commits and successful turns", 
   expect(loadStore(auth.agentDir).usageStats?.[profileId]?.accountBillingUntil).toBe(
     billingDeadline,
   );
-  await settleBilling({ ...profile, state: "allowed", observedAt, sameTickRecovery: true });
+  await settleBilling({
+    ...profile,
+    state: "allowed",
+    observedAt,
+    order: { epoch: observedAt - 100, sequence: 2 },
+  });
   await settleBilling({ ...profile, state: "depleted", observedAt: observedAt - 1 });
   const recovered = loadStore(auth.agentDir);
   expect(recovered.usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
@@ -384,6 +390,34 @@ it("does not relabel an active permanent-auth disable as ordinary billing", asyn
   expect(loadStore(auth.agentDir).usageStats?.[profileId]).toMatchObject(disabled);
   expect(loadStore(auth.agentDir).usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
 });
+
+it.each(["allowed", "depleted"] as const)(
+  "keeps later same-tick billing evidence (%s) when it commits first",
+  async (state) => {
+    const observedAt = Date.now();
+    using _ = vi.spyOn(Date, "now").mockReturnValue(observedAt);
+    const epoch = observedAt - 100;
+    const auth = fixture();
+    const profile = { ...auth, profileId };
+    await settleBilling({ ...profile, state, observedAt, order: { epoch, sequence: 2 } });
+    clearRuntimeAuthProfileStoreSnapshots();
+    await settleBilling({
+      ...profile,
+      store: loadStore(auth.agentDir),
+      state: state === "allowed" ? "depleted" : "allowed",
+      observedAt,
+      order: { epoch, sequence: 1 },
+    });
+    clearRuntimeAuthProfileStoreSnapshots();
+    const recovered = loadStore(auth.agentDir);
+    expect(recovered.usageStats?.[profileId]?.accountBillingUntil).toBe(
+      state === "allowed" ? undefined : observedAt + 600_000,
+    );
+    expect(isProfileInCooldown(recovered, profileId, observedAt + 1, "sibling")).toBe(
+      state === "depleted",
+    );
+  },
+);
 
 it.each(["legacy", "generic", "generic after native"])(
   "does not clear an independent %s billing disable on native allowance",

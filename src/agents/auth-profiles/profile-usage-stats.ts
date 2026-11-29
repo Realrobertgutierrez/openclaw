@@ -1,4 +1,8 @@
-import { asDateTimestampMs, asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import {
+  asDateTimestampMs,
+  asFiniteNumber,
+  asPositiveSafeInteger,
+} from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isStringOption } from "../../utils/string-readers.js";
@@ -64,6 +68,13 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   setStat("blockedUntil", asFiniteNumber(raw.blockedUntil));
   setStat("lastAccountQuotaAt", asDateTimestampMs(raw.lastAccountQuotaAt));
   setStat("lastAccountBillingAt", asDateTimestampMs(raw.lastAccountBillingAt));
+  if (stats.lastAccountBillingAt !== undefined && isRecord(raw.lastAccountBillingOrder)) {
+    const epoch = asDateTimestampMs(raw.lastAccountBillingOrder.epoch);
+    const sequence = asPositiveSafeInteger(raw.lastAccountBillingOrder.sequence);
+    if (epoch !== undefined && sequence !== undefined) {
+      stats.lastAccountBillingOrder = { epoch, sequence };
+    }
+  }
   setStat("accountBillingUntil", asDateTimestampMs(raw.accountBillingUntil));
   setStat("blockedReason", normalizeEnumValue(raw.blockedReason, AUTH_BLOCKED_REASONS));
   setStat("blockedSource", normalizeEnumValue(raw.blockedSource, AUTH_BLOCKED_SOURCES));
@@ -183,6 +194,7 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
         until,
         reason: "subscription_limit",
         ...(stats.blockedSource ? { source: stats.blockedSource } : {}),
+        ...(stats.lastProbeAt === undefined ? {} : { lastProbeAt: stats.lastProbeAt }),
         ...(current?.reason === "rate_limit" ? { throttle: current } : {}),
       });
     }
