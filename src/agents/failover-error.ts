@@ -39,6 +39,7 @@ import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessSessionSupersededError,
   isAgentHarnessPreflightError,
+  readNativeRateLimitFailure,
 } from "./harness/errors.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
@@ -441,6 +442,10 @@ function resolveFailoverClassificationFromErrorInternal(
     };
   }
   const signal = normalizeErrorSignal(err, providerHint);
+  const nativeQuota = readNativeRateLimitFailure(err);
+  if (!signal.code && nativeQuota?.kind === "account" && nativeQuota.reason === "billing") {
+    return { kind: "reason", reason: "billing" };
+  }
   const classification = classifyFailoverSignal(signal);
   const nestedCandidates = getNestedErrorCandidates(err);
 

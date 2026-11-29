@@ -270,16 +270,20 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   const readCause = observation.fromAccountRead
     ? readCodexAccountSnapshot(observation.value)?.rateLimitReachedType
     : undefined;
+  const confirmedCreditDepletion =
+    blockedUntil === undefined &&
+    (readCause === "workspace_owner_credits_depleted" ||
+      readCause === "workspace_member_credits_depleted");
   // Ordinary quota can update a saved profile without explaining a separate Reserve failure.
   // Carry the retry disposition even for a native-owned account with no profile to update.
-  if (
-    !turnReserveBlocked &&
-    (typeof blockedUntil === "number" ||
-      (blockedUntil === undefined &&
-        (readCause === "workspace_owner_credits_depleted" ||
-          readCause === "workspace_member_credits_depleted")))
-  ) {
-    recordNativeRateLimitFailure(promptError, { kind: "account" });
+  if (!turnReserveBlocked && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
+    // A direct account read can establish billing independently of the turn's code.
+    const untyped =
+      promptError instanceof CodexUsageLimitPromptError && promptError.code === undefined;
+    recordNativeRateLimitFailure(promptError, {
+      kind: "account",
+      ...(confirmedCreditDepletion && untyped ? { reason: "billing" } : {}),
+    });
   }
   const authProfileId = params.authProfileId?.trim();
   if (blockedUntil === undefined || !authProfileId || !params.params.authProfileStore) {
