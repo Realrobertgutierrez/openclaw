@@ -63,6 +63,7 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   setStat("lastUsed", asFiniteNumber(raw.lastUsed));
   setStat("blockedUntil", asFiniteNumber(raw.blockedUntil));
   setStat("lastAccountQuotaAt", asDateTimestampMs(raw.lastAccountQuotaAt));
+  setStat("lastAccountBillingAt", asDateTimestampMs(raw.lastAccountBillingAt));
   setStat("blockedReason", normalizeEnumValue(raw.blockedReason, AUTH_BLOCKED_REASONS));
   setStat("blockedSource", normalizeEnumValue(raw.blockedSource, AUTH_BLOCKED_SOURCES));
   setStat("blockedModel", normalizeOptionalString(raw.blockedModel));

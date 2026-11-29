@@ -89,6 +89,7 @@ export function resetAuthProfileFailureState(
     errorCount: 0,
     ...clearedWindows,
     lastAccountQuotaAt: successfulModel === undefined ? undefined : existing.lastAccountQuotaAt,
+    lastAccountBillingAt: successfulModel === undefined ? undefined : existing.lastAccountBillingAt,
     ...(keepAccountBlock
       ? {
           blockedUntil: existing.blockedUntil,

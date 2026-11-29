@@ -13,6 +13,10 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
+  readCodexBillingEvidence,
+  type CodexAccountBillingObservation,
+} from "./rate-limit-billing.js";
+import {
   captureCodexRateLimitCheckpoint,
   isUntimedCodexAccountRead,
   projectCodexAccountWindows,
@@ -34,7 +38,6 @@ import {
   formatCodexUsageLimitErrorMessage,
   readCodexAccountSnapshot,
   readCodexRateLimitReachedType,
-  readOrdinaryUsageAllowed,
   resolveCodexAccountUsageLimitResetAtMs,
   resolveCodexTurnReserveBlock,
   selectSnapshotBlockingReset,
@@ -106,7 +109,7 @@ type CodexUsageLimitErrorResult = {
   message: string;
   promptError: Error;
   rateLimitsForProfile?: CodexRateLimitObservation;
-  accountBillingDepletedAt?: number;
+  accountBilling?: CodexAccountBillingObservation;
   turnReserveBlocked?: boolean;
 };
 
@@ -262,7 +265,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
 }): Promise<void> {
   const {
     rateLimitsForProfile: observation,
-    accountBillingDepletedAt,
+    accountBilling,
     promptError,
     turnReserveBlocked,
   } = params.failure;
@@ -271,7 +274,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     settledReset ??
     resolveObservedAccountReset(observation, "lower-bound") ??
     (observation?.confirmedAccountCapacity ? null : undefined);
-  const confirmedCreditDepletion = accountBillingDepletedAt !== undefined;
+  const confirmedCreditDepletion = accountBilling?.state === "depleted";
   // Ordinary quota can update a saved profile without explaining a separate Reserve failure.
   // Carry the retry disposition even for a native-owned account with no profile to update.
   if (!turnReserveBlocked && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
@@ -292,11 +295,11 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     runId: params.params.runId,
   };
   try {
-    if (confirmedCreditDepletion) {
+    if (accountBilling) {
       await markAuthProfileBlockedUntil({
         ...profile,
-        accountBillingDepleted: true,
-        observedAt: accountBillingDepletedAt,
+        accountBilling: accountBilling.state,
+        observedAt: accountBilling.observedAt,
       });
     }
     if (observation && blockedUntil !== undefined) {
@@ -530,7 +533,7 @@ async function refreshCodexUsageLimitError(params: {
     message,
     turnReserveBlocked: turnReserveBlock !== null,
     promptError,
-    accountBillingDepletedAt: accountRead?.billingDepletedAt,
+    accountBilling: accountRead?.billing,
     rateLimitsForProfile: settledObservation
       ? {
           ...settledObservation,
@@ -545,7 +548,13 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   client: CodexAppServerClient;
   timeoutMs?: number;
   signal?: AbortSignal;
-}): Promise<{ observation?: CodexRateLimitObservation; billingDepletedAt?: number } | undefined> {
+}): Promise<
+  | {
+      observation?: CodexRateLimitObservation;
+      billing?: CodexAccountBillingObservation;
+    }
+  | undefined
+> {
   if (params.signal?.aborted) {
     return undefined;
   }
@@ -557,18 +566,10 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
       signal: params.signal,
     });
     const observation = rememberCodexRateLimitsRead(params.client, rateLimits, checkpoint);
-    const code = readCodexAccountSnapshot(rateLimits)?.rateLimitReachedType;
-    // Newer meter timing does not establish that workspace credit is available.
-    const creditDepleted =
-      (code === "workspace_owner_credits_depleted" ||
-        code === "workspace_member_credits_depleted") &&
-      readOrdinaryUsageAllowed(rateLimits) !== true &&
-      !(
-        observation &&
-        observation.order > checkpoint.order &&
-        readOrdinaryUsageAllowed(observation.value) === true
-      );
-    return { observation, billingDepletedAt: creditDepleted ? checkpoint.requestedAt : undefined };
+    return {
+      observation,
+      billing: readCodexBillingEvidence(rateLimits, checkpoint, observation),
+    };
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {
       error: formatErrorMessage(error),

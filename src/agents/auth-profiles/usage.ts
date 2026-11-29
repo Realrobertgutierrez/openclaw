@@ -670,11 +670,11 @@ export async function markAuthProfileBlockedUntil(
         modelId?: string;
         /** Partial account evidence can establish or extend, but cannot relax an account hold. */
         partialAccountQuota?: boolean;
-        accountBillingDepleted?: never;
+        accountBilling?: never;
       }
     | {
-        /** A directly confirmed balance denial has no provider reset. */
-        accountBillingDepleted: true;
+        /** Direct billing evidence is separate from subscription meters. */
+        accountBilling: "depleted" | "allowed";
         source: "codex_rate_limits";
         observedAt: number;
         blockedUntil?: never;
@@ -683,15 +683,14 @@ export async function markAuthProfileBlockedUntil(
       }
   ),
 ): Promise<void> {
-  const { store, profileId, blockedUntil, agentDir, modelId, source, accountBillingDepleted } =
-    params;
+  const { store, profileId, blockedUntil, agentDir, modelId, source, accountBilling } = params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
   const observedProfile = store.profiles[profileId];
   if (
     !observedProfile ||
     observedAt === undefined ||
     (blockedUntil === null && (params.observedAt === undefined || modelId)) ||
-    (!accountBillingDepleted && blockedUntil !== null && !isFutureDateTimestampMs(blockedUntil))
+    (!accountBilling && blockedUntil !== null && !isFutureDateTimestampMs(blockedUntil))
   ) {
     return;
   }
@@ -705,7 +704,7 @@ export async function markAuthProfileBlockedUntil(
       const now = asDateTimestampMs(Date.now());
       if (
         !profileLocal ||
-        (accountBillingDepleted && profileLocal.setup?.replacement) ||
+        (accountBilling && profileLocal.setup?.replacement) ||
         (checkCredential && !isSameQuotaCredential(observedProfile, profileLocal)) ||
         now === undefined ||
         (typeof blockedUntil === "number" && blockedUntil <= now)
@@ -715,6 +714,7 @@ export async function markAuthProfileBlockedUntil(
       const nextStats = reduceAuthProfileQuota({
         existing: freshStore.usageStats?.[profileId] ?? {},
         blockedUntil,
+        accountBilling,
         source,
         modelId,
         observedAt,

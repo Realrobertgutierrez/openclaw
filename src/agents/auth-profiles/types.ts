@@ -127,6 +127,8 @@ export type ProfileUsageStats = {
   blockedUntil?: number;
   /** Latest settled account-quota observation, including confirmed recovery. */
   lastAccountQuotaAt?: number;
+  /** Direct ordinary-use allowance and credit depletion share this clock, not the meter clock. */
+  lastAccountBillingAt?: number;
   blockedReason?: AuthProfileBlockedReason;
   blockedSource?: AuthProfileBlockedSource;
   /** @deprecated Legacy model scope; use modelCooldowns. */

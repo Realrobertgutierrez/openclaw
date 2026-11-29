@@ -289,8 +289,8 @@ function reconcileAccountQuota(
 /** Apply native account or timed model quota evidence to the current usage row. */
 export function reduceAuthProfileQuota(params: {
   existing: ProfileUsageStats;
-  /** Undefined is a directly confirmed billing denial with no provider deadline. */
   blockedUntil: number | null | undefined;
+  accountBilling?: "depleted" | "allowed";
   source: AuthProfileBlockedSource;
   modelId?: string;
   observedAt: number;
@@ -299,6 +299,48 @@ export function reduceAuthProfileQuota(params: {
   now: number;
 }): ProfileUsageStats | undefined {
   const { existing, blockedUntil, source, modelId, observedAt, reportedAt, now } = params;
+  if (params.accountBilling) {
+    const clearsBilling = params.accountBilling === "allowed";
+    const nativeBilling =
+      existing.disabledReason === "billing" && existing.disabledSource === "codex_rate_limits";
+    const previousBillingAt = existing.lastAccountBillingAt ?? 0;
+    if (
+      previousBillingAt > observedAt ||
+      (previousBillingAt === observedAt && (clearsBilling || nativeBilling))
+    ) {
+      return undefined;
+    }
+    if (clearsBilling) {
+      const { billing = 0, ...otherFailures } = existing.failureCounts ?? {};
+      return {
+        ...existing,
+        lastAccountBillingAt: observedAt,
+        ...(nativeBilling
+          ? {
+              disabledUntil: undefined,
+              disabledReason: undefined,
+              disabledSource: undefined,
+              failureCounts: Object.keys(otherFailures).length ? otherFailures : undefined,
+              errorCount: Math.max((existing.errorCount ?? 0) - billing, 0),
+            }
+          : {}),
+      };
+    }
+    if (
+      existing.disabledReason === "auth_permanent" &&
+      isActiveUnusableWindow(existing.disabledUntil, now)
+    ) {
+      return undefined;
+    }
+    return {
+      ...computeNextProfileUsageStats({ existing, now, observedAt, reason: "billing" }),
+      disabledSource: source,
+      lastAccountBillingAt: observedAt,
+    };
+  }
+  if (blockedUntil === undefined) {
+    return undefined;
+  }
   const key = modelId ? modelCooldownKey(modelId) : "";
   // Codex's successful turns can spend Reserve, so only observed ordinary
   // quota can supersede a separate ordinary account read.
@@ -310,19 +352,6 @@ export function reduceAuthProfileQuota(params: {
       );
   if (latest > observedAt) {
     return undefined;
-  }
-  if (blockedUntil === undefined) {
-    if (
-      existing.disabledReason === "auth_permanent" &&
-      isActiveUnusableWindow(existing.disabledUntil, now)
-    ) {
-      return undefined;
-    }
-    return {
-      ...computeNextProfileUsageStats({ existing, now, observedAt, reason: "billing" }),
-      disabledSource: source,
-      lastAccountQuotaAt: observedAt,
-    };
   }
   if (
     !key &&

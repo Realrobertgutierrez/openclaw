@@ -305,14 +305,20 @@ it("resets stale billing backoff and preserves its deadline on retry", async () 
   expect(loadStore(auth.agentDir).usageStats?.[profileId]?.disabledUntil).toBe(deadline);
 });
 
-it("keeps confirmed ordinary billing after a successful turn and avoids duplicate failure bookkeeping", async () => {
+it("orders native billing independently of meter commits and successful turns", async () => {
   const auth = fixture();
   const observedAt = Date.now();
-  const profile = { ...auth, profileId };
+  const profile = { ...auth, profileId, source: "codex_rate_limits" as const };
+  const meterDeadline = observedAt + 120_000;
   await blockUntil({
     ...profile,
-    source: "codex_rate_limits",
-    accountBillingDepleted: true,
+    store: loadStore(auth.agentDir),
+    blockedUntil: meterDeadline,
+    observedAt: observedAt + 2,
+  });
+  await blockUntil({
+    ...profile,
+    accountBilling: "depleted",
     observedAt,
   });
   const promptError = new Error("Native account quota refusal");
@@ -323,7 +329,7 @@ it("keeps confirmed ordinary billing after a successful turn and avoids duplicat
   const failure = store.usageStats?.[profileId];
   expect(failure).toMatchObject({ disabledReason: "billing", failureCounts: { billing: 1 } });
   assert(failure?.disabledUntil !== undefined);
-  expect(failure.blockedUntil).toBeUndefined();
+  expect(failure.blockedUntil).toBe(meterDeadline);
 
   await markAuthProfileSuccess({ ...profile, store, provider: "anthropic", modelId: "chat" });
   clearRuntimeAuthProfileStoreSnapshots();
@@ -331,10 +337,19 @@ it("keeps confirmed ordinary billing after a successful turn and avoids duplicat
   expect(settled.usageStats?.[profileId]).toMatchObject({
     disabledReason: "billing",
     disabledUntil: failure.disabledUntil,
+    blockedUntil: meterDeadline,
     lastSuccessAt: expect.any(Number),
   });
   expect(isProfileInCooldown(settled, profileId, failure.disabledUntil - 1, "sibling")).toBe(true);
   expect(isProfileInCooldown(settled, profileId, failure.disabledUntil, "sibling")).toBe(false);
+  await blockUntil({ ...profile, accountBilling: "allowed", observedAt: observedAt - 1 });
+  expect(loadStore(auth.agentDir).usageStats?.[profileId]?.disabledReason).toBe("billing");
+  await blockUntil({ ...profile, accountBilling: "allowed", observedAt: observedAt + 1 });
+  await blockUntil({ ...profile, accountBilling: "depleted", observedAt });
+  const recovered = loadStore(auth.agentDir);
+  expect(recovered.usageStats?.[profileId]?.disabledReason).toBeUndefined();
+  expect(recovered.usageStats?.[profileId]?.blockedUntil).toBe(meterDeadline);
+  expect(isProfileInCooldown(recovered, profileId, meterDeadline, "sibling")).toBe(false);
 });
 
 it("does not relabel an active permanent-auth disable as ordinary billing", async () => {
@@ -345,7 +360,7 @@ it("does not relabel an active permanent-auth disable as ordinary billing", asyn
     ...auth,
     profileId,
     source: "codex_rate_limits",
-    accountBillingDepleted: true,
+    accountBilling: "depleted",
     observedAt: now,
   });
   clearRuntimeAuthProfileStoreSnapshots();
