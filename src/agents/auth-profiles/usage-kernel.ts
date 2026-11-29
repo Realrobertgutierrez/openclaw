@@ -70,6 +70,7 @@ export function recordAuthProfileUsageInDatabase(
             },
             reduction.modelId ?? null,
             now,
+            reduction.preserveOrdinaryBilling,
           )
         : undefined
       : reduceAuthProfileFailure(profile, previous, reduction, now);

@@ -29,6 +29,7 @@ const POST_RUN_AUTH_PROFILE_SUCCESS_SLOW_MS = 1_000;
 export function markEmbeddedRunAuthProfileSuccess(input: {
   authProfileStateMode?: "read-write" | "read-only";
   profileId?: string;
+  preserveOrdinaryBilling?: boolean;
   profileStore: AuthProfileStore;
   provider: string;
   modelId?: string;
@@ -50,6 +51,7 @@ export function markEmbeddedRunAuthProfileSuccess(input: {
     modelId: input.modelId,
     profileId: successProfileId,
     agentDir: input.agentDir,
+    preserveOrdinaryBilling: input.preserveOrdinaryBilling,
   })
     .then(() => {
       const durationMs = Date.now() - successStarted;

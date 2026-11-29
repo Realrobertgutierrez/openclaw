@@ -35,7 +35,7 @@ export const AUTH_PROFILE_FAILURE_REASONS: ReadonlySet<AuthProfileFailureReason>
 const [blockedFields, cooldownFields, disabledFields] = [
   ["blockedUntil", "blockedReason", "blockedSource", "blockedModel", "blockedScope"],
   ["cooldownUntil", "cooldownReason", "cooldownClassification", "cooldownModel"],
-  ["disabledUntil", "disabledReason", "disabledSource"],
+  ["disabledUntil", "disabledReason"],
 ] as const;
 const expiryWindows = [cooldownFields, blockedFields, disabledFields];
 const clearedWindows = Object.fromEntries(
@@ -55,6 +55,7 @@ export function resetAuthProfileFailureState(
   overrides?: Partial<ProfileUsageStats>,
   successfulModel?: string | null,
   settledAt = overrides?.lastSuccessAt ?? 0,
+  preserveOrdinaryBilling = false,
 ): ProfileUsageStats {
   const key = successfulModel ? modelCooldownKey(successfulModel) : undefined;
   const succeededAt = overrides?.lastSuccessAt;
@@ -64,11 +65,11 @@ export function resetAuthProfileFailureState(
     (existing.blockedUntil ?? 0) > settledAt &&
     (existing.blockedSource === "codex_rate_limits" ||
       (existing.lastAccountQuotaAt ?? 0) > succeededAt);
-  const keepAccountBilling =
+  const keepGenericBilling =
+    preserveOrdinaryBilling &&
     succeededAt !== undefined &&
-    (existing.disabledUntil ?? 0) > settledAt &&
     existing.disabledReason === "billing" &&
-    existing.disabledSource === "codex_rate_limits";
+    isActiveUnusableWindow(existing.disabledUntil, settledAt);
   const modelCooldowns =
     successfulModel === undefined
       ? undefined
@@ -89,7 +90,8 @@ export function resetAuthProfileFailureState(
     errorCount: 0,
     ...clearedWindows,
     lastAccountQuotaAt: successfulModel === undefined ? undefined : existing.lastAccountQuotaAt,
-    lastAccountBillingAt: successfulModel === undefined ? undefined : existing.lastAccountBillingAt,
+    lastAccountBillingAt: succeededAt === undefined ? undefined : existing.lastAccountBillingAt,
+    accountBillingUntil: succeededAt === undefined ? undefined : existing.accountBillingUntil,
     ...(keepAccountBlock
       ? {
           blockedUntil: existing.blockedUntil,
@@ -98,11 +100,12 @@ export function resetAuthProfileFailureState(
         }
       : {}),
     failureCounts: undefined,
-    ...(keepAccountBilling
+    ...(keepGenericBilling
       ? {
           disabledUntil: existing.disabledUntil,
           disabledReason: existing.disabledReason,
-          disabledSource: existing.disabledSource,
+          errorCount: existing.errorCount,
+          failureCounts: existing.failureCounts,
         }
       : {}),
     modelCooldowns,
@@ -240,6 +243,7 @@ export function resolveProfileUnusableUntil(
     blockedUntil,
     cooldownUntil,
     stats.disabledUntil,
+    stats.accountBillingUntil,
     scopedUntil !== undefined && scopedUntil > modelWindowsAfter ? scopedUntil : undefined,
   ]
     .map((value) => asDateTimestampMs(value))
@@ -300,8 +304,26 @@ function shouldBypassModelScopedCooldown(
   return (
     isCooldownScopedToDifferentModel(stats, forModel) &&
     !isBlockedWindowActiveForModel(stats, now, forModel) &&
-    !isActiveUnusableWindow(stats.disabledUntil, now)
+    readActiveProfileDisable(stats, now) === undefined
   );
+}
+
+/** The active account disable with the latest deadline, for scalar displays. */
+export function readActiveProfileDisable(
+  stats: ProfileUsageStats | undefined,
+  now: number,
+): { until: number; reason?: AuthProfileFailureReason } | undefined {
+  if (!stats) {
+    return undefined;
+  }
+  const generic = isActiveUnusableWindow(stats.disabledUntil, now)
+    ? stats.disabledUntil
+    : undefined;
+  const billing = stats.accountBillingUntil;
+  if (billing !== undefined && billing > (generic ?? 0) && isActiveUnusableWindow(billing, now)) {
+    return { until: billing, reason: "billing" };
+  }
+  return generic === undefined ? undefined : { until: generic, reason: stats.disabledReason };
 }
 
 /** Checks one model, only profile-wide windows (null), or all recorded windows (omitted). */
@@ -358,7 +380,7 @@ export function getSoonestCooldownExpiry(
         isActiveUnusableWindow(stats.cooldownUntil, ts) &&
         !isCooldownScopedToDifferentModel(stats, forModel)
       ) &&
-      !isActiveUnusableWindow(stats.disabledUntil, ts);
+      readActiveProfileDisable(stats, ts) === undefined;
     if (matchingModelScopedCooldown) {
       latestMatchingModelCooldown =
         latestMatchingModelCooldown === null ? until : Math.max(latestMatchingModelCooldown, until);
@@ -448,14 +470,12 @@ export function resolveProfilesUnavailableReason(params: {
       continue;
     }
 
-    const disabledActive = isActiveUnusableWindow(stats.disabledUntil, now);
-    if (
-      disabledActive &&
-      stats.disabledReason &&
-      AUTH_PROFILE_FAILURE_REASONS.has(stats.disabledReason)
-    ) {
+    const disabledReason =
+      (isActiveUnusableWindow(stats.disabledUntil, now) && stats.disabledReason) ||
+      readActiveProfileDisable(stats, now)?.reason;
+    if (disabledReason && AUTH_PROFILE_FAILURE_REASONS.has(disabledReason)) {
       // Disabled reasons are explicit and high-signal; weight heavily.
-      addScore(stats.disabledReason, 1_000);
+      addScore(disabledReason, 1_000);
       continue;
     }
 

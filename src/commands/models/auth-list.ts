@@ -9,6 +9,7 @@ import {
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import {
   isActiveUnusableWindow,
+  readActiveProfileDisable,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
@@ -47,9 +48,8 @@ export async function modelsAuthListCommand(
     const profileCooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
       ? timestampMsToIsoString(usage?.cooldownUntil)
       : undefined;
-    const disabledUntil = isActiveUnusableWindow(usage?.disabledUntil, now)
-      ? timestampMsToIsoString(usage?.disabledUntil)
-      : undefined;
+    const disable = readActiveProfileDisable(usage, now);
+    const disabledUntil = timestampMsToIsoString(disable?.until);
     const modelCooldowns = Object.entries(usage?.modelCooldowns ?? {}).flatMap(([modelId, entry]) =>
       (entry.reason === "subscription_limit" && entry.throttle
         ? [entry, entry.throttle]
@@ -91,11 +91,7 @@ export async function modelsAuthListCommand(
       disabledUntil || cooldownUntil || modelThrottles.length > 0
         ? buildAuthProfileUnusableHint({
             kind: disabledUntil ? "disabled" : "cooldown",
-            reason: disabledUntil
-              ? usage?.disabledReason
-              : cooldownUntil
-                ? cooldownReason
-                : "rate_limit",
+            reason: disabledUntil ? disable?.reason : cooldownUntil ? cooldownReason : "rate_limit",
             provider: profile.provider,
             profileId,
           })
@@ -124,7 +120,7 @@ export async function modelsAuthListCommand(
       ...(profileCooldownUntil && usage?.cooldownClassification
         ? { cooldownClassification: usage.cooldownClassification }
         : {}),
-      ...(disabledUntil && usage?.disabledReason ? { disabledReason: usage.disabledReason } : {}),
+      ...(disabledUntil && disable?.reason ? { disabledReason: disable.reason } : {}),
       ...(recoveryHint ? { recoveryHint } : {}),
     });
   }

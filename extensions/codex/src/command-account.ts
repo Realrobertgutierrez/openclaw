@@ -2,6 +2,7 @@ import {
   ensureAuthProfileStoreAsync,
   resolveAuthProfileEligibility,
   resolveProfileUnusableUntilForDisplay,
+  resolveProfilesUnavailableReason,
   type AuthProfileCredential,
   type AuthProfileFailureReason,
   type AuthProfileStore,
@@ -164,7 +165,13 @@ function describeInactiveProfileStatus(params: {
   }
   const unusableUntil = resolveProfileUnusableUntilForDisplay(params.store, params.profileId, null);
   if (isActiveUntil(unusableUntil, params.now)) {
-    return describeFailureStatus(stats?.disabledReason ?? stats?.cooldownReason, params.credential);
+    const reason = resolveProfilesUnavailableReason({
+      store: params.store,
+      profileIds: [params.profileId],
+      forModel: null,
+      now: params.now,
+    });
+    return describeFailureStatus(reason ?? undefined, params.credential);
   }
   const eligibility = resolveAuthProfileEligibility({
     cfg: params.config,

@@ -68,6 +68,7 @@ import {
 } from "./incomplete-turn-resolution.js";
 import type { RunEmbeddedAgentInternalParams as TerminalRunParams } from "./internal-params.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
+import { CODEX_HARNESS_ID } from "./runtime-resolution.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import {
   isEmbeddedRunTerminalAbort,
@@ -495,6 +496,10 @@ async function completeEmbeddedRun(
     markEmbeddedRunAuthProfileSuccess({
       authProfileStateMode: input.runParams.authProfileStateMode,
       profileId: input.authProfileId,
+      // A Codex reply may spend Reserve without proving ordinary capacity.
+      ...(input.pluginHarnessOwnsTransport && input.agentHarnessId === CODEX_HARNESS_ID
+        ? { preserveOrdinaryBilling: true }
+        : {}),
       profileStore: input.profileFailureStore,
       provider: input.provider,
       modelId: input.modelId,

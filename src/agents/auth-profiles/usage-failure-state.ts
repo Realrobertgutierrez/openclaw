@@ -32,9 +32,10 @@ type BackoffFailureReason = Extract<AuthProfileFailureReason, "billing" | "auth_
 const FAILURE_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Keep the initial billing disable short so inline API keys can retry soon
 // after recharge, even though they cannot probe during an active window.
+export const AUTH_PROFILE_BILLING_BACKOFF_MS = 10 * 60 * 1000;
 const FAILURE_BACKOFF_POLICIES = {
   billing: {
-    baseMs: 10 * 60 * 1000,
+    baseMs: AUTH_PROFILE_BILLING_BACKOFF_MS,
     maxMs: 24 * 60 * 60 * 1000,
   },
   auth_permanent: {
@@ -128,7 +129,13 @@ export function computeNextProfileUsageStats(params: {
   // the old counters when the lock-based updater reads a fresh store. Without
   // this check, stale error counts from an expired cooldown cause the next
   // failure to escalate to a much longer cooldown (e.g. 1 min → 25 min).
-  const unusableUntil = resolveProfileUnusableUntil(params.existing, null);
+  // A native billing window cannot defer recovery of the generic failure counters.
+  const unusableUntil = resolveProfileUnusableUntil(
+    params.existing.accountBillingUntil === undefined
+      ? params.existing
+      : { ...params.existing, accountBillingUntil: undefined },
+    null,
+  );
   const previousCooldownExpired = typeof unusableUntil === "number" && params.now >= unusableUntil;
 
   const shouldResetCounters = windowExpired || previousCooldownExpired;
@@ -162,8 +169,6 @@ export function computeNextProfileUsageStats(params: {
       : recomputedUntil;
   if (disabledFailureReason) {
     updatedStats.disabledReason = disabledFailureReason;
-    // The native reducer labels a disable only when it owns the evidence.
-    updatedStats.disabledSource = undefined;
   } else {
     updatedStats.cooldownReason = params.reason;
     updatedStats.cooldownClassification = undefined;

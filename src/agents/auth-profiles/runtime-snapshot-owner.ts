@@ -399,6 +399,7 @@ export function runtimeAuthMetadataState(
                 : undefined,
               disabledUntil: stats.disabledUntil,
               disabledReason: stats.disabledReason,
+              accountBillingUntil: stats.accountBillingUntil,
             };
             return Object.values(availability).some((value) => value !== undefined)
               ? [[profileId, availability] as const]

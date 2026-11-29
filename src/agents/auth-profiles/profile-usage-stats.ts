@@ -64,6 +64,7 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   setStat("blockedUntil", asFiniteNumber(raw.blockedUntil));
   setStat("lastAccountQuotaAt", asDateTimestampMs(raw.lastAccountQuotaAt));
   setStat("lastAccountBillingAt", asDateTimestampMs(raw.lastAccountBillingAt));
+  setStat("accountBillingUntil", asDateTimestampMs(raw.accountBillingUntil));
   setStat("blockedReason", normalizeEnumValue(raw.blockedReason, AUTH_BLOCKED_REASONS));
   setStat("blockedSource", normalizeEnumValue(raw.blockedSource, AUTH_BLOCKED_SOURCES));
   setStat("blockedModel", normalizeOptionalString(raw.blockedModel));
@@ -79,9 +80,6 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   );
   setStat("disabledUntil", asFiniteNumber(raw.disabledUntil));
   setStat("disabledReason", normalizeEnumValue(raw.disabledReason, AUTH_PROFILE_FAILURE_REASONS));
-  if (stats.disabledReason === "billing") {
-    setStat("disabledSource", normalizeEnumValue(raw.disabledSource, AUTH_BLOCKED_SOURCES));
-  }
   setStat("errorCount", asFiniteNumber(raw.errorCount));
   setStat("failureCounts", normalizeFailureCounts(raw.failureCounts));
   setStat("lastFailureAt", asFiniteNumber(raw.lastFailureAt));

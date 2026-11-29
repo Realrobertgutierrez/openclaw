@@ -306,8 +306,9 @@ it("resets stale billing backoff and preserves its deadline on retry", async () 
 });
 
 it("orders native billing independently of meter commits and successful turns", async () => {
-  const auth = fixture();
   const observedAt = Date.now();
+  using _ = vi.spyOn(Date, "now").mockReturnValue(observedAt);
+  const auth = fixture();
   const profile = { ...auth, profileId, source: "codex_rate_limits" as const };
   const meterDeadline = observedAt + 120_000;
   await blockUntil({
@@ -327,27 +328,32 @@ it("orders native billing independently of meter commits and successful turns", 
   clearRuntimeAuthProfileStoreSnapshots();
   const store = loadStore(auth.agentDir);
   const failure = store.usageStats?.[profileId];
-  expect(failure).toMatchObject({ disabledReason: "billing", failureCounts: { billing: 1 } });
-  assert(failure?.disabledUntil !== undefined);
-  expect(failure.blockedUntil).toBe(meterDeadline);
+  const billingDeadline = observedAt + 10 * 60_000;
+  expect(failure).toMatchObject({
+    accountBillingUntil: billingDeadline,
+    blockedUntil: meterDeadline,
+  });
+  expect(failure?.disabledUntil).toBeUndefined();
+  expect(failure?.failureCounts).toBeUndefined();
 
   await markAuthProfileSuccess({ ...profile, store, provider: "anthropic", modelId: "chat" });
   clearRuntimeAuthProfileStoreSnapshots();
   const settled = loadStore(auth.agentDir);
   expect(settled.usageStats?.[profileId]).toMatchObject({
-    disabledReason: "billing",
-    disabledUntil: failure.disabledUntil,
+    accountBillingUntil: billingDeadline,
     blockedUntil: meterDeadline,
     lastSuccessAt: expect.any(Number),
   });
-  expect(isProfileInCooldown(settled, profileId, failure.disabledUntil - 1, "sibling")).toBe(true);
-  expect(isProfileInCooldown(settled, profileId, failure.disabledUntil, "sibling")).toBe(false);
+  expect(isProfileInCooldown(settled, profileId, billingDeadline - 1, "sibling")).toBe(true);
+  expect(isProfileInCooldown(settled, profileId, billingDeadline, "sibling")).toBe(false);
   await blockUntil({ ...profile, accountBilling: "allowed", observedAt: observedAt - 1 });
-  expect(loadStore(auth.agentDir).usageStats?.[profileId]?.disabledReason).toBe("billing");
+  expect(loadStore(auth.agentDir).usageStats?.[profileId]?.accountBillingUntil).toBe(
+    billingDeadline,
+  );
   await blockUntil({ ...profile, accountBilling: "allowed", observedAt: observedAt + 1 });
   await blockUntil({ ...profile, accountBilling: "depleted", observedAt });
   const recovered = loadStore(auth.agentDir);
-  expect(recovered.usageStats?.[profileId]?.disabledReason).toBeUndefined();
+  expect(recovered.usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
   expect(recovered.usageStats?.[profileId]?.blockedUntil).toBe(meterDeadline);
   expect(isProfileInCooldown(recovered, profileId, meterDeadline, "sibling")).toBe(false);
 });
@@ -364,7 +370,16 @@ it("does not relabel an active permanent-auth disable as ordinary billing", asyn
     observedAt: now,
   });
   clearRuntimeAuthProfileStoreSnapshots();
-  expect(loadStore(auth.agentDir).usageStats?.[profileId]).toEqual(disabled);
+  expect(loadStore(auth.agentDir).usageStats?.[profileId]).toMatchObject(disabled);
+  await blockUntil({
+    ...auth,
+    profileId,
+    source: "codex_rate_limits",
+    accountBilling: "allowed",
+    observedAt: now + 1,
+  });
+  expect(loadStore(auth.agentDir).usageStats?.[profileId]).toMatchObject(disabled);
+  expect(loadStore(auth.agentDir).usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
 });
 
 it.each(["legacy", "generic", "generic after native"])(
@@ -405,6 +420,19 @@ it.each(["legacy", "generic", "generic after native"])(
     expect(before.disabledReason).toBe("billing");
     const { disabledUntil, disabledReason, errorCount, failureCounts } = before;
     await settle("depleted", now);
+    const overlap = loadStore(auth.agentDir);
+    if (origin === "legacy") {
+      // The independent legacy deadline is shorter than a native billing hold.
+      expect(isProfileInCooldown(overlap, profileId, disabledUntil, "sibling")).toBe(true);
+    }
+    await markAuthProfileSuccess({
+      ...auth,
+      store: overlap,
+      profileId,
+      provider: "anthropic",
+      modelId: "chat",
+      preserveOrdinaryBilling: true,
+    });
     await settle("allowed", now + 1);
     clearRuntimeAuthProfileStoreSnapshots();
     const reloaded = loadStore(auth.agentDir);
@@ -414,8 +442,8 @@ it.each(["legacy", "generic", "generic after native"])(
       errorCount,
       failureCounts,
     });
-    expect(reloaded.usageStats?.[profileId]?.disabledSource).toBeUndefined();
     expect(isProfileInCooldown(reloaded, profileId, disabledUntil - 1, "sibling")).toBe(true);
+    expect(isProfileInCooldown(reloaded, profileId, disabledUntil, "sibling")).toBe(false);
   },
 );
 

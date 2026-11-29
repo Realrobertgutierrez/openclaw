@@ -12,12 +12,17 @@ import type {
   AuthProfileFailureReason,
   ProfileUsageStats,
 } from "./types.js";
-import { computeNextProfileUsageStats, resolveUsageWindowUntil } from "./usage-failure-state.js";
+import {
+  AUTH_PROFILE_BILLING_BACKOFF_MS,
+  computeNextProfileUsageStats,
+  resolveUsageWindowUntil,
+} from "./usage-failure-state.js";
 import {
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
   isCooldownScopedToDifferentModel,
   isRetiredLocalCooldownReason,
+  readActiveProfileDisable,
   readModelSuccessAt,
   withoutProviderManagedCooldowns,
 } from "./usage-state.js";
@@ -66,7 +71,7 @@ export function isWhamReprobeTargetDue(
 ): boolean {
   if (
     resolveWhamReprobeTarget(stats, now, forModel) !== target ||
-    isActiveUnusableWindow(stats.disabledUntil, now) ||
+    readActiveProfileDisable(stats, now) !== undefined ||
     (isActiveUnusableWindow(stats.cooldownUntil, now) &&
       !isCooldownScopedToDifferentModel(stats, forModel) &&
       !(
@@ -301,49 +306,24 @@ export function reduceAuthProfileQuota(params: {
   const { existing, blockedUntil, source, modelId, observedAt, reportedAt, now } = params;
   if (params.accountBilling) {
     const clearsBilling = params.accountBilling === "allowed";
-    const nativeBilling =
-      existing.disabledReason === "billing" && existing.disabledSource === "codex_rate_limits";
     const previousBillingAt = existing.lastAccountBillingAt ?? 0;
     if (
       previousBillingAt > observedAt ||
-      (previousBillingAt === observedAt && (clearsBilling || nativeBilling))
+      (previousBillingAt === observedAt &&
+        (clearsBilling || existing.accountBillingUntil !== undefined))
     ) {
       return undefined;
     }
-    if (clearsBilling) {
-      const { billing = 0, ...otherFailures } = existing.failureCounts ?? {};
-      return {
-        ...existing,
-        lastAccountBillingAt: observedAt,
-        ...(nativeBilling
-          ? {
-              disabledUntil: undefined,
-              disabledReason: undefined,
-              disabledSource: undefined,
-              failureCounts: Object.keys(otherFailures).length ? otherFailures : undefined,
-              errorCount: Math.max((existing.errorCount ?? 0) - billing, 0),
-            }
-          : {}),
-      };
-    }
-    if (
-      existing.disabledReason === "auth_permanent" &&
-      isActiveUnusableWindow(existing.disabledUntil, now)
-    ) {
-      return undefined;
-    }
-    if (
-      existing.disabledReason === "billing" &&
-      !nativeBilling &&
-      isActiveUnusableWindow(existing.disabledUntil, now)
-    ) {
-      // The native read does not own the existing provider's billing disable.
-      return { ...existing, lastAccountBillingAt: observedAt };
-    }
+    // An account read cannot update either generic billing or authentication.
+    // Repeated depletion during the same backoff never pushes the retry out.
     return {
-      ...computeNextProfileUsageStats({ existing, now, observedAt, reason: "billing" }),
-      disabledSource: source,
+      ...existing,
       lastAccountBillingAt: observedAt,
+      accountBillingUntil: clearsBilling
+        ? undefined
+        : isActiveUnusableWindow(existing.accountBillingUntil, now)
+          ? existing.accountBillingUntil
+          : resolveUsageWindowUntil(now, AUTH_PROFILE_BILLING_BACKOFF_MS),
     };
   }
   if (blockedUntil === undefined) {
@@ -434,7 +414,13 @@ export type AuthProfileFailureReduction = {
 };
 
 export type PersonalAuthProfileUsageReduction =
-  | { kind: "success"; expectedProfile: AuthProfileCredential; lastUsed: number; modelId?: string }
+  | {
+      kind: "success";
+      expectedProfile: AuthProfileCredential;
+      lastUsed: number;
+      modelId?: string;
+      preserveOrdinaryBilling?: boolean;
+    }
   | ({ kind: "failure" } & AuthProfileFailureReduction);
 
 /** Both writers reduce their current row using the same prepared provider observation. */

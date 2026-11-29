@@ -40,6 +40,7 @@ export function resolveAuthStoreReadOnlyValidUntil(store: AuthProfileStore, now:
     include(stats.blockedUntil);
     include(stats.cooldownUntil);
     include(stats.disabledUntil);
+    include(stats.accountBillingUntil);
     for (const entry of Object.values(stats.modelCooldowns ?? {})) {
       include(entry.until);
       if (entry.reason === "subscription_limit") {
