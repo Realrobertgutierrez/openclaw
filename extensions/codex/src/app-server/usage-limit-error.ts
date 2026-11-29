@@ -1,7 +1,4 @@
-import {
-  recordNativeRateLimitFailure,
-  type resolveCodexAccountSettlement,
-} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import * as harnessAttemptRuntime from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
@@ -29,7 +26,6 @@ import {
   type CodexRateLimitObservation,
   type CodexTurnRateLimitCheckpoint,
 } from "./rate-limit-cache.js";
-import { stripCodexRetryHint } from "./rate-limit-time.js";
 import {
   coversCodexAccountRateLimitWindows,
   isUnresolvedCodexAccountExhaustion,
@@ -260,7 +256,7 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
 }
 
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {
-  settle?: ReturnType<typeof resolveCodexAccountSettlement>;
+  settle?: ReturnType<typeof harnessAttemptRuntime.resolveCodexAccountSettlement>;
   failure: CodexUsageLimitErrorResult;
 }): Promise<void> {
   const {
@@ -278,7 +274,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   // Ordinary quota can update a saved profile without explaining a separate Reserve failure.
   // Carry the retry disposition even for a native-owned account with no profile to update.
   if (!reserveRefusal && (typeof blockedUntil === "number" || confirmedCreditDepletion)) {
-    recordNativeRateLimitFailure(promptError, {
+    harnessAttemptRuntime.recordNativeRateLimitFailure?.(promptError, {
       kind: "account",
       ...(confirmedCreditDepletion ? { reason: "billing" } : {}),
     });
@@ -516,13 +512,18 @@ async function refreshCodexUsageLimitError(params: {
   const reserveResetAt = turnReserveBlock
     ? selectSnapshotBlockingReset(turnReserveBlock, now, undefined, "lower-bound")?.resetsAtMs
     : undefined;
-  // A changed measured deadline supersedes retry prose attached to the original refusal.
+  // Retry prose belongs to the original refusal, not a new deadline or a newer typed refusal.
+  const newerRefusal =
+    (latest?.reserveEvidence?.rateLimitReachedType?.order ?? 0) >
+      (cached?.reserveEvidence?.rateLimitReachedType?.order ?? 0) ||
+    reserveRead?.typedRefusal === true;
   const nativeMessage =
-    reserveResetAt !== undefined &&
     reserveRefused &&
-    reserveResetAt !==
-      selectSnapshotBlockingReset(reserveRefused, now, undefined, "lower-bound")?.resetsAtMs
-      ? stripCodexRetryHint(params.source.message)
+    !params.turnRoute?.overlappedNativeTurn &&
+    (newerRefusal ||
+      reserveResetAt !==
+        selectSnapshotBlockingReset(reserveRefused, now, undefined, "lower-bound")?.resetsAtMs)
+      ? undefined
       : params.source.message;
   const message =
     reserveRefusal === "recovered"
@@ -548,7 +549,7 @@ async function refreshCodexUsageLimitError(params: {
     params.source.nativeRateLimitReachedType,
   );
   if (reserveRefusal) {
-    recordNativeRateLimitFailure(promptError, {
+    harnessAttemptRuntime.recordNativeRateLimitFailure?.(promptError, {
       kind: "route",
       // Recovery removes the Reserve wait, not the turn's Reserve attribution.
       retryAt: turnReserveBlock ? reserveResetAt : now,

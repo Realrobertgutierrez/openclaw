@@ -27,6 +27,7 @@ export async function readCodexUsageLimitAccountEvidence(
         checkpoint: CodexTurnRateLimitCheckpoint;
         value: JsonValue;
         recovered: boolean;
+        typedRefusal: boolean;
       };
     }
   | undefined
@@ -48,12 +49,15 @@ export async function readCodexUsageLimitAccountEvidence(
     const secondary = reserve?.secondary?.usedPercent;
     const recovered =
       !reserve?.rateLimitReachedType && (primary ?? 100) < 100 && (secondary ?? 100) < 100;
-    const measuredRefusal = (primary ?? 0) >= 100 || (secondary ?? 0) >= 100;
+    const typedRefusal = reserve?.rateLimitReachedType === "rate_limit_reached";
+    const refused = typedRefusal || (primary ?? 0) >= 100 || (secondary ?? 0) >= 100;
     return {
       observation,
       billing: acceptCodexBillingEvidence(params.client, rateLimits, checkpoint),
       reserveRead:
-        recovered || measuredRefusal ? { checkpoint, value: rateLimits, recovered } : undefined,
+        recovered || refused
+          ? { checkpoint, value: rateLimits, recovered, typedRefusal }
+          : undefined,
     };
   } catch (error) {
     embeddedAgentLog.debug("codex app-server rate-limit refresh failed after usage-limit error", {

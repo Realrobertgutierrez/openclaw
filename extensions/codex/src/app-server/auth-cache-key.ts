@@ -2,7 +2,7 @@
 import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fingerprintCodexAuthAccess as fingerprintTokenAuthProfileCacheKey } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import * as harnessAttemptRuntime from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { OAuthCredential } from "openclaw/plugin-sdk/agent-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
@@ -47,7 +47,13 @@ export function fingerprintApiKeyAuthProfileCacheKey(apiKey: string): string {
   return fingerprintAuthCacheKey("api_key", "auth-profile-api-key", apiKey);
 }
 
-export { fingerprintTokenAuthProfileCacheKey };
+export function fingerprintTokenAuthProfileCacheKey(accessToken: string): string {
+  // Standalone packages can run with the older host SDK.
+  return (
+    harnessAttemptRuntime.fingerprintCodexAuthAccess?.(accessToken) ??
+    fingerprintAuthCacheKey("token", "auth-profile-token", accessToken)
+  );
+}
 
 export function shouldReuseCompletedCodexOAuthRotation(params: {
   credential: OAuthCredential | undefined;

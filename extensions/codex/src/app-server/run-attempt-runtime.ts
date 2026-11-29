@@ -1,4 +1,4 @@
-import { resolveCodexAccountSettlement } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import * as harnessAttemptRuntime from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   assertContextEngineHostSupport,
   CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
@@ -397,7 +397,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       });
     }
     const hookChannelId = resolveCodexAppServerHookChannelId(params, sandboxSessionKey);
-    let settleAccountQuota = resolveCodexAccountSettlement(
+    let settleAccountQuota = harnessAttemptRuntime.resolveCodexAccountSettlement?.(
       params.hostCapabilities,
       startupClientAuthProfileId,
     );
