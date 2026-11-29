@@ -6,6 +6,7 @@ import {
   projectCodexAccountReadDisplay,
   projectCodexInlineAccountDisplay,
   projectNoticeDisplay,
+  readFreshCodexUsage,
   type CodexUsageDisplay,
 } from "./rate-limit-cache-display.js";
 import {
@@ -595,9 +596,9 @@ export function readRecentCodexRateLimits(
 export function readRecentCodexRateLimitState(
   client: CodexAppServerClient,
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
+  view?: "account-usage",
 ): CodexRateLimitCacheState | undefined {
-  const state = rateLimitsByClient.get(client);
-  return !state || maxAgeMs <= 0 || Date.now() - state.updatedAtMs >= maxAgeMs ? undefined : state;
+  return readFreshCodexUsage(rateLimitsByClient.get(client), maxAgeMs, view);
 }
 
 export function readCodexTurnReserveNotification(

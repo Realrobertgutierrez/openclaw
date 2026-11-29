@@ -1,9 +1,20 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import type { JsonValue } from "./protocol.js";
-import { refreshCodexUsageLimitPromptError, resolveCodexPromptError } from "./usage-limit-error.js";
+import { captureCodexRateLimitCheckpoint } from "./rate-limit-cache.js";
+import { resolveCodexAccountUsageLimitResetAtMs } from "./rate-limits.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
+import { createClientHarness } from "./test-support.js";
+import {
+  refreshCodexUsageLimitPromptError,
+  resolveCodexPromptError,
+  resolveCodexTurnStartError,
+} from "./usage-limit-error.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 const allowances = {
   allowed: { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex" } },
@@ -11,6 +22,53 @@ const allowances = {
     rateLimits: { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" },
   },
 };
+
+it("finishes an exact ordinary quota refusal while the billing probe is still unanswered", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_900_000_000_000);
+  const harness = createClientHarness();
+  const reset = Date.now() + 300_000;
+  const settled = vi.fn();
+  const pending = resolveCodexTurnStartError({
+    client: harness.client,
+    model: "chat",
+    rateLimitsBeforeTurnStart: captureCodexRateLimitCheckpoint(),
+    error: new CodexAppServerRpcError(
+      {
+        code: -32603,
+        message: "Quota exhausted",
+        data: {
+          codexErrorInfo: "usageLimitExceeded",
+          rateLimits: {
+            rateLimits: {
+              limitId: "codex",
+              rateLimitReachedType: "rate_limit_reached",
+              primary: { usedPercent: 100, resetsAt: reset / 1000 },
+              secondary: { usedPercent: 35 },
+            },
+          },
+        },
+      },
+      "turn/start",
+    ),
+  }).then((result) => {
+    settled();
+    return result;
+  });
+  try {
+    expect(JSON.parse(await harness.waitForWrite(0))).toMatchObject({
+      method: "account/rateLimits/read",
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toHaveBeenCalledOnce();
+    const result = await pending;
+    expect(result?.accountBilling).toBeUndefined();
+    expect(resolveCodexAccountUsageLimitResetAtMs(result?.rateLimitsForProfile?.value)).toBe(reset);
+  } finally {
+    harness.client.close();
+    await pending;
+  }
+});
 
 it.each([
   ["allowed", "depleted"],

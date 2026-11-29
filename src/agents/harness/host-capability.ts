@@ -67,6 +67,7 @@ import {
   registerAgentHarnessBeforeToolCallRetention,
   registerAgentHarnessScheduledToolProjectionCapability,
   registerAgentHarnessTtsProvenanceTransferCapability,
+  registerCodexAccountSettlement,
   resolveAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
 } from "./host-private-capabilities.js";
@@ -641,6 +642,9 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       };
     },
   });
+  if (params.codexAccountSettlement) {
+    registerCodexAccountSettlement(capabilities, attempt, lifetime.bindAbortSignal(attemptSignal));
+  }
   registerAgentHarnessScheduledToolProjectionCapability({
     hostCapabilities: capabilities,
     ownerPluginId: params.pluginId,

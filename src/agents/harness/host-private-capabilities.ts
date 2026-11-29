@@ -18,9 +18,11 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import type { NativeAccountBillingEvidence } from "../auth-profiles/usage-reduction.js";
 import type { CronScheduledToolProjectionRequest } from "../exec-tool-target-pinning.js";
 import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
 /** Translation for current bundled sinks; this fact grants no input authority. */
@@ -611,6 +613,67 @@ export function registerAgentHarnessBeforeToolCallRetention(
   retain: () => RetainedBeforeToolCallRunner | undefined,
 ): void {
   retainedBeforeToolCallRunners.set(runBeforeToolCall, retain);
+}
+
+export type CodexAccountSettlement = (evidence: {
+  billing?: NativeAccountBillingEvidence & { observedAt: number };
+  quota?: { blockedUntil: number | null; observedAt: number; partialAccountQuota: boolean };
+}) => Promise<void>;
+
+const codexAccountSettlements = new WeakMap<
+  AgentHarnessHostCapabilities,
+  { profileId: string; settle: CodexAccountSettlement }
+>();
+
+export function registerCodexAccountSettlement(
+  host: AgentHarnessHostCapabilities,
+  attempt: AgentHarnessHostAttempt,
+  signal: AbortSignal,
+): void {
+  const { authProfileStore: store, runtimePlan, agentDir } = attempt;
+  const profileId = runtimePlan?.auth.modelRoute
+    ? runtimePlan.auth.forwardedAuthProfileId
+    : attempt.authProfileId;
+  const selected = profileId && store?.profiles[profileId];
+  if (attempt.authProfileStateMode === "read-only" || !profileId || !selected || !store) {
+    return;
+  }
+  const credential = structuredClone(selected);
+  const target = { store, profileId, agentDir };
+  codexAccountSettlements.set(host, {
+    profileId,
+    settle: async ({ billing, quota }) => {
+      // The SDK facade is also loaded by read-only usage consumers during bootstrap.
+      const { settleNativeAuthProfileBilling, settleObservedAuthProfileQuota } =
+        await import("../auth-profiles/usage-quota.js");
+      if (billing && !signal.aborted) {
+        const { state, order, observedAt } = billing;
+        await settleNativeAuthProfileBilling({ ...target, state, order, observedAt }, credential);
+      }
+      if (quota && !signal.aborted) {
+        const { blockedUntil, observedAt, partialAccountQuota } = quota;
+        await settleObservedAuthProfileQuota(
+          {
+            ...target,
+            source: "codex_rate_limits",
+            blockedUntil,
+            observedAt,
+            partialAccountQuota,
+          },
+          credential,
+        );
+      }
+    },
+  });
+}
+
+/** Match the credential used at startup to the host's already-selected profile. */
+export function resolveCodexAccountSettlement(
+  host: AgentHarnessHostCapabilities | undefined,
+  profileId: string | null | undefined,
+): CodexAccountSettlement | undefined {
+  const binding = host && codexAccountSettlements.get(host);
+  return binding && binding.profileId === profileId ? binding.settle : undefined;
 }
 
 const scheduledToolProjectionCapabilities = new WeakMap<

@@ -38,7 +38,7 @@ export async function startCodexAttemptTurn(
   const { prompt, state: resourceState, trajectoryRecorder } = resources;
   const { context, turnState, systemPromptReport } = prompt;
   const { runtime, historyState, hookContext, hookRunner } = context;
-  const { connection, runtimeParams } = runtime;
+  const { connection, runtimeParams, settleAccountQuota } = runtime;
   const {
     params,
     runAbortController,
@@ -47,7 +47,6 @@ export async function startCodexAttemptTurn(
     bindingIdentity,
     appServer,
     attemptStartedAt,
-    startupAuthProfileId,
   } = connection;
   const { state, turnIdRef } = turnRuntime;
   const { waitForActiveNativeTurnCompletion } = notifications;
@@ -200,8 +199,7 @@ export async function startCodexAttemptTurn(
         throw turnStartError;
       }
       await markCodexAuthProfileBlockedFromRateLimits({
-        params,
-        authProfileId: startupAuthProfileId,
+        settle: settleAccountQuota,
         failure: startupFailure,
       });
       return {

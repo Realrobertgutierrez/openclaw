@@ -7,7 +7,7 @@ import {
   resolvePersistedAuthProfileOwnerAgentDirAsync,
   updateAuthProfileStoreWithLock,
 } from "./store-runtime.js";
-import type { AuthProfileBlockedSource, AuthProfileStore } from "./types.js";
+import type { AuthProfileBlockedSource, AuthProfileCredential, AuthProfileStore } from "./types.js";
 import {
   isSameQuotaCredential,
   reduceAuthProfileQuota,
@@ -77,24 +77,27 @@ export function markAuthProfileBlockedUntil({
 /** Settles ordered quota evidence from the official harness, including confirmed recovery. */
 export function settleObservedAuthProfileQuota(
   params: AuthProfileQuotaWindow & { observedAt: number },
+  credential?: AuthProfileCredential,
 ): Promise<void> {
-  return settleAuthProfileQuota(params);
+  return settleAuthProfileQuota(params, undefined, credential);
 }
 
 /** Official native harnesses settle direct billing evidence independently of quota. */
 export function settleNativeAuthProfileBilling(
   target: AuthProfileQuotaTarget & NativeAccountBillingEvidence & { observedAt: number },
+  credential?: AuthProfileCredential,
 ): Promise<void> {
-  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target);
+  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target, credential);
 }
 
 async function settleAuthProfileQuota(
   params: Omit<AuthProfileQuotaWindow, "blockedUntil"> & { blockedUntil?: number | null },
   accountBilling?: NativeAccountBillingEvidence,
+  credential?: AuthProfileCredential,
 ): Promise<void> {
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
-  const observedProfile = store.profiles[profileId];
+  const observedProfile = credential ?? store.profiles[profileId];
   if (
     !observedProfile ||
     observedAt === undefined ||

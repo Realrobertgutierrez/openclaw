@@ -20,7 +20,24 @@ export type CodexUsageDisplay = {
   accountDisplayOrder?: number;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
   accountMetadata?: AccountMetadata;
+  accountMetadataUpdatedAtMs?: number;
 };
+
+/** Only the selected-account display can show last-known meters alongside fresh metadata. */
+export function readFreshCodexUsage<T extends CodexUsageDisplay>(
+  state: T | undefined,
+  maxAgeMs: number,
+  view?: "account-usage",
+): T | undefined {
+  if (!state || maxAgeMs <= 0) {
+    return undefined;
+  }
+  const updatedAt =
+    view === "account-usage"
+      ? Math.max(state.updatedAtMs, state.accountMetadataUpdatedAtMs ?? 0)
+      : state.updatedAtMs;
+  return Date.now() - updatedAt < maxAgeMs ? state : undefined;
+}
 
 export function projectCodexAccountReadDisplay(
   current: CodexUsageDisplay | undefined,
@@ -40,6 +57,7 @@ export function projectCodexAccountReadDisplay(
       accountDisplayOrder,
       independentDisplayRows: current?.independentDisplayRows,
       accountMetadata: current?.accountMetadata,
+      accountMetadataUpdatedAtMs: current?.accountMetadataUpdatedAtMs,
     };
   }
   const replyRows = collectCodexRateLimitRows(reply);
@@ -91,6 +109,10 @@ export function projectCodexAccountReadDisplay(
       !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
     accountMetadata,
+    accountMetadataUpdatedAtMs:
+      accountMetadata !== current?.accountMetadata
+        ? receivedAt
+        : current?.accountMetadataUpdatedAtMs,
   };
 }
 
@@ -110,6 +132,7 @@ export function projectCodexInlineAccountDisplay(
           ...current,
           value: applyAccountMetadata(current.value, accountMetadata),
           accountMetadata,
+          accountMetadataUpdatedAtMs: observation.observedAt,
         };
   }
   return {
@@ -121,6 +144,10 @@ export function projectCodexInlineAccountDisplay(
     accountDisplayOrder: observation.order,
     independentDisplayRows: current?.independentDisplayRows,
     accountMetadata,
+    accountMetadataUpdatedAtMs:
+      accountMetadata !== current?.accountMetadata
+        ? observation.observedAt
+        : current?.accountMetadataUpdatedAtMs,
   };
 }
 
@@ -154,6 +181,10 @@ export function projectNoticeDisplay(
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
     accountMetadata,
+    accountMetadataUpdatedAtMs:
+      accountMetadata !== current?.accountMetadata
+        ? observedAt
+        : current?.accountMetadataUpdatedAtMs,
   };
 }
 

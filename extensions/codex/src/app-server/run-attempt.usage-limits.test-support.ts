@@ -1,5 +1,4 @@
 import path from "node:path";
-import { settleObservedAuthProfileQuota } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { AgentHarnessModelRequestPolicyError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   loadAuthProfileStoreWithoutExternalProfilesAsync,
@@ -22,7 +21,7 @@ import {
   createTestParams,
   createStartedThreadHarness,
   rateLimitsUpdated,
-  runCodexAppServerAttempt,
+  runCodexAccountUsageAttemptForTest as runCodexAppServerAttempt,
   tempDir,
 } from "./run-attempt-test-harness.js";
 import { refreshCodexUsageLimitPromptError, resolveCodexPromptError } from "./usage-limit-error.js";
@@ -620,13 +619,13 @@ export function registerCodexUsageLimitTests() {
         const commitOrdinaryCapacity = async () => {
           const at = Date.now() + 1_000;
           clock.mockReturnValue(at);
-          await settleObservedAuthProfileQuota({
-            store: params.authProfileStore,
+          await updateAuthProfileStoreWithLock({
             agentDir: params.agentDir,
             profileId,
-            blockedUntil: null,
-            source: "codex_rate_limits",
-            observedAt: at,
+            updater: (store) => {
+              (store.usageStats ??= {})[profileId] = { lastAccountQuotaAt: at };
+              return true;
+            },
           });
           return at;
         };

@@ -57,7 +57,7 @@ import {
   runAgentHarnessLifecycleFinalization,
 } from "./lifecycle.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
-import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
+import { isOfficialCodexAccountHarness, resolveAgentHarnessQueueInputAdapter } from "./registry.js";
 import {
   buildAgentHarnessSelectionDecision,
   resolveAgentHarnessSelectionDecision,
@@ -650,6 +650,7 @@ async function withoutInternalHarnessAuthority(
   const pluginParams = withoutPluginHarnessPrivateState(params);
   const host = createAgentHarnessHostCapabilities({
     attempt: params,
+    codexAccountSettlement: isOfficialCodexAccountHarness(harness) ? true : undefined,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
     pluginId:

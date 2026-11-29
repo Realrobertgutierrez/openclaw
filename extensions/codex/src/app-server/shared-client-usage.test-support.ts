@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthProfileStore } from "./auth-profile.js";
 import { CodexAppServerClient } from "./client.js";
+import { readRecentCodexRateLimits, rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
 import { readCodexAppServerUsage } from "./request.js";
 import {
   createInitializingClientHarness,
@@ -20,6 +21,7 @@ export function registerSharedClientUsageTests() {
     ["fresh", 0, 60_000],
     ["configured", 90_000, 120_000],
     ["stale", 60_000, 60_000],
+    ["fresh billing over stale meters", 60_000, 60_000],
     ["disabled", 0, 0],
     ["account", 0, 60_000],
     ["profile", 0, 60_000],
@@ -83,6 +85,14 @@ export function registerSharedClientUsageTests() {
       });
       await observed;
       now.mockReturnValue(100_000 + age);
+      const freshBilling = scenario === "fresh billing over stale meters";
+      if (freshBilling) {
+        rememberCodexRateLimitsRead(live.client, {
+          ordinaryUsageAllowed: true,
+          rateLimits: { limitId: "codex", credits: { hasCredits: true, balance: "8" } },
+        });
+        expect(readRecentCodexRateLimits(live.client, cacheTtlMs)).toBeUndefined();
+      }
       if (scenario === "account") {
         credential.accountId = "another-account";
       }
@@ -99,9 +109,12 @@ export function registerSharedClientUsageTests() {
             : startOptions,
         config: { models: { usage: { cacheTtlMs } } },
       });
-      const cacheHit = scenario === "fresh" || scenario === "configured";
+      const cacheHit = scenario === "fresh" || scenario === "configured" || freshBilling;
       expect(result.rateLimits).toMatchObject({
-        rateLimits: { primary: { usedPercent: cacheHit ? 25 : 80 } },
+        rateLimits: {
+          primary: { usedPercent: cacheHit ? 25 : 80 },
+          ...(freshBilling ? { credits: { balance: "8" } } : {}),
+        },
       });
       expect(start).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
       expect(live.writes.map((line) => JSON.parse(line).method)).not.toContain(

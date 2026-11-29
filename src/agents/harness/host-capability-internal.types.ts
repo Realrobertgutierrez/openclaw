@@ -8,5 +8,6 @@ export type AgentHarnessHostCapabilityParams = {
   pluginId: string;
   requiredNodeCommands?: readonly string[];
   nativeModelPolicySupport?: "exact";
+  codexAccountSettlement?: true;
   toolCalls?: "deny";
 };

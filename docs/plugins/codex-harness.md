@@ -696,9 +696,11 @@ channel is the communication surface.
 ## Saved-account usage
 
 The plugin's `codex.accountUsage` Gateway method accepts `agentId` and `profileId`.
-It reuses `account/rateLimits/read` in a temporary local app-server with the
-selected login, even when the normal harness uses a native home or remote server.
-Each request fetches current quotas for the selected saved subscription login.
+It reuses recent usage from a matching live client when available. A fresh
+billing update can appear beside last-known quota meters; it does not make
+those meters new measurements. On a cache miss, a temporary local app server
+reads usage for the selected saved subscription login, even if the normal
+harness uses a native home or remote server.
 The request requires `operator.admin` and rejects changed or removed credentials.
 Proxy launch arguments are rejected to avoid changing a shared daemon's login.
 

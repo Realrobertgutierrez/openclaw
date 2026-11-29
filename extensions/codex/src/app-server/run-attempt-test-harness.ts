@@ -414,6 +414,7 @@ export async function bindProductionHarnessHostCapabilitiesForTest(
     attempt,
     pluginId: "codex",
     nativeModelPolicySupport: "exact",
+    codexAccountSettlement: true,
     operatorSource,
   });
   params.hostCapabilities = host.capabilities;
@@ -428,6 +429,11 @@ export async function bindProductionHarnessHostCapabilitiesForTest(
   };
   activeHarnessHostClosuresForTest.add(close);
   return close;
+}
+
+export async function runCodexAccountUsageAttemptForTest(params: EmbeddedRunAttemptParams) {
+  const close = await bindProductionHarnessHostCapabilitiesForTest(params);
+  return runCodexAppServerAttempt(params).finally(close);
 }
 
 export { assistantMessage, createCodexRuntimePlanFixture } from "./test-support.js";

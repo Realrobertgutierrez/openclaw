@@ -1,14 +1,12 @@
 import {
   recordNativeRateLimitFailure,
-  settleNativeAuthProfileBilling,
-  settleObservedAuthProfileQuota,
+  type resolveCodexAccountSettlement,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
   embeddedAgentLog,
   formatErrorMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
@@ -37,6 +35,7 @@ import {
 import {
   coversCodexAccountRateLimitWindows,
   isUnresolvedCodexAccountExhaustion,
+  isUntimedCodexRateLimitCause,
   readCodexAccountWindows,
   formatCodexUsageLimitErrorMessage,
   readCodexAccountSnapshot,
@@ -96,6 +95,7 @@ function formatCodexUpdateInstruction(facts: CodexRuntimeUpdateFacts): string {
 }
 
 const CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS = 5_000;
+const CODEX_SETTLED_QUOTA_BILLING_PROBE_TIMEOUT_MS = 250;
 
 type CodexUsageLimitErrorSource = {
   message?: string | null;
@@ -262,8 +262,7 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
 }
 
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {
-  params: EmbeddedRunAttemptParams;
-  authProfileId?: string;
+  settle?: ReturnType<typeof resolveCodexAccountSettlement>;
   failure: CodexUsageLimitErrorResult;
 }): Promise<void> {
   const {
@@ -286,38 +285,23 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       ...(confirmedCreditDepletion ? { reason: "billing" } : {}),
     });
   }
-  const authProfileId = params.authProfileId?.trim();
-  if (
-    params.params.authProfileStateMode === "read-only" ||
-    !authProfileId ||
-    !params.params.authProfileStore
-  ) {
+  const quota =
+    observation && blockedUntil !== undefined
+      ? {
+          blockedUntil,
+          observedAt: observation.observedAt,
+          partialAccountQuota:
+            (typeof blockedUntil === "number" && settledReset === undefined) ||
+            !hasCompleteAccountCoverage(observation),
+        }
+      : undefined;
+  if (!params.settle || (!quota && !accountBilling)) {
     return;
   }
-  const profile = {
-    store: params.params.authProfileStore,
-    profileId: authProfileId,
-    source: "codex_rate_limits" as const,
-    agentDir: params.params.agentDir,
-    runId: params.params.runId,
-  };
   try {
-    if (accountBilling) {
-      await settleNativeAuthProfileBilling({ ...profile, ...accountBilling });
-    }
-    if (observation && blockedUntil !== undefined) {
-      await settleObservedAuthProfileQuota({
-        ...profile,
-        blockedUntil,
-        observedAt: observation.observedAt,
-        partialAccountQuota:
-          (typeof blockedUntil === "number" && settledReset === undefined) ||
-          !hasCompleteAccountCoverage(observation),
-      });
-    }
+    await params.settle({ quota, billing: accountBilling });
   } catch (error) {
     embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {
-      authProfileId,
       error: formatErrorMessage(error),
     });
   }
@@ -446,8 +430,20 @@ async function refreshCodexUsageLimitError(params: {
   // A later notice can refine timing but cannot change the failed turn's route.
   const reserveRefused = resolveCodexTurnReserveBlock(initialReserve);
   const hasExactAccountDeadline = resolveObservedAccountReset(initial) !== undefined;
-  // Even complete quota meters do not settle direct billing or allowance.
-  const accountRead = await readCodexRateLimitsFromAppServerForUsageLimitError(params);
+  // Give a direct billing reply a chance without delaying a fallback whose quota is settled.
+  const settledOrdinaryQuota =
+    hasExactAccountDeadline &&
+    !reserveRefused &&
+    !isUntimedCodexRateLimitCause(params.source.nativeRateLimitReachedType);
+  const accountRead = await readCodexRateLimitsFromAppServerForUsageLimitError({
+    ...params,
+    timeoutMs: settledOrdinaryQuota
+      ? Math.min(
+          resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
+          CODEX_SETTLED_QUOTA_BILLING_PROBE_TIMEOUT_MS,
+        )
+      : params.timeoutMs,
+  });
   const refreshed = accountRead?.observation;
   const latest = readRecentCodexRateLimitState(params.client);
   const initialObservation =

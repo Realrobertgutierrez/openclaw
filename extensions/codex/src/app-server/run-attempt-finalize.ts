@@ -63,7 +63,7 @@ export async function finalizeCodexAttempt(
   const { context, systemPromptReport } = prompt;
   const { runtime, attemptTools, activeTranscriptTarget, hookContext } = context;
   const { hookRunner } = context;
-  const { connection, preparedAuthBinding } = runtime;
+  const { connection, preparedAuthBinding, settleAccountQuota } = runtime;
   const { effectiveRuntimeProviderId, effectiveRuntimeModelId } = runtime;
   const {
     params,
@@ -229,8 +229,7 @@ export async function finalizeCodexAttempt(
     });
     if (refreshedUsageLimitPromptError) {
       await markCodexAuthProfileBlockedFromRateLimits({
-        params,
-        authProfileId: startupAuthProfileId,
+        settle: settleAccountQuota,
         failure: refreshedUsageLimitPromptError,
       });
       enrichedPromptError = refreshedUsageLimitPromptError.promptError;
