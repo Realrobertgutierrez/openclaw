@@ -88,7 +88,7 @@ export async function modelsAuthListCommand(
     const cooldownUntil = profileCooldownUntil ?? legacyThrottle?.until;
     const cooldownReason = legacyThrottle ? "rate_limit" : usage?.cooldownReason;
     const recoveryHint =
-      disabledUntil || cooldownUntil || (!opts.json && modelThrottles.length > 0)
+      disabledUntil || cooldownUntil || modelThrottles.length > 0
         ? buildAuthProfileUnusableHint({
             kind: disabledUntil ? "disabled" : "cooldown",
             reason: disabledUntil

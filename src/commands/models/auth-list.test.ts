@@ -239,6 +239,30 @@ describe("modelsAuthListCommand", () => {
     });
   });
 
+  it("includes a recovery hint for multiple model throttles without inventing a profile hold", async () => {
+    setOAuthProfile("openai:limited", "openai", {
+      modelCooldowns: {
+        first: { until: NOW + 60_000, reason: "rate_limit" },
+        second: { until: NOW + 120_000, reason: "rate_limit" },
+      },
+    });
+    const { jsonPayloads } = await list({ json: true });
+    expect(jsonPayloads[0]).toMatchObject({
+      profiles: [
+        {
+          recoveryHint: "Wait for cooldown or switch provider.",
+          modelCooldowns: [
+            { modelId: "first", reason: "rate_limit", until: "2026-08-30T00:01:00.000Z" },
+            { modelId: "second", reason: "rate_limit", until: "2026-08-30T00:02:00.000Z" },
+          ],
+        },
+      ],
+    });
+    expect((jsonPayloads[0] as { profiles: unknown[] }).profiles[0]).not.toHaveProperty(
+      "cooldownUntil",
+    );
+  });
+
   it("projects only active subscription blocks in text and JSON", async () => {
     const profile = { type: "api_key", provider: "openai", key: "credential-secret" } as const;
     const usageStats = {

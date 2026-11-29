@@ -6,9 +6,18 @@ import { readCodexTurnRateLimits } from "./usage-limit-error.js";
 const createHarness = useRouterHarness();
 const reserve = { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" };
 
-it.each(["no peer", "peer still active", "peer already released"] as const)(
-  "does not attach an anonymous Reserve refusal to a competing turn: %s",
-  async (peerState) => {
+const billing = { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" };
+
+it.each([
+  ["no peer", reserve],
+  ["peer still active", reserve],
+  ["peer already released", reserve],
+  ["no peer", billing],
+  ["peer still active", billing],
+  ["peer already released", billing],
+] as const)(
+  "does not attach a competing turn's anonymous notice: %s, %j",
+  async (peerState, rateLimits) => {
     const harness = createHarness();
     const onNotification = vi.fn();
     const own = harness.router.reserveThread({
@@ -20,15 +29,14 @@ it.each(["no peer", "peer still active", "peer already released"] as const)(
     own.armTurn();
     const checkpoint = captureCodexRateLimitCheckpoint();
     await own.bindTurn("turn-1");
-    if (peerState !== "no peer") {
-      const peer = harness.router.reserveThread({ threadId: "thread-2", onNotification: vi.fn() });
-      peer.armTurn();
-      mergeCodexRateLimitsUpdate(harness.client, { rateLimits: reserve });
-      if (peerState === "peer already released") {
-        peer.release();
-      }
-    } else {
-      mergeCodexRateLimitsUpdate(harness.client, { rateLimits: reserve });
+    const peer =
+      peerState === "no peer"
+        ? undefined
+        : harness.router.reserveThread({ threadId: "thread-2", onNotification: vi.fn() });
+    peer?.armTurn();
+    mergeCodexRateLimitsUpdate(harness.client, { rateLimits });
+    if (peerState === "peer already released") {
+      peer?.release();
     }
     harness.turn("error", {
       error: { message: "Usage limit exceeded", codexErrorInfo: "usageLimitExceeded" },
@@ -37,7 +45,7 @@ it.each(["no peer", "peer still active", "peer already released"] as const)(
     await own.drain();
     expect(onNotification).toHaveBeenCalledOnce();
     expect(onNotification.mock.calls[0]?.[0].rateLimitsAtFailure).toEqual(
-      peerState === "no peer" ? { rateLimits: reserve } : undefined,
+      peerState === "no peer" ? { rateLimits } : undefined,
     );
   },
 );

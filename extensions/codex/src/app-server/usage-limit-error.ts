@@ -564,7 +564,6 @@ function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(timeoutMs: number | und
 function readTurnQuotaNotice(
   cached: ReturnType<typeof readRecentCodexRateLimitState>,
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
-  overlappedNativeTurn: boolean,
 ) {
   if (!checkpoint) {
     return {};
@@ -572,9 +571,6 @@ function readTurnQuotaNotice(
   const ordinary = cached?.accountRefusalNotice;
   const currentOrdinary =
     ordinary?.code && ordinary.order > checkpoint.order ? ordinary : undefined;
-  if (overlappedNativeTurn) {
-    return { ordinaryCode: currentOrdinary?.code };
-  }
   const reserve = readCodexTurnReserveNotification(
     cached,
     currentOrdinary ? { ...checkpoint, order: currentOrdinary.order } : checkpoint,
@@ -594,8 +590,12 @@ export function readCodexTurnRateLimits(
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
   overlappedNativeTurn = false,
 ): JsonValue | undefined {
+  // On overlap, anonymous notices inform account settlement, not this turn's failure.
+  if (overlappedNativeTurn) {
+    return undefined;
+  }
   const cached = readRecentCodexRateLimitState(client);
-  const { reserve, ordinaryCode } = readTurnQuotaNotice(cached, checkpoint, overlappedNativeTurn);
+  const { reserve, ordinaryCode } = readTurnQuotaNotice(cached, checkpoint);
   if (reserve) {
     return { rateLimits: reserve };
   }
@@ -655,11 +655,9 @@ function readCodexTurnStartUsageLimitErrorSource(
       : undefined;
   // Inline failures own their code. Without one, only the failed turn's
   // Reserve or ordinary notice can explain the refusal, not the merged cache.
-  const { reserve: reserveNotice, ordinaryCode } = readTurnQuotaNotice(
-    cached,
-    beforeTurnStart,
-    overlappedNativeTurn,
-  );
+  const { reserve: reserveNotice, ordinaryCode } = overlappedNativeTurn
+    ? {}
+    : readTurnQuotaNotice(cached, beforeTurnStart);
   const nativeRateLimitReachedType =
     errorPayload.rateLimits !== undefined
       ? readCodexRateLimitReachedType(errorPayload.rateLimits)
