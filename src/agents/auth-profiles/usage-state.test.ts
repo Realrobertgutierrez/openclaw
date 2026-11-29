@@ -268,6 +268,11 @@ const reasonCase = (
 ) => ({ expected, usageStats: { primary, ...(backup ? { backup } : {}) } });
 it.each([
   reasonCase("auth", withFailures({ timeout: 99 }, "auth")),
+  reasonCase("auth_permanent", {
+    cooldownUntil: until,
+    cooldownReason: "auth_permanent",
+    accountBillingUntil: later,
+  }),
   reasonCase(
     "session_expired",
     withFailures({ session_expired: 1 }),

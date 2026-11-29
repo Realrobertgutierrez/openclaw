@@ -10,6 +10,7 @@ import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-r
 import {
   isActiveUnusableWindow,
   readActiveProfileDisable,
+  readActiveProfileAuthReason,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
@@ -87,19 +88,17 @@ export async function modelsAuthListCommand(
         : undefined;
     const cooldownUntil = profileCooldownUntil ?? legacyThrottle?.until;
     const cooldownReason = legacyThrottle ? "rate_limit" : usage?.cooldownReason;
-    const overlappingAuthAndBilling =
-      usage?.disabledReason === "auth_permanent" &&
-      isActiveUnusableWindow(usage.disabledUntil, now) &&
-      isActiveUnusableWindow(usage.accountBillingUntil, now);
-    const recoveryReasons = overlappingAuthAndBilling
-      ? (["auth_permanent", "billing"] as const)
-      : [
-          disabledUntil
-            ? disable?.reason
-            : cooldownUntil
-              ? cooldownReason
-              : ("rate_limit" as const),
-        ];
+    const authReason = readActiveProfileAuthReason(usage, now);
+    const recoveryReasons =
+      authReason && isActiveUnusableWindow(usage?.accountBillingUntil, now)
+        ? ([authReason, "billing"] as const)
+        : [
+            disabledUntil
+              ? disable?.reason
+              : cooldownUntil
+                ? cooldownReason
+                : ("rate_limit" as const),
+          ];
     const recoveryHint =
       disabledUntil || cooldownUntil || modelThrottles.length > 0
         ? recoveryReasons

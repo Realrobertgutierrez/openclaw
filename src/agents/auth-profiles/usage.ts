@@ -652,38 +652,42 @@ export async function markAuthProfileFailure(params: {
   }
 }
 
-/** Settles observed native account capacity, timed quota, or confirmed billing depletion. */
-export async function markAuthProfileBlockedUntil(
-  params: {
-    store: AuthProfileStore;
-    profileId: string;
-    agentDir?: string;
-    runId?: string;
-  } & (
-    | {
-        /** Null confirms account capacity. */
-        blockedUntil: number | null;
-        source: AuthProfileBlockedSource;
-        /** Untimestamped reports can only extend an active hold. */
-        observedAt?: number;
-        /** Supply only when the provider identifies this quota as belonging to the model. */
-        modelId?: string;
-        /** Partial account evidence can establish or extend, but cannot relax an account hold. */
-        partialAccountQuota?: boolean;
-        accountBilling?: never;
-      }
-    | {
-        /** Direct billing evidence is separate from subscription meters. */
-        accountBilling: "depleted" | "allowed";
-        source: "codex_rate_limits";
-        observedAt: number;
-        blockedUntil?: never;
-        modelId?: never;
-        partialAccountQuota?: never;
-      }
-  ),
+type AuthProfileQuotaTarget = {
+  store: AuthProfileStore;
+  profileId: string;
+  agentDir?: string;
+  runId?: string;
+};
+
+type AuthProfileQuotaWindow = AuthProfileQuotaTarget & {
+  /** Null confirms account capacity. */
+  blockedUntil: number | null;
+  source: AuthProfileBlockedSource;
+  /** Untimestamped reports can only extend an active hold. */
+  observedAt?: number;
+  /** Supply only when the provider identifies this quota as belonging to the model. */
+  modelId?: string;
+  /** Partial account evidence can establish or extend, but cannot relax an account hold. */
+  partialAccountQuota?: boolean;
+};
+
+/** Settles observed account capacity or timed quota. */
+export function markAuthProfileBlockedUntil(params: AuthProfileQuotaWindow): Promise<void> {
+  return settleAuthProfileQuota(params);
+}
+
+/** Official native harnesses settle direct billing evidence independently of quota. */
+export function settleNativeAuthProfileBilling(
+  target: AuthProfileQuotaTarget & { state: "depleted" | "allowed"; observedAt: number },
 ): Promise<void> {
-  const { store, profileId, blockedUntil, agentDir, modelId, source, accountBilling } = params;
+  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target.state);
+}
+
+async function settleAuthProfileQuota(
+  params: Omit<AuthProfileQuotaWindow, "blockedUntil"> & { blockedUntil?: number | null },
+  accountBilling?: "depleted" | "allowed",
+): Promise<void> {
+  const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
   const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
   const observedProfile = store.profiles[profileId];
   if (

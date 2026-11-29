@@ -1,4 +1,7 @@
-import { recordNativeRateLimitFailure } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  recordNativeRateLimitFailure,
+  settleNativeAuthProfileBilling,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
@@ -296,11 +299,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   };
   try {
     if (accountBilling) {
-      await markAuthProfileBlockedUntil({
-        ...profile,
-        accountBilling: accountBilling.state,
-        observedAt: accountBilling.observedAt,
-      });
+      await settleNativeAuthProfileBilling({ ...profile, ...accountBilling });
     }
     if (observation && blockedUntil !== undefined) {
       await markAuthProfileBlockedUntil({

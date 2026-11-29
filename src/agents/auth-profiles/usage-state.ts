@@ -328,6 +328,24 @@ export function readActiveProfileDisable(
   return generic === undefined ? undefined : { until: generic, reason: stats.disabledReason };
 }
 
+/** Auth can block through a classified cooldown or a permanent disable. */
+export function readActiveProfileAuthReason(stats: ProfileUsageStats | undefined, now: number) {
+  if (
+    stats?.disabledReason === "auth_permanent" &&
+    isActiveUnusableWindow(stats.disabledUntil, now)
+  ) {
+    return stats.disabledReason;
+  }
+  const reason = stats?.cooldownReason;
+  if (
+    (reason === "auth" || reason === "auth_permanent" || reason === "session_expired") &&
+    isActiveUnusableWindow(stats?.cooldownUntil, now)
+  ) {
+    return reason;
+  }
+  return undefined;
+}
+
 /** Checks one model, only profile-wide windows (null), or all recorded windows (omitted). */
 export function isProfileInCooldown(
   store: AuthProfileStore,
@@ -476,6 +494,7 @@ export function resolveProfilesUnavailableReason(params: {
 
     const disabledReason =
       (isActiveUnusableWindow(stats.disabledUntil, now) && stats.disabledReason) ||
+      readActiveProfileAuthReason(stats, now) ||
       readActiveProfileDisable(stats, now)?.reason;
     if (disabledReason && AUTH_PROFILE_FAILURE_REASONS.has(disabledReason)) {
       // Disabled reasons are explicit and high-signal; weight heavily.
@@ -486,15 +505,6 @@ export function resolveProfilesUnavailableReason(params: {
     const cooldownActive =
       !isCooldownScopedToDifferentModel(stats, params.forModel) &&
       isActiveUnusableWindow(stats.cooldownUntil, now);
-    if (
-      cooldownActive &&
-      (stats.cooldownReason === "auth" ||
-        stats.cooldownReason === "auth_permanent" ||
-        stats.cooldownReason === "session_expired")
-    ) {
-      addScore(stats.cooldownReason, 1_000);
-      continue;
-    }
     const hasModelWindow =
       params.forModel === undefined
         ? Object.values(stats.modelCooldowns ?? {}).some((entry) => modelCooldownUntil(entry) > now)

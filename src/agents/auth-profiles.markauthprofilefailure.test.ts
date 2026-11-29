@@ -23,6 +23,7 @@ import {
   isProfileInCooldown,
   markAuthProfileFailure as markFailure,
   markAuthProfileBlockedUntil as blockUntil,
+  settleNativeAuthProfileBilling as settleBilling,
   markInlineProviderApiKeyFailure as markInlineFailure,
   resolveInlineProviderApiKeyUsageId as inlineUsageId,
 } from "./auth-profiles/usage.js";
@@ -317,9 +318,9 @@ it("orders native billing independently of meter commits and successful turns", 
     blockedUntil: meterDeadline,
     observedAt: observedAt + 2,
   });
-  await blockUntil({
+  await settleBilling({
     ...profile,
-    accountBilling: "depleted",
+    state: "depleted",
     observedAt,
   });
   const promptError = new Error("Native account quota refusal");
@@ -346,12 +347,12 @@ it("orders native billing independently of meter commits and successful turns", 
   });
   expect(isProfileInCooldown(settled, profileId, billingDeadline - 1, "sibling")).toBe(true);
   expect(isProfileInCooldown(settled, profileId, billingDeadline, "sibling")).toBe(false);
-  await blockUntil({ ...profile, accountBilling: "allowed", observedAt: observedAt - 1 });
+  await settleBilling({ ...profile, state: "allowed", observedAt: observedAt - 1 });
   expect(loadStore(auth.agentDir).usageStats?.[profileId]?.accountBillingUntil).toBe(
     billingDeadline,
   );
-  await blockUntil({ ...profile, accountBilling: "allowed", observedAt: observedAt + 1 });
-  await blockUntil({ ...profile, accountBilling: "depleted", observedAt });
+  await settleBilling({ ...profile, state: "allowed", observedAt: observedAt + 1 });
+  await settleBilling({ ...profile, state: "depleted", observedAt });
   const recovered = loadStore(auth.agentDir);
   expect(recovered.usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
   expect(recovered.usageStats?.[profileId]?.blockedUntil).toBe(meterDeadline);
@@ -362,20 +363,18 @@ it("does not relabel an active permanent-auth disable as ordinary billing", asyn
   const now = Date.now();
   const disabled = { disabledReason: "auth_permanent", disabledUntil: now + 120_000 } as const;
   const auth = fixture({ [profileId]: disabled });
-  await blockUntil({
+  await settleBilling({
     ...auth,
     profileId,
-    source: "codex_rate_limits",
-    accountBilling: "depleted",
+    state: "depleted",
     observedAt: now,
   });
   clearRuntimeAuthProfileStoreSnapshots();
   expect(loadStore(auth.agentDir).usageStats?.[profileId]).toMatchObject(disabled);
-  await blockUntil({
+  await settleBilling({
     ...auth,
     profileId,
-    source: "codex_rate_limits",
-    accountBilling: "allowed",
+    state: "allowed",
     observedAt: now + 1,
   });
   expect(loadStore(auth.agentDir).usageStats?.[profileId]).toMatchObject(disabled);
@@ -400,13 +399,12 @@ it.each(["legacy", "generic", "generic after native"])(
           }
         : undefined,
     );
-    const settle = (accountBilling: "depleted" | "allowed", observedAt: number) =>
-      blockUntil({
+    const settle = (state: "depleted" | "allowed", observedAt: number) =>
+      settleBilling({
         ...auth,
         store: loadStore(auth.agentDir),
         profileId,
-        source: "codex_rate_limits",
-        accountBilling,
+        state,
         observedAt,
       });
     if (origin === "generic after native") {
