@@ -10,11 +10,15 @@ import {
 } from "./rate-limits.js";
 
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
+type AccountMetadata = Partial<
+  Record<(typeof SPARSE_ACCOUNT_METADATA_KEYS)[number], { value: JsonValue; order: number }>
+>;
 
 export type CodexUsageDisplay = {
   value?: JsonValue;
   updatedAtMs: number;
   accountDisplayOrder?: number;
+  accountMetadata?: AccountMetadata;
 };
 
 export function projectCodexAccountReadDisplay(
@@ -26,8 +30,10 @@ export function projectCodexAccountReadDisplay(
 ): CodexUsageDisplay {
   const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
   if (reply === undefined) {
-    return { value, updatedAtMs, accountDisplayOrder };
+    return { value, updatedAtMs, accountDisplayOrder, accountMetadata: current?.accountMetadata };
   }
+  const row = readCodexAccountRateLimitRow(reply);
+  const accountMetadata = rememberAccountMetadata(current?.accountMetadata, row, order);
   if (
     value !== undefined &&
     readOrdinaryUsageAllowed(reply) === true &&
@@ -38,22 +44,18 @@ export function projectCodexAccountReadDisplay(
   ) {
     // A meterless allowance cannot redate a measurement or replace newer credit details.
     return {
-      value: order > accountDisplayOrder ? mergeCodexAccountDisplayMetadata(value, reply) : value,
+      value: applyAccountMetadata(value, accountMetadata, row !== undefined),
       updatedAtMs,
-      accountDisplayOrder: Math.max(accountDisplayOrder, order),
+      accountDisplayOrder,
+      accountMetadata,
     };
   }
   const measured = newer ? mergeAccountReadForDisplay(reply, newer.value, newer.reserve) : reply;
   return {
-    // An older read can still contribute meters; keep the newer metadata independently.
-    value:
-      value !== undefined && order < accountDisplayOrder
-        ? mergeCodexAccountDisplayMetadata(measured, value)
-        : measured,
+    value: applyAccountMetadata(measured, accountMetadata),
     updatedAtMs: receivedAt,
-    accountDisplayOrder: readCodexAccountRateLimitRow(reply)
-      ? Math.max(accountDisplayOrder, order)
-      : accountDisplayOrder,
+    accountDisplayOrder: row ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
+    accountMetadata,
   };
 }
 
@@ -62,17 +64,57 @@ export function projectCodexInlineAccountDisplay(
   observation: { value: JsonValue; order: number; observedAt: number },
 ): CodexUsageDisplay | undefined {
   const row = readCodexAccountRateLimitRow(observation.value);
-  if (!row || (current?.accountDisplayOrder ?? 0) >= observation.order) {
+  if (!row) {
     return undefined;
   }
+  const accountMetadata = rememberAccountMetadata(current?.accountMetadata, row, observation.order);
+  if (current && (current.accountDisplayOrder ?? 0) >= observation.order) {
+    return accountMetadata === current.accountMetadata
+      ? undefined
+      : {
+          ...current,
+          value: applyAccountMetadata(current.value, accountMetadata),
+          accountMetadata,
+        };
+  }
   return {
-    value: mergeRateLimitUpdate(current?.value, row, "codex", true),
+    value: applyAccountMetadata(
+      mergeRateLimitUpdate(current?.value, row, "codex", true),
+      accountMetadata,
+    ),
     updatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
+    accountMetadata,
   };
 }
 
-export function mergeRateLimitUpdate(
+export function projectNoticeDisplay(
+  current: CodexUsageDisplay | undefined,
+  update: JsonObject,
+  limitId: string,
+  ordinaryObservation: boolean,
+  { order, observedAt }: { order: number; observedAt: number },
+): CodexUsageDisplay {
+  const isAccount = limitId === "codex";
+  const accountMetadata = rememberAccountMetadata(
+    current?.accountMetadata,
+    isAccount ? update : undefined,
+    order,
+  );
+  return {
+    value: mergeRateLimitUpdate(
+      current?.value,
+      isAccount ? applyAccountMetadataToRow(update, accountMetadata) : update,
+      limitId,
+      ordinaryObservation,
+    ),
+    updatedAtMs: observedAt,
+    accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
+    accountMetadata,
+  };
+}
+
+function mergeRateLimitUpdate(
   current: JsonValue | undefined,
   update: JsonObject,
   limitId: string,
@@ -152,19 +194,50 @@ function mergeAccountReadForDisplay(
   return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
 }
 
-function mergeCodexAccountDisplayMetadata(current: JsonValue, read: JsonValue): JsonValue {
-  const prior = readCodexAccountRateLimitRow(current);
-  const fresh = readCodexAccountRateLimitRow(read);
-  if (!fresh) {
-    return current;
-  }
-  const update = { ...prior };
+function rememberAccountMetadata(
+  current: AccountMetadata | undefined,
+  row: JsonObject | undefined,
+  order: number,
+): AccountMetadata | undefined {
+  // Only a field present in the raw observation gets that observation's order.
+  let next: AccountMetadata | undefined;
   for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
-    if (fresh[key] != null) {
-      update[key] = fresh[key];
+    const value = row?.[key];
+    if (value != null && order > (current?.[key]?.order ?? 0)) {
+      (next ??= { ...current })[key] = { value, order };
     }
   }
-  return mergeRateLimitUpdate(current, update, "codex", false);
+  return next ?? current;
+}
+
+function applyAccountMetadata(
+  value: JsonValue | undefined,
+  metadata: AccountMetadata | undefined,
+  addAccountRow = false,
+): JsonValue | undefined {
+  if (!metadata || value === undefined) {
+    return value;
+  }
+  const row = readCodexAccountRateLimitRow(value) ?? (addAccountRow ? {} : undefined);
+  if (!row) {
+    return value;
+  }
+  const update = applyAccountMetadataToRow(row, metadata);
+  return update === row ? value : mergeRateLimitUpdate(value, update, "codex", false);
+}
+
+function applyAccountMetadataToRow(
+  row: JsonObject,
+  metadata: AccountMetadata | undefined,
+): JsonObject {
+  let update: JsonObject | undefined;
+  for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
+    const latest = metadata?.[key];
+    if (latest && latest.value !== row[key]) {
+      (update ??= { ...row })[key] = latest.value;
+    }
+  }
+  return update ?? row;
 }
 
 function readCodexAccountRateLimitRow(value: JsonValue): JsonObject | undefined {

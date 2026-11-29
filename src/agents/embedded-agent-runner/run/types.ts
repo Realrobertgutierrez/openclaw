@@ -175,6 +175,8 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   authProfileId?: string;
   /** Source for the resolved auth profile (user-locked or automatic). */
   authProfileIdSource?: "auto" | "user";
+  /** Host-selected persistence mode; read-only attempts report failures without saving profile state. */
+  authProfileStateMode?: "read-write" | "read-only";
   provider: string;
   modelId: string;
   /** Operator-requested or initial model id before any fallback resolution. */

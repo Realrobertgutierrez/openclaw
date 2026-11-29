@@ -287,7 +287,11 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     });
   }
   const authProfileId = params.authProfileId?.trim();
-  if (!authProfileId || !params.params.authProfileStore) {
+  if (
+    params.params.authProfileStateMode === "read-only" ||
+    !authProfileId ||
+    !params.params.authProfileStore
+  ) {
     return;
   }
   const profile = {

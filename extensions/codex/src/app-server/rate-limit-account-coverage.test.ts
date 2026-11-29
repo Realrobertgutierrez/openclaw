@@ -199,6 +199,66 @@ it("keeps newer allowance metadata when an older reply contributes measured wind
   });
 });
 
+it("only redates metadata fields actually sent with newer meters", () => {
+  const client = {} as CodexAppServerClient;
+  const ordinary = {
+    limitId: "codex",
+    primary: { usedPercent: 10 },
+    secondary: { usedPercent: 25 },
+  };
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: {
+      ...ordinary,
+      credits: { balance: "2" },
+      individualLimit: { remainingPercent: 68 },
+    },
+  });
+  const pending = captureCodexRateLimitCheckpoint();
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      ...ordinary,
+      primary: { usedPercent: 20 },
+      secondary: { usedPercent: 35 },
+      planType: "pro",
+    },
+  });
+  rememberCodexRateLimitsRead(
+    client,
+    {
+      rateLimits: {
+        ...ordinary,
+        credits: { balance: "8" },
+        individualLimit: { remainingPercent: 52 },
+        planType: "team",
+      },
+    },
+    pending,
+  );
+  const value = readRecentCodexRateLimitState(client)?.value;
+  expect(value).toMatchObject({ rateLimits: { individualLimit: { remainingPercent: 52 } } });
+  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+    windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
+    billing: [{ type: "balance", amount: 8, unit: "credits" }],
+    plan: "pro",
+  });
+});
+
+it("adds account billing details without dropping a cached Reserve meter", () => {
+  const client = {} as CodexAppServerClient;
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: { limitId: "gpt-reserve", primary: { usedPercent: 35 } },
+  });
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: true,
+    rateLimits: { limitId: "codex", credits: { balance: "8" } },
+  });
+  const value = readRecentCodexRateLimitState(client)?.value;
+  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
+    windows: [{ usedPercent: 35, groupLabel: expect.stringMatching(/Reserve/) }],
+    billing: [{ type: "balance", amount: 8, unit: "credits" }],
+  });
+});
+
 it.each(["enveloped", "bare", "keyed"] as const)(
   "projects %s cold startup refusal meters after a meterless allowance",
   async (shape) => {

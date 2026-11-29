@@ -3,9 +3,9 @@ import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
-  mergeRateLimitUpdate,
   projectCodexAccountReadDisplay,
   projectCodexInlineAccountDisplay,
+  projectNoticeDisplay,
   type CodexUsageDisplay,
 } from "./rate-limit-cache-display.js";
 import {
@@ -500,7 +500,6 @@ export function mergeCodexRateLimitsUpdate(
     limitId === "codex" &&
     coversHeldAccountWindows(currentState, update, now) &&
     hasConclusiveCodexAccountWindows(update, now);
-  const valueNow = mergeRateLimitUpdate(currentState?.value, update, limitId, ordinaryObservation);
   const observation = {
     value: { rateLimits: { ...update, limitId } },
     observedAt: now,
@@ -561,9 +560,7 @@ export function mergeCodexRateLimitsUpdate(
     }
   }
   rateLimitsByClient.set(client, {
-    value: valueNow,
-    updatedAtMs: now,
-    accountDisplayOrder: limitId === "codex" ? order : currentState?.accountDisplayOrder,
+    ...projectNoticeDisplay(currentState, update, limitId, ordinaryObservation, observation),
     spendControlReached,
     spendControlOrder:
       reportedSpendControlReached === undefined ? currentState?.spendControlOrder : order,

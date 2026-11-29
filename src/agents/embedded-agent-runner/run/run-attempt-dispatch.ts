@@ -9,7 +9,6 @@ import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-appr
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { prepareDelegationCapability } from "../../delegation-capability.js";
 import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
-import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../../model-auth.js";
 import { resolveTurnCyberAccessProgram } from "../../model-catalog-access-programs.js";
 import { recordAdmittedModelRoutingDecision } from "../../model-routing-decision.js";
 import { assertParticipationRuntime } from "../../participation-ceiling.js";
@@ -36,7 +35,7 @@ import { prepareAttemptSystemPromptAdditions } from "./attempt-system-prompt-add
 import { flushEmbeddedAttemptTrajectoryRecorder } from "./attempt-trajectory-flush.js";
 import { prepareEmbeddedHarnessTrajectory } from "./attempt-trajectory.js";
 import { resolveAttemptDispatchSessionTarget } from "./attempt-transcript-helpers.js";
-import { resolveAttemptDispatchApiKey } from "./auth-store.js";
+import { resolveAttemptDispatchModelAuth } from "./auth-store.js";
 import { runEmbeddedAttemptWithBackend } from "./backend.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
@@ -106,11 +105,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const prompt =
     sessionPromptState.activePrompt.override ??
     resolveEmbeddedAttemptBasePrompt({ provider, prompt: params.prompt });
-  const resolvedAttemptApiKey = resolveAttemptDispatchApiKey({
-    apiKeyInfo: runtime.apiKeyInfo,
-    runtimeAuthState: runtime.runtimeAuthState,
-    pluginHarnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
-  });
   const attemptFastMode = resolveAttemptFastModeParam();
   // Each candidate, including fallbacks and live switches, applies Access to its own provider.
   const attemptAccessProgram = resolveTurnCyberAccessProgram({
@@ -544,15 +538,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : {}),
     runtimePlan,
     observeToolTerminal: createToolTerminalObserver(params.runId),
-    model: applyAuthHeaderOverride(
-      applyLocalNoAuthHeaderOverride(
-        effectiveModel,
-        runtime.runtimeAuthState ?? runtime.apiKeyInfo,
-      ),
-      runtime.runtimeAuthState !== null ? null : runtime.apiKeyInfo,
-      runtime.transportConfig,
-    ),
-    resolvedApiKey: resolvedAttemptApiKey,
+    ...resolveAttemptDispatchModelAuth(effectiveModel, runtime),
     authProfileId: runtime.lastProfileId,
     authProfileIdSource: params.authProfileBinding
       ? params.authProfileIdSource
@@ -560,6 +546,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         ? "user"
         : "auto",
     authProfileBinding: params.authProfileBinding,
+    authProfileStateMode: params.authProfileStateMode,
     initialReplayState: input.replayState,
     authStorage,
     authProfileStore,
