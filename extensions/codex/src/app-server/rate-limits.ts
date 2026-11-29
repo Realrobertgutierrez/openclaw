@@ -126,6 +126,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
   knownSpendControlReached?: boolean;
   rateLimitsAuthoritative?: boolean;
   minimumResetOnly?: boolean;
+  creditDepleted?: boolean;
   nowMs?: number;
 }): string | undefined {
   const message = normalizeOptionalString(params.message);
@@ -149,6 +150,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
     blockingSnapshot && summarizeRateLimitUsage(blockingSnapshot, blockingSnapshot, nowMs);
   if (
     params.rateLimitsAuthoritative &&
+    !params.creditDepleted &&
     !spendControlReached &&
     !blockingSnapshot &&
     hasCodexAccountCapacity(ordinarySnapshot, ordinaryUsageAllowed)
@@ -183,6 +185,7 @@ export function formatCodexUsageLimitErrorMessage(params: {
     nextResetAt: nextReset?.resetsAtMs,
     minimumResetAt: minimumReset?.resetsAtMs,
     blockingReason: usageSummary?.blockingPeriod ? usageSummary.blockingReason : undefined,
+    creditDepleted: params.creditDepleted,
     nowMs,
   });
 }
@@ -437,7 +440,7 @@ function summarizeRateLimitSnapshot(
   return undefined;
 }
 
-function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
+export function collectCodexRateLimitSnapshots(value: unknown): RateLimitSnapshot[] {
   if (!isJsonObject(value)) {
     return [];
   }
@@ -501,7 +504,7 @@ function isRateLimitSnapshot(value: JsonObject): boolean {
   );
 }
 
-function snapshotHasDisplayableData(snapshot: RateLimitSnapshot): boolean {
+export function snapshotHasDisplayableData(snapshot: RateLimitSnapshot): boolean {
   return (
     Boolean(snapshot.rateLimitReachedType) ||
     readWindowEntries(snapshot).some(

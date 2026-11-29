@@ -7,6 +7,7 @@ import {
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
 import {
+  buildCodexAppServerUsageSnapshot,
   resolveCodexAccountUsageLimitResetAtMs,
   summarizeCodexAccountRateLimits,
 } from "./rate-limits.js";
@@ -121,6 +122,9 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
   });
   expect(billing?.accountBilling).toEqual({ state: "allowed", observedAt: now });
   expect(billing?.rateLimitsForProfile?.confirmedAccountCapacity).toBeUndefined();
+  expect(
+    buildCodexAppServerUsageSnapshot(readRecentCodexRateLimitState(client)?.value).windows,
+  ).toMatchObject([{ usedPercent: 100, resetAt: now + 300_000 }, { usedPercent: 35 }]);
   const quota = await refreshCodexUsageLimitPromptError({ client, promptError, checkpoint: first });
   expect(quota?.message).toContain("Next reset in 5 minutes");
   expect(resolveCodexAccountUsageLimitResetAtMs(quota?.rateLimitsForProfile?.value, now)).toBe(
@@ -191,6 +195,12 @@ it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"]
 
 it.each([
   { scenario: "billing depletion", billing: "depleted", seconds: 120 },
+  {
+    scenario: "ordinary billing depletion",
+    billing: "depleted",
+    seconds: 120,
+    ordinaryFailure: true,
+  },
   { scenario: "billing allowance", billing: "allowed", seconds: 120 },
   {
     scenario: "billing allowance without a current meter",
@@ -211,9 +221,10 @@ it.each([
   { scenario: "complete healthy meters", complete: true, recovered: true },
   { scenario: "sparse spending cap", spendingCap: true },
 ])(
-  "settles $scenario independently of a distinct Reserve refusal",
+  "settles $scenario without conflating account restrictions and turn routing",
   async ({
     billing,
+    ordinaryFailure = false,
     cold,
     meterSeconds,
     complete,
@@ -279,7 +290,10 @@ it.each([
           data: {
             codexErrorInfo: "usageLimitExceeded",
             rateLimits: {
-              rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
+              rateLimits: {
+                limitId: ordinaryFailure ? "codex" : "gpt-reserve",
+                rateLimitReachedType: "rate_limit_reached",
+              },
             },
           },
         },
@@ -294,8 +308,14 @@ it.each([
     expect(result?.accountBilling).toEqual(
       billing ? { state: billing, observedAt: now } : undefined,
     );
-    expect(result?.turnReserveBlocked).toBe(true);
+    expect(result?.turnReserveBlocked).toBe(!ordinaryFailure);
     expect(result?.promptError).toHaveProperty("code", "rate_limit_reached");
+    if (billing === "depleted") {
+      expect(result?.message?.includes("restore workspace credits")).toBe(ordinaryFailure);
+      if (ordinaryFailure) {
+        expect(result?.message).toContain("Next reset in 2 minutes");
+      }
+    }
     const quota = result?.rateLimitsForProfile;
     expect(quota?.confirmedAccountCapacity).toBe(recovered);
     expect(quota?.spendControlReached).toBe(spendingCap);

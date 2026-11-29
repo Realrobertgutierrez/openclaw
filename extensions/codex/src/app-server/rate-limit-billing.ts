@@ -1,7 +1,25 @@
 import type { JsonValue } from "./protocol.js";
 import type { CodexRateLimitObservation } from "./rate-limit-cache.js";
 import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-checkpoint.js";
-import { readCodexAccountSnapshot, readOrdinaryUsageAllowed } from "./rate-limits.js";
+import {
+  collectCodexRateLimitSnapshots,
+  readCodexAccountSnapshot,
+  readOrdinaryUsageAllowed,
+  snapshotHasDisplayableData,
+} from "./rate-limits.js";
+
+export function isCodexBillingOnlyAllowance(value: JsonValue | undefined): boolean {
+  return (
+    readOrdinaryUsageAllowed(value) === true &&
+    collectCodexRateLimitSnapshots(value).every(
+      (snapshot) =>
+        !snapshotHasDisplayableData(snapshot) &&
+        snapshot.spendControlReached === undefined &&
+        !snapshot.planType &&
+        !snapshot.credits,
+    )
+  );
+}
 
 export type CodexAccountBillingObservation = {
   state: "allowed" | "depleted";

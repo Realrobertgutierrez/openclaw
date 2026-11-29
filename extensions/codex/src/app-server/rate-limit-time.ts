@@ -25,9 +25,10 @@ export function formatCodexQuotaRetryGuidance(params: {
   nextResetAt: number | undefined;
   minimumResetAt: number | undefined;
   blockingReason: string | undefined;
+  creditDepleted?: boolean;
   nowMs: number;
 }): string {
-  const { message, nextResetAt, minimumResetAt, blockingReason, nowMs } = params;
+  const { message, nextResetAt, minimumResetAt, blockingReason, creditDepleted, nowMs } = params;
   const codexRetryHint = extractCodexRetryHint(message);
   const parts = ["Codex reported a usage or quota limit."];
   const explanation =
@@ -46,7 +47,7 @@ export function formatCodexQuotaRetryGuidance(params: {
       `Next reset in ${formatRelativeDuration(nextResetAt - nowMs)}, ${formatCalendarResetTime(nextResetAt, nowMs)}.`,
     );
     recoveryAction = "Wait until the reset time";
-  } else if (codexRetryHint) {
+  } else if (codexRetryHint && !creditDepleted) {
     parts.push(`Codex says to try again ${codexRetryHint}.`);
     recoveryAction = "Wait until the retry time";
   } else {
@@ -54,6 +55,13 @@ export function formatCodexQuotaRetryGuidance(params: {
       parts.push(`Your ${blockingReason}.`);
     }
     parts.push("OpenClaw could not determine a reset time from Codex.");
+  }
+  if (creditDepleted) {
+    parts.push("Codex also reported that workspace credits are depleted.");
+    recoveryAction =
+      nextResetAt !== undefined || minimumResetAt !== undefined
+        ? `${recoveryAction} and restore workspace credits`
+        : "Restore workspace credits";
   }
   parts.push(
     `${recoveryAction}, use another Codex account if available, or switch to another configured model/provider.`,

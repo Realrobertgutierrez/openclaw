@@ -2,6 +2,7 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
+import { isCodexBillingOnlyAllowance } from "./rate-limit-billing.js";
 import { mergeAccountReadForDisplay, mergeRateLimitUpdate } from "./rate-limit-cache-display.js";
 import {
   captureCodexRateLimitCheckpoint,
@@ -299,6 +300,8 @@ export function rememberCodexRateLimitsRead(
       : undefined;
   const replySpendControl = replyAccount?.spendControlReached;
   const receivedAt = Date.now();
+  // A billing-only reply neither replaces display meters nor makes them fresher.
+  const preserveDisplay = currentState?.value !== undefined && isCodexBillingOnlyAllowance(value);
   const accountMeters =
     value === undefined
       ? currentState?.accountMeters
@@ -323,7 +326,7 @@ export function rememberCodexRateLimitsRead(
         ...currentState,
         accountMeters,
         accountRefusalReadOrder,
-        ...(value !== undefined
+        ...(value !== undefined && !preserveDisplay
           ? {
               value: mergeAccountReadForDisplay(
                 value,
@@ -422,8 +425,8 @@ export function rememberCodexRateLimitsRead(
   const hasAccount =
     untimedCause || (coversKnown && hasConclusiveCodexAccountWindows(value, receivedAt));
   rateLimitsByClient.set(client, {
-    value,
-    updatedAtMs: receivedAt,
+    value: preserveDisplay ? currentState.value : value,
+    updatedAtMs: preserveDisplay ? currentState.updatedAtMs : receivedAt,
     accountObservation: hasAccount || refused ? observation : currentState?.accountObservation,
     accountLowerBounds: hasAccount ? undefined : currentState?.accountLowerBounds,
     accountMeters,

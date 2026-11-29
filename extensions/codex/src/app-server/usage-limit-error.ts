@@ -507,6 +507,7 @@ async function refreshCodexUsageLimitError(params: {
     knownSpendControlReached: spending,
     rateLimitsAuthoritative: !keepInitial && confirmedCapacity === true,
     minimumResetOnly: settledObservation?.minimumResetOnly,
+    creditDepleted: turnReserveBlock === null && accountRead?.billing?.state === "depleted",
   });
   if (!message) {
     return undefined;
