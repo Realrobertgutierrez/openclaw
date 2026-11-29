@@ -787,6 +787,10 @@ it.each([
     "typed refusal without meters",
     { rateLimitReachedType: "rate_limit_reached", primary: null, secondary: null },
   ],
+  [
+    "typed refusal with only a healthy meter",
+    { rateLimitReachedType: "rate_limit_reached", primary: { usedPercent: 20 }, secondary: null },
+  ],
 ] as const)("uses the latest current-turn Reserve timing after a %s", async (_label, update) => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);

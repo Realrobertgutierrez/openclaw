@@ -58,10 +58,12 @@ export function resetAuthProfileFailureState(
 ): ProfileUsageStats {
   const key = successfulModel ? modelCooldownKey(successfulModel) : undefined;
   const succeededAt = overrides?.lastSuccessAt;
+  // Native success can belong to Reserve rather than ordinary account capacity.
   const keepAccountBlock =
     succeededAt !== undefined &&
     (existing.blockedUntil ?? 0) > settledAt &&
-    (existing.lastAccountQuotaAt ?? 0) > succeededAt;
+    (existing.blockedSource === "codex_rate_limits" ||
+      (existing.lastAccountQuotaAt ?? 0) > succeededAt);
   const modelCooldowns =
     successfulModel === undefined
       ? undefined

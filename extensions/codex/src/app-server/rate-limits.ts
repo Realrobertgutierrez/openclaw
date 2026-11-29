@@ -103,8 +103,8 @@ export function resolveCodexTurnReserveBlock(values: ReadonlyArray<JsonValue | u
   if (!reserve) {
     return null;
   }
-  // Newer measurements replace their own meter, including when they have no reset.
-  if (!reserve.rateLimitReachedType || readWindowEntries(reserve).length > 0) {
+  // A typed refusal can omit meters. Do not backfill one from earlier inline evidence.
+  if (!reserve.rateLimitReachedType) {
     for (const key of LIMIT_WINDOW_KEYS) {
       reserve[key] = snapshots.find((entry) => entry[key]?.usedPercent !== undefined)?.[key];
     }
@@ -128,20 +128,16 @@ export function formatCodexUsageLimitErrorMessage(params: {
   }
   const nowMs = params.nowMs ?? Date.now();
   const ordinaryUsageAllowed = readOrdinaryUsageAllowed(params.rateLimits);
-  let allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits);
-  if (params.turnReserveBlock !== undefined) {
-    allSnapshots = allSnapshots.filter((snapshot) => !isReserveSnapshot(snapshot));
-    if (params.turnReserveBlock) {
-      allSnapshots.push(params.turnReserveBlock);
-    }
-  }
+  const allSnapshots = collectCodexRateLimitSnapshots(params.rateLimits).filter(
+    (snapshot) => params.turnReserveBlock === undefined || !isReserveSnapshot(snapshot),
+  );
   const spendControlReached = isCodexSpendControlReached(
     allSnapshots,
     params.knownSpendControlReached,
   );
   const snapshots = allSnapshots.filter(snapshotHasDisplayableData);
   const ordinarySnapshot = snapshots.find(isCodexLimitSnapshot);
-  const usageSnapshot = ordinarySnapshot ?? snapshots[0];
+  const usageSnapshot = ordinarySnapshot ?? params.turnReserveBlock ?? snapshots[0];
   const blockingSnapshot =
     params.turnReserveBlock ?? selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed);
   const usageSummary = usageSnapshot
@@ -650,8 +646,11 @@ function selectSnapshotBlockingReset(
   const windows = readWindowEntries(snapshot);
   if (
     authority !== "lower-bound" &&
-    (isCodexLimitSnapshot(snapshot) || isReserveSnapshot(snapshot)) &&
-    windows.some(({ window }) => !isMeasuredRateLimitWindow(window, nowMs))
+    ((isReserveSnapshot(snapshot) &&
+      snapshot.rateLimitReachedType &&
+      windows.length < LIMIT_WINDOW_KEYS.length) ||
+      ((isCodexLimitSnapshot(snapshot) || isReserveSnapshot(snapshot)) &&
+        windows.some(({ window }) => !isMeasuredRateLimitWindow(window, nowMs))))
   ) {
     return undefined;
   }

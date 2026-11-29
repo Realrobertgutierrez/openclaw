@@ -56,6 +56,28 @@ it("keeps newer success evidence without renewing an expired sibling window", ()
   });
 });
 
+it.each(["codex_rate_limits", "wham"] as const)(
+  "keeps an active %s hold only when model success cannot settle it",
+  (blockedSource) => {
+    const held: Stats = {
+      blockedUntil: 30_000,
+      blockedReason: "subscription_limit",
+      blockedSource,
+      lastAccountQuotaAt: 1_000,
+    };
+    const success = { lastUsed: 2_000, lastSuccessAt: 2_000 };
+    const active = resetAuthProfileFailureState(held, success, "chat");
+    expect(active.lastSuccessAt).toBe(success.lastSuccessAt);
+    expect(active.blockedUntil).toBe(
+      blockedSource === "codex_rate_limits" ? held.blockedUntil : undefined,
+    );
+    expect(
+      resetAuthProfileFailureState(held, success, "chat", 30_000).blockedUntil,
+    ).toBeUndefined();
+    expect(resetAuthProfileFailureState(held).blockedUntil).toBeUndefined();
+  },
+);
+
 const now = 1_700_000_000_000;
 const until = now + 60_000;
 const later = now + 120_000;

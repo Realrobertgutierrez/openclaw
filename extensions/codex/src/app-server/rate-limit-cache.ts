@@ -476,8 +476,8 @@ export function mergeCodexRateLimitsUpdate(
         };
       }
     }
-    if (!reserveEvidence && update.rateLimitReachedType === "rate_limit_reached") {
-      reserveEvidence = { ...currentState?.reserveEvidence };
+    if (update.rateLimitReachedType === "rate_limit_reached") {
+      reserveEvidence ??= { ...currentState?.reserveEvidence };
       reserveEvidence.rateLimitReachedType = { value: update.rateLimitReachedType, order };
     }
   }
@@ -612,7 +612,7 @@ export function readCodexTurnReserveNotification(
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
 ): JsonObject | undefined {
   const refusalOrder = state?.reserveEvidence?.rateLimitReachedType?.order ?? 0;
-  // A meterless refusal identifies the failed route, not a reset from an earlier sample.
+  // A typed refusal owns its route, but cannot borrow timing from earlier samples.
   const evidence = Object.entries(state?.reserveEvidence ?? {}).filter(
     ([, { order }]) => order > (checkpoint?.order ?? Infinity) && order >= refusalOrder,
   );
