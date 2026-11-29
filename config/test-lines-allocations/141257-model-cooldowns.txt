@@ -1,4 +1,4 @@
-# Issue #141257. Net +5349 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5371 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -38,4 +38,5 @@
 # and sparse Reserve observations with a stale exhausted sibling meter.
 # Personal OAuth settlement covers both holds while shared auth still uses legacy-main.
 # Startup and streamed Reserve recovery retain independent ordinary holds.
-4949
+# A complete Reserve recovery retires its old guidance without losing meter details.
+4971

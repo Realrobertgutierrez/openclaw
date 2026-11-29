@@ -151,3 +151,32 @@ it("keeps a repeated plan observation newer than a delayed different plan", () =
     windows: [{ usedPercent: 100 }],
   });
 });
+
+it("does not advise another Reserve reset after a complete healthy notice omits the cause", () => {
+  const client = clientIdentity();
+  const start = Date.UTC(2026, 10, 29);
+  using now = vi.spyOn(Date, "now").mockReturnValue(start);
+  const recovered = { usedPercent: 25, resetsAt: start / 1_000 + 600 };
+  const notice = (row: object) =>
+    mergeCodexRateLimitsUpdate(client, { rateLimits: { limitId: "gpt-reserve", ...row } });
+  const guidance = () =>
+    formatCodexUsageLimitErrorMessage({
+      codexErrorInfo: "usageLimitExceeded",
+      rateLimits: readRecentCodexRateLimits(client),
+    });
+  notice({
+    primary: { ...recovered, usedPercent: 100 },
+    secondary: recovered,
+    planType: "pro",
+    rateLimitReachedType: "rate_limit_reached",
+  });
+  expect(guidance()).toContain("Next reset in 10 minutes");
+  now.mockReturnValue(start + 1_000);
+  notice({ primary: recovered, secondary: recovered });
+  const latest = readRecentCodexRateLimits(client);
+  expect(latest).toMatchObject({
+    rateLimits: { primary: recovered, secondary: recovered, planType: "pro" },
+  });
+  expect(latest).not.toHaveProperty("rateLimits.rateLimitReachedType", "rate_limit_reached");
+  expect(guidance()).not.toMatch(/Next reset|Wait at least/);
+});

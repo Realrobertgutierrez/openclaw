@@ -116,19 +116,12 @@ export function registerSharedClientUsageTests() {
             : startOptions,
         config: { models: { usage: { cacheTtlMs } } },
       });
-      const cacheHit = scenario === "fresh" || scenario === "configured" || freshReserve;
+      const cacheHit = scenario === "fresh" || scenario === "configured";
       expect(result.rateLimits).toMatchObject({
         rateLimits: {
           primary: { usedPercent: cacheHit ? 25 : 80 },
-          ...(freshReserve ? { credits: { balance: "8" } } : {}),
         },
       });
-      if (freshReserve) {
-        expect(result.rateLimits).toHaveProperty(
-          ["rateLimitsByLimitId", "gpt-reserve", "primary", "usedPercent"],
-          40,
-        );
-      }
       expect(start).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
       expect(live.writes.map((line) => JSON.parse(line).method)).not.toContain(
         "account/rateLimits/read",

@@ -485,8 +485,7 @@ export function mergeCodexRateLimitsUpdate(
   client: CodexAppServerClient,
   value: JsonValue | undefined,
 ): void {
-  const update =
-    isJsonObject(value) && isJsonObject(value.rateLimits) ? value.rateLimits : undefined;
+  let update = isJsonObject(value) && isJsonObject(value.rateLimits) ? value.rateLimits : undefined;
   if (!update) {
     return;
   }
@@ -557,9 +556,10 @@ export function mergeCodexRateLimitsUpdate(
       reserveEvidence ??= { ...currentState?.reserveEvidence };
       reserveEvidence.rateLimitReachedType = { value: update.rateLimitReachedType, order };
     } else if (update.rateLimitReachedType == null && healthyMeters === 2) {
-      // Only a complete healthy Reserve notice retires its earlier typed refusal.
+      // Retire the refusal in both turn evidence and the ordered display.
       reserveRecoveryOrder = order;
       delete reserveEvidence?.rateLimitReachedType;
+      update = { ...update, rateLimitReachedType: null };
     }
   }
   rateLimitsByClient.set(client, {

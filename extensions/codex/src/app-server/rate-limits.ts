@@ -178,7 +178,11 @@ export function formatCodexUsageLimitErrorMessage(params: {
     !spendControlReached &&
     ordinaryUsageAllowed === undefined &&
     !blockingSnapshot
-      ? selectRateLimitWindowEntry(allSnapshots.flatMap(readWindowEntries), nowMs, "next")?.window
+      ? selectRateLimitWindowEntry(
+          allSnapshots.flatMap((row) => (isReserveSnapshot(row) ? [] : readWindowEntries(row))),
+          nowMs,
+          "next",
+        )?.window
       : undefined);
   return formatCodexQuotaRetryGuidance({
     message,
@@ -550,10 +554,7 @@ function formatLimitLabel(snapshot: RateLimitSnapshot): string {
     return "Luna Reserve (separate route)";
   }
   const label = snapshot.limitName ?? snapshot.limitId;
-  if (!label || label === CODEX_LIMIT_ID) {
-    return "Codex";
-  }
-  return formatReachedType(label);
+  return !label || label === CODEX_LIMIT_ID ? "Codex" : formatReachedType(label);
 }
 
 function formatReachedType(value: string): string {
@@ -561,11 +562,9 @@ function formatReachedType(value: string): string {
 }
 
 function snapshotHasLimitBlock(snapshot: RateLimitSnapshot): boolean {
-  return Boolean(
-    snapshot.rateLimitReachedType ??
-    readWindowEntries(snapshot).some(
-      (entry) => entry.window.usedPercent !== undefined && entry.window.usedPercent >= 100,
-    ),
+  return (
+    Boolean(snapshot.rateLimitReachedType) ||
+    readWindowEntries(snapshot).some(({ window }) => (window.usedPercent ?? 0) >= 100)
   );
 }
 

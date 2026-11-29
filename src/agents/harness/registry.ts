@@ -1,12 +1,12 @@
 import { retainCliRegistryHarnesses } from "../../cli/runtime-cleanup-scope.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isOfficialCodexPluginRecord } from "../../plugins/official-runtime-plugins.js";
 import { runPluginCleanup } from "../../plugins/plugin-instance-scope.js";
 import { getPluginRegistryInspectionResources } from "../../plugins/registry-inspection-resources.js";
 import {
   getPluginRegistryLifetime,
   isPluginRegistryRetired,
 } from "../../plugins/registry-lifecycle.js";
-import { canClaimReservedCommandOwnership } from "../../plugins/registry-registrars-operations.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import {
   assertDirectPluginRegistrationReplacement,
@@ -105,11 +105,14 @@ export function resolveAgentHarnessOwnerPluginId(harness: AgentHarness): string 
   return registration.ownerPluginId ?? "core";
 }
 
-function resolveLoaderOwnedHarnessPlugin(harness: AgentHarness) {
+function resolveLoaderOwnedHarnessPlugin(
+  harness: AgentHarness,
+  purpose: "plugin owner" | "input adapter",
+) {
   const registry = getPluginRegistryForContext();
   const registration = getAgentHarnesses().find((entry) => entry.harness.id === harness.id);
   if (registration?.harness !== harness) {
-    throw new Error(`Agent harness ${harness.id} changed during plugin owner resolution.`);
+    throw new Error(`Agent harness ${harness.id} changed during ${purpose} resolution.`);
   }
   // Direct facade registrations have no loader-owned bundle provenance.
   return registration.source !== "runtime"
@@ -124,15 +127,16 @@ function resolveLoaderOwnedHarnessPlugin(harness: AgentHarness) {
 
 /** Only a loader-owned official Codex harness can settle observed account quotas. */
 export function isOfficialCodexAccountHarness(harness: AgentHarness): boolean {
-  const owner = harness.id === "codex" ? resolveLoaderOwnedHarnessPlugin(harness) : undefined;
-  return owner?.id === "codex" && canClaimReservedCommandOwnership(owner);
+  const owner =
+    harness.id === "codex" ? resolveLoaderOwnedHarnessPlugin(harness, "plugin owner") : undefined;
+  return owner !== undefined && isOfficialCodexPluginRecord(owner);
 }
 
 /** Bundled sinks migrate with this host; external sinks retain the shipped question projection. */
 export function resolveAgentHarnessQueueInputAdapter(
   harness: AgentHarness,
 ): ReplyQueueInputAdapter {
-  return resolveLoaderOwnedHarnessPlugin(harness)?.origin === "bundled"
+  return resolveLoaderOwnedHarnessPlugin(harness, "input adapter")?.origin === "bundled"
     ? "human-and-question-permission"
     : "legacy-question-category";
 }
