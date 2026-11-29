@@ -6,7 +6,10 @@ import {
   readRecentCodexRateLimitState,
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
-import { resolveCodexAccountUsageLimitResetAtMs } from "./rate-limits.js";
+import {
+  resolveCodexAccountUsageLimitResetAtMs,
+  summarizeCodexAccountRateLimits,
+} from "./rate-limits.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   refreshCodexUsageLimitPromptError,
@@ -68,6 +71,11 @@ it.each(["untimed exhaustion", "explicit allowance", "typed billing cause"] as c
     expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
       allowance ? true : undefined,
     );
+    if (allowance) {
+      expect(summarizeCodexAccountRateLimits(readRecentCodexRateLimitState(client)?.value)).toEqual(
+        ["Codex is available."],
+      );
+    }
   },
 );
 
@@ -81,6 +89,7 @@ it.each([
   "cold native single-meter reply",
   "null secondary after warm two-meter capacity",
   "sparse timed notice after warm two-meter capacity and failed read",
+  "sparse timed notice contradicted during failed read",
   "older capacity reply",
   "older capacity reply after past-due exhaustion",
   "older capacity reply after exhaustion expires in flight",
@@ -140,6 +149,9 @@ it.each([
   const client = Object.assign(identity, {
     request: vi.fn(async () => {
       if (failedSparseNotice) {
+        if (scenario === "sparse timed notice contradicted during failed read") {
+          mergeCodexRateLimitsUpdate(identity, { rateLimits: snapshot("codex", 20) });
+        }
         throw new Error("account rate-limit read timed out");
       }
       if (scenario === "missing secondary") {
@@ -212,12 +224,14 @@ it.each([
     recovered ? true : undefined,
   );
   const extended = scenario === "longer measured primary";
+  const retained =
+    failedSparseNotice && scenario !== "sparse timed notice contradicted during failed read";
   expect(
     resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, Date.now()),
-  ).toBe(extended ? now + 300_000 : failedSparseNotice ? now + 120_000 : undefined);
+  ).toBe(extended ? now + 300_000 : retained ? now + 120_000 : undefined);
   expect(settled?.message).not.toContain("Next reset in");
   if (failedSparseNotice) {
-    expect(settled?.message).toContain("Wait at least 2 minutes");
+    expect(settled?.message?.includes("Wait at least 2 minutes")).toBe(retained);
   }
   if (extended) {
     expect(settled?.message).toContain("Wait at least 5 minutes");

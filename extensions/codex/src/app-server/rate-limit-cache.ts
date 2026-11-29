@@ -100,8 +100,8 @@ export function selectCodexTurnAccountObservation(
   const correctedReference =
     initial === undefined
       ? undefined
-      : replaceContradictedExhaustion(
-          state.accountMeters,
+      : reconcileCodexAccountObservation(
+          state,
           { value: initial, observedAt: checkpoint.requestedAt },
           checkpoint.order,
         );
@@ -124,7 +124,7 @@ export function selectCodexTurnAccountObservation(
   const cached = state.accountObservation;
   const measured =
     measuredOrder > checkpoint.order && cached
-      ? usable(replaceContradictedExhaustion(state.accountMeters, cached, measuredOrder) ?? cached)
+      ? usable(reconcileCodexAccountObservation(state, cached, measuredOrder) ?? cached)
       : undefined;
   // A full reply can still have been sampled before an in-flight observation.
   const newestMeters = Object.values(state.accountMeters ?? {}).filter(
@@ -145,11 +145,7 @@ export function selectCodexTurnAccountObservation(
     if (entry.order <= Math.max(checkpoint.order, measuredOrder)) {
       continue;
     }
-    const corrected = replaceContradictedExhaustion(
-      state.accountMeters,
-      entry.observation,
-      entry.order,
-    );
+    const corrected = reconcileCodexAccountObservation(state, entry.observation, entry.order);
     const resetAt = corrected
       ? (resolveCodexAccountUsageLimitResetAtMs(corrected.value, now, false, "lower-bound") ?? 0)
       : entry.resetAt;
@@ -529,8 +525,12 @@ function mergeAccountReadForDisplay(
 ): JsonValue {
   const envelope = isJsonObject(read) ? read : undefined;
   const notice = readObjectField(isJsonObject(newer) ? newer : undefined, "rateLimits");
-  if (!envelope || !notice || resolveCodexRateLimitId(notice) !== "codex") {
+  const allowance = readOrdinaryUsageAllowed(newer);
+  if (!envelope) {
     return read;
+  }
+  if (!notice || resolveCodexRateLimitId(notice) !== "codex") {
+    return allowance === undefined ? read : { ...envelope, ordinaryUsageAllowed: allowance };
   }
   const ordinary = readObjectField(envelope, "rateLimits");
   const bucket = readObjectField(readObjectField(envelope, "rateLimitsByLimitId"), "codex");
@@ -545,7 +545,7 @@ function mergeAccountReadForDisplay(
   const readWithReserve = reserve
     ? mergeRateLimitUpdate(read, reserve, "gpt-reserve", false)
     : read;
-  return mergeRateLimitUpdate(
+  const merged = mergeRateLimitUpdate(
     readWithReserve,
     {
       ...prior,
@@ -556,6 +556,7 @@ function mergeAccountReadForDisplay(
     "codex",
     true,
   );
+  return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
 }
 
 export function readCodexTurnReserveNotification(
@@ -610,11 +611,12 @@ function recordAccountMeters(
   return next ?? current;
 }
 
-function replaceContradictedExhaustion(
-  meters: CodexRateLimitCacheState["accountMeters"],
+export function reconcileCodexAccountObservation(
+  state: CodexRateLimitCacheState | undefined,
   observation: CodexRateLimitObservation,
   order: number,
 ): CodexRateLimitObservation | undefined {
+  const meters = state?.accountMeters;
   if (!meters) {
     return undefined;
   }
