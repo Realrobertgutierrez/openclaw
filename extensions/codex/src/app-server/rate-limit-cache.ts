@@ -345,6 +345,29 @@ export function rememberCodexRateLimitsRead(
           : {}),
       });
     }
+    const settledCause = readCodexAccountSnapshot(settled.value)?.rateLimitReachedType;
+    if (
+      settled.fromAccountRead &&
+      settled.spendControlReached !== true &&
+      !isUntimedCodexRateLimitCause(settledCause) &&
+      isOrdinaryReadRefusal(settled.value, settledCause) &&
+      readCodexAccountWindows(settled.value).every(({ window }) => window.usedPercent === undefined)
+    ) {
+      const timed = Object.entries(accountMeters ?? {}).flatMap(([key, meter]) =>
+        meter.order === checkpoint.order && (meter.exhausted?.resetAt ?? 0) > receivedAt
+          ? [[key, meter.value] as const]
+          : [],
+      );
+      if (timed.length > 0) {
+        // The denial owns the refusal; only the original read dates its uncontradicted timing.
+        return {
+          ...settled,
+          value: projectCodexAccountWindows(settled.value, Object.fromEntries(timed)),
+          observedAt: checkpoint.requestedAt,
+          minimumResetOnly: true,
+        };
+      }
+    }
     // Only a complete read can date a clear. A later notice can corroborate it,
     // but cannot make it newer than an intervening hold.
     return value !== undefined &&

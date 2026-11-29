@@ -91,13 +91,14 @@ it.each([
   "untimed exhaustion",
   "explicit denial",
   "typed meterless denial",
+  "typed meterless denial with older timing",
   "explicit allowance",
   "typed billing cause",
   "typed billing notice",
   "typed billing notice with timed sibling",
   "ordinary refusal notice",
   "spending cap behind billing notice",
-] as const)("settles older capacity against a newer observation: %s", async (qualifier) => {
+] as const)("settles an older reply against a newer observation: %s", async (qualifier) => {
   const now = 1_900_000_000_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
   const capacity = {
@@ -108,7 +109,8 @@ it.each([
     },
   };
   const held = Promise.withResolvers<typeof capacity>();
-  const denial = qualifier.endsWith("denial");
+  const denial = qualifier.includes("denial");
+  const olderTiming = qualifier.endsWith("older timing");
   const allowance = qualifier === "explicit allowance";
   const spendingCap = qualifier === "spending cap behind billing notice";
   const noticeCause =
@@ -148,7 +150,7 @@ it.each([
         rateLimits: { ...capacity.rateLimits, spendControlReached: false },
       }),
   } as unknown as CodexAppServerClient;
-  if (denial) {
+  if (denial && !olderTiming) {
     rememberCodexRateLimitsRead(client, {
       rateLimits: {
         ...capacity.rateLimits,
@@ -180,10 +182,16 @@ it.each([
     );
   }
   const capped = { rateLimits: { ...capacity.rateLimits, spendControlReached: true } };
-  held.resolve(spendingCap ? capped : capacity);
+  const timed = {
+    rateLimits: {
+      ...capacity.rateLimits,
+      primary: { usedPercent: 100, resetsAt: now / 1_000 + 300 },
+    },
+  };
+  held.resolve(olderTiming ? timed : spendingCap ? capped : capacity);
   const settled = await older;
   expect(settled?.message).not.toContain("Next reset in");
-  if (timedSibling) {
+  if (timedSibling || olderTiming) {
     expect(settled?.message).toContain("Wait at least 5 minutes; the full reset time is unknown.");
   } else {
     expect(settled?.message).not.toContain("Wait at least");
@@ -191,7 +199,17 @@ it.each([
   expect(settled?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(
     allowance ? true : undefined,
   );
-  if (denial) {
+  if (olderTiming) {
+    const observation = settled?.rateLimitsForProfile;
+    expect(observation?.minimumResetOnly).toBe(true);
+    expect(observation?.value).toHaveProperty(
+      "rateLimits.rateLimitReachedType",
+      "rate_limit_reached",
+    );
+    expect(
+      resolveCodexAccountUsageLimitResetAtMs(observation?.value, now, false, "lower-bound"),
+    ).toBe(now + 300_000);
+  } else if (denial) {
     expect(settled?.rateLimitsForProfile?.value).toEqual(newerReply);
     expect(
       resolveCodexAccountUsageLimitResetAtMs(settled?.rateLimitsForProfile?.value, now),

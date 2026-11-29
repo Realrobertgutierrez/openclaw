@@ -58,6 +58,24 @@ describe("getSoonestCooldownExpiry", () => {
     ).toBe(now + 30_000);
   });
 
+  it.each([now - 1, now + 30_000])(
+    "does not aggregate independent subscription deadlines because of a shorter throttle (%s)",
+    (throttleUntil) => {
+      const quota = (until: number) => ({
+        modelCooldowns: {
+          model: {
+            until,
+            reason: "subscription_limit" as const,
+            throttle: { until: throttleUntil, reason: "rate_limit" as const },
+          },
+        },
+      });
+      expect(expiry({ first: quota(now + 60_000), second: quota(now + 300_000) }, "model")).toBe(
+        now + 60_000,
+      );
+    },
+  );
+
   it("uses the earliest non-rate-limit cooldown for the requested model", () => {
     expect(
       expiry(
