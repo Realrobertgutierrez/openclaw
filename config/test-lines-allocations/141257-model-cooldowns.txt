@@ -1,4 +1,4 @@
-# Issue #141257. Net +4971 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5013 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -27,4 +27,5 @@
 # Reserve readback covers overlapping sparse notices with accepted and rejected ordinary capacity.
 # Keep the display regressions together in a sibling test suite within the file cap.
 # Native retry tests distinguish short typed route timing from long measured or effective waits.
-4571
+# Public JavaScript writes cannot clear or shorten quota; official settlement still can.
+4613

@@ -37,6 +37,7 @@ import type { AuthProfileStore } from "./types.js";
 import { isProfileInCooldown } from "./usage-state.js";
 import {
   markAuthProfileBlockedUntil,
+  settleObservedAuthProfileQuota,
   markAuthProfileFailure,
   maybeReprobeWhamBlockedProfiles,
 } from "./usage.js";
@@ -194,9 +195,9 @@ describe("inherited auth-profile usage persistence", () => {
   );
 
   it.each([
-    ["the same model", ["gpt-5.5"], true],
-    ["a sibling model", ["gpt-5.5-mini"], false],
-    ["the same model then a sibling", ["gpt-5.5", "gpt-5.5-mini"], true],
+    ["the same model", ["gpt-5.5"], true, "gpt-5.5"],
+    ["a sibling model", ["gpt-5.5-mini"], false, "gpt-5.5"],
+    ["the same model then a sibling", ["gpt-5.5", "gpt-5.5-mini"], true, "gpt-5.5"],
     [
       "a model with an inherited property name",
       ["gpt-5.5-mini", "constructor"],
@@ -205,7 +206,7 @@ describe("inherited auth-profile usage persistence", () => {
     ],
   ] as const)(
     "settles a live Retry-After after %s succeeds during the probe",
-    async (_scenario, recoveredModels, recovered, failedModel = "gpt-5.5") => {
+    async (_scenario, recoveredModels, recovered, failedModel) => {
       writeMainStore();
       const store = ensureAuthProfileStore(mainAgentDir, { profileId: PRIMARY_ID });
       const arrived = createDeferredCore();
@@ -300,7 +301,7 @@ describe("inherited auth-profile usage persistence", () => {
     const store = ensureAuthProfileStore(mainAgentDir);
     const now = Date.now();
     const modelId = "gpt-5.5";
-    await markAuthProfileBlockedUntil({
+    await settleObservedAuthProfileQuota({
       store,
       profileId: PRIMARY_ID,
       agentDir: mainAgentDir,
@@ -352,17 +353,18 @@ describe("inherited auth-profile usage persistence", () => {
     writeMainStore();
     const store = ensureAuthProfileStore(mainAgentDir);
     const now = Date.now();
-    const mark = (blockedUntil: number, observedAt?: number) =>
-      markAuthProfileBlockedUntil({
-        store,
-        profileId: PRIMARY_ID,
-        agentDir: mainAgentDir,
-        source: "codex_rate_limits",
-        blockedUntil,
-        observedAt,
-      });
+    const target = {
+      store,
+      profileId: PRIMARY_ID,
+      agentDir: mainAgentDir,
+      source: "codex_rate_limits" as const,
+    };
     const originalReset = now + 90 * 60_000;
-    await mark(originalReset, now - 1_000);
+    await settleObservedAuthProfileQuota({
+      ...target,
+      blockedUntil: originalReset,
+      observedAt: now - 1_000,
+    });
     const arrived = createDeferredCore();
     const reply = createDeferredCore<Response>();
     vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => {
@@ -379,7 +381,7 @@ describe("inherited auth-profile usage persistence", () => {
     try {
       await awaitGateBeforeSettlement(arrived.promise, probe, "WHAM probe did not start");
       clock.mockReturnValue(now + 1_000);
-      await mark(now + 61_000);
+      await markAuthProfileBlockedUntil({ ...target, blockedUntil: now + 61_000 });
       const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
       expect(read()?.blockedUntil).toBe(originalReset);
       reply.resolve(
@@ -407,7 +409,7 @@ describe("inherited auth-profile usage persistence", () => {
     const store = ensureAuthProfileStore(mainAgentDir);
     const now = Date.now();
     const block = (observedAt: number) =>
-      markAuthProfileBlockedUntil({
+      settleObservedAuthProfileQuota({
         store,
         profileId: PRIMARY_ID,
         agentDir: mainAgentDir,
@@ -564,7 +566,7 @@ describe("inherited auth-profile usage persistence", () => {
       const store = ensureAuthProfileStore(mainAgentDir);
       const now = Date.now();
       const nativeBlock = (observedAt: number, blockedUntil: number) =>
-        markAuthProfileBlockedUntil({
+        settleObservedAuthProfileQuota({
           store,
           profileId: PRIMARY_ID,
           agentDir: mainAgentDir,
@@ -647,7 +649,7 @@ describe("inherited auth-profile usage persistence", () => {
     writeMainStore();
     const store = ensureAuthProfileStore(mainAgentDir);
     const now = Date.now();
-    await markAuthProfileBlockedUntil({
+    await settleObservedAuthProfileQuota({
       store,
       profileId: PRIMARY_ID,
       agentDir: mainAgentDir,
@@ -916,7 +918,7 @@ describe("inherited auth-profile usage persistence", () => {
     const blockedUntil = observedAt + 60 * 60 * 1000;
 
     const model = "gpt-5.6-sol";
-    await markAuthProfileBlockedUntil({
+    await settleObservedAuthProfileQuota({
       store: childStore,
       profileId: PRIMARY_ID,
       blockedUntil,

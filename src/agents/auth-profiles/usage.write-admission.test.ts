@@ -51,6 +51,7 @@ import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 import { withAuthProfileUsage } from "./usage-write.js";
 import {
   markAuthProfileBlockedUntil,
+  settleObservedAuthProfileQuota,
   markAuthProfileFailure,
   maybeReprobeWhamBlockedProfiles,
 } from "./usage.js";
@@ -86,6 +87,35 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
+it("keeps public quota writes deadline-only even for JavaScript callers", async () => {
+  await withOpenClawTestState(
+    { label: "auth-public-deadline", scenario: "minimal" },
+    async (state) => {
+      const agentDir = state.agentDir("main");
+      const store = createPersistedSnapshot(agentDir);
+      const now = Date.now();
+      const deadline = now + 120_000;
+      const target = { store, profileId, agentDir, source: "codex_rate_limits" as const };
+      await markAuthProfileBlockedUntil({ ...target, blockedUntil: deadline });
+      const read = () => loadPersistedAuthProfileStore(agentDir)?.usageStats?.[profileId];
+      expect(read()?.blockedUntil).toBe(deadline);
+
+      // Exercise runtime inputs from consumers that do not use TypeScript.
+      for (const blockedUntil of [null, now + 60_000]) {
+        await Reflect.apply(markAuthProfileBlockedUntil, undefined, [
+          { ...target, blockedUntil, observedAt: now + 1 },
+        ]);
+        expect(read()?.blockedUntil).toBe(deadline);
+        expect(read()?.lastAccountQuotaAt).toBeUndefined();
+      }
+
+      await settleObservedAuthProfileQuota({ ...target, blockedUntil: null, observedAt: now + 2 });
+      expect(read()?.blockedUntil).toBeUndefined();
+      expect(read()?.lastAccountQuotaAt).toBe(now + 2);
+    },
+  );
+});
+
 it.each(["admission", "failure"] as const)(
   "keeps an equal-time native quota hold over WHAM capacity during %s",
   async (entry) => {
@@ -102,7 +132,7 @@ it.each(["admission", "failure"] as const)(
       const now = Date.now();
       const deadline = now + 60_000;
       const block = (observedAt: number) =>
-        markAuthProfileBlockedUntil({
+        settleObservedAuthProfileQuota({
           store,
           profileId: codexId,
           agentDir,

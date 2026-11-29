@@ -5,7 +5,6 @@
  */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
-  asDateTimestampMs,
   isFutureDateTimestampMs,
   positiveSecondsToSafeMilliseconds,
   resolveExpiresAtMsFromEpochSeconds,
@@ -34,11 +33,9 @@ import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
 import {
   loadAuthProfileStoreWithoutExternalProfilesAsync,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
-  updateAuthProfileStoreWithLock,
 } from "./store-runtime.js";
 import { applyScopedAuthReadThrough } from "./store.js";
 import type {
-  AuthProfileBlockedSource,
   AuthProfileCredential,
   AuthProfileFailureReason,
   AuthProfileStore,
@@ -47,14 +44,12 @@ import type {
 } from "./types.js";
 import { resolveUsageWindowUntil } from "./usage-failure-state.js";
 import { runAuthProfileUsage } from "./usage-lifecycle.js";
+import { updateOwnedAuthProfileUsage } from "./usage-quota.js";
 import {
-  isSameQuotaCredential,
   isSameWhamCredential,
   isWhamReprobeTargetDue,
-  reduceAuthProfileQuota,
   reduceWhamReprobe,
   resolveWhamReprobeTarget,
-  type NativeAccountBillingEvidence,
   type WhamCooldownProbeResult,
 } from "./usage-reduction.js";
 import {
@@ -65,6 +60,12 @@ import {
 import { withAuthProfileUsage } from "./usage-write.js";
 
 const authProfileUsageLog = createSubsystemLogger("agent/embedded");
+
+export {
+  markAuthProfileBlockedUntil,
+  settleNativeAuthProfileBilling,
+  settleObservedAuthProfileQuota,
+} from "./usage-quota.js";
 
 export {
   clearExpiredCooldowns,
@@ -83,33 +84,6 @@ const testing = {
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
   (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.authProfileUsageTestApi")] =
     testing;
-}
-
-async function updateOwnedAuthProfileUsage(
-  store: AuthProfileStore,
-  profileId: string,
-  update: Parameters<typeof updateAuthProfileStoreWithLock>[0],
-) {
-  // Inherited credentials exist only in the owner's SQLite store. A child lock
-  // cannot persist their health state, so resolve the owner before the write.
-  let changed = false;
-  const updated = await updateAuthProfileStoreWithLock({
-    ...update,
-    profileId,
-    agentDir: await resolvePersistedAuthProfileOwnerAgentDirAsync({
-      agentDir: update.agentDir,
-      profileId,
-    }),
-    updater: (freshStore) => {
-      changed = update.updater(freshStore);
-      return changed;
-    },
-  });
-  const usage = changed ? updated?.usageStats?.[profileId] : undefined;
-  if (usage) {
-    store.usageStats = { ...store.usageStats, [profileId]: usage };
-  }
-  return updated;
 }
 
 const WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
@@ -650,93 +624,6 @@ export async function markAuthProfileFailure(params: {
   });
   if (result === null) {
     logDroppedAuthProfileBookkeeping("failure", profileId);
-  }
-}
-
-type AuthProfileQuotaTarget = {
-  store: AuthProfileStore;
-  profileId: string;
-  agentDir?: string;
-  runId?: string;
-};
-
-type AuthProfileQuotaWindow = AuthProfileQuotaTarget & {
-  /** Null confirms account capacity. */
-  blockedUntil: number | null;
-  source: AuthProfileBlockedSource;
-  /** Untimestamped reports can only extend an active hold. */
-  observedAt?: number;
-  /** Supply only when the provider identifies this quota as belonging to the model. */
-  modelId?: string;
-  /** Partial account evidence can establish or extend, but cannot relax an account hold. */
-  partialAccountQuota?: boolean;
-};
-
-/** Settles observed account capacity or timed quota. */
-export function markAuthProfileBlockedUntil(params: AuthProfileQuotaWindow): Promise<void> {
-  return settleAuthProfileQuota(params);
-}
-
-/** Official native harnesses settle direct billing evidence independently of quota. */
-export function settleNativeAuthProfileBilling(
-  target: AuthProfileQuotaTarget & NativeAccountBillingEvidence & { observedAt: number },
-): Promise<void> {
-  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target);
-}
-
-async function settleAuthProfileQuota(
-  params: Omit<AuthProfileQuotaWindow, "blockedUntil"> & { blockedUntil?: number | null },
-  accountBilling?: NativeAccountBillingEvidence,
-): Promise<void> {
-  const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
-  const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
-  const observedProfile = store.profiles[profileId];
-  if (
-    !observedProfile ||
-    observedAt === undefined ||
-    (blockedUntil === null && (params.observedAt === undefined || modelId)) ||
-    (!accountBilling && blockedUntil !== null && !isFutureDateTimestampMs(blockedUntil))
-  ) {
-    return;
-  }
-
-  const checkCredential =
-    blockedUntil === null || (source === "codex_rate_limits" && params.observedAt !== undefined);
-  const updated = await updateOwnedAuthProfileUsage(store, profileId, {
-    agentDir,
-    updater: (freshStore) => {
-      const profileLocal = freshStore.profiles[profileId];
-      const now = asDateTimestampMs(Date.now());
-      if (
-        !profileLocal ||
-        (accountBilling && profileLocal.setup?.replacement) ||
-        (checkCredential && !isSameQuotaCredential(observedProfile, profileLocal)) ||
-        now === undefined ||
-        (typeof blockedUntil === "number" && blockedUntil <= now)
-      ) {
-        return false;
-      }
-      const nextStats = reduceAuthProfileQuota({
-        existing: freshStore.usageStats?.[profileId] ?? {},
-        blockedUntil,
-        accountBilling,
-        source,
-        modelId,
-        observedAt,
-        reportedAt: params.observedAt,
-        partialAccountQuota: params.partialAccountQuota,
-        now,
-      });
-      if (!nextStats) {
-        return false;
-      }
-      freshStore.usageStats ??= {};
-      freshStore.usageStats[profileId] = nextStats;
-      return true;
-    },
-  });
-  if (updated === null) {
-    logDroppedAuthProfileBookkeeping("blocked_until", profileId);
   }
 }
 

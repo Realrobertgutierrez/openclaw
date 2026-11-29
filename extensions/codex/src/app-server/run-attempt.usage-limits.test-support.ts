@@ -1,8 +1,8 @@
 import path from "node:path";
+import { settleObservedAuthProfileQuota } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { AgentHarnessModelRequestPolicyError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   loadAuthProfileStoreWithoutExternalProfilesAsync,
-  markAuthProfileBlockedUntil,
   saveAuthProfileStore,
 } from "openclaw/plugin-sdk/agent-runtime";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
@@ -620,7 +620,7 @@ export function registerCodexUsageLimitTests() {
         const commitOrdinaryCapacity = async () => {
           const at = Date.now() + 1_000;
           clock.mockReturnValue(at);
-          await markAuthProfileBlockedUntil({
+          await settleObservedAuthProfileQuota({
             store: params.authProfileStore,
             agentDir: params.agentDir,
             profileId,

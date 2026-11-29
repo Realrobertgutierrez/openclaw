@@ -554,7 +554,10 @@ export class AgentHarnessProjectionSettlement<
 }
 
 /** Production-private attempt lifecycle mechanics for official harness plugins. */
-export { settleNativeAuthProfileBilling } from "../agents/auth-profiles/usage.js";
+export {
+  settleNativeAuthProfileBilling,
+  settleObservedAuthProfileQuota,
+} from "../agents/auth-profiles/usage-quota.js";
 export { buildCurrentInboundPrompt } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 export { recordNativeRateLimitFailure } from "../agents/harness/errors.js";
 

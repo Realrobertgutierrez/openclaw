@@ -22,7 +22,8 @@ import type { AuthProfileStore, ProfileUsageStats } from "./auth-profiles/types.
 import {
   isProfileInCooldown,
   markAuthProfileFailure as markFailure,
-  markAuthProfileBlockedUntil as blockUntil,
+  markAuthProfileBlockedUntil,
+  settleObservedAuthProfileQuota as blockUntil,
   settleNativeAuthProfileBilling as settleBilling,
   markInlineProviderApiKeyFailure as markInlineFailure,
   resolveInlineProviderApiKeyUsageId as inlineUsageId,
@@ -641,7 +642,12 @@ it("keeps subscription blocks and inline-key billing on self-managed providers",
   const auth = fixture();
   const until = Date.now() + 60_000;
   await withManagedProvider(async () => {
-    await blockUntil({ ...auth, profileId: "local:default", blockedUntil: until, source: "wham" });
+    await markAuthProfileBlockedUntil({
+      ...auth,
+      profileId: "local:default",
+      blockedUntil: until,
+      source: "wham",
+    });
     await markInlineFailure({ ...auth, provider: "local", reason: "billing" });
   });
   const persisted = loadStore(auth.agentDir);

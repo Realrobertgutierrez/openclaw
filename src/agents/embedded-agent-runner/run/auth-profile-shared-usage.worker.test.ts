@@ -42,7 +42,10 @@ import type {
 } from "../../auth-profiles/types.js";
 import { reserveAuthProfileUsagePreparation } from "../../auth-profiles/usage-lifecycle.js";
 import { isProfileInCooldown } from "../../auth-profiles/usage-state.js";
-import { markAuthProfileBlockedUntil, markAuthProfileFailure } from "../../auth-profiles/usage.js";
+import {
+  settleObservedAuthProfileQuota,
+  markAuthProfileFailure,
+} from "../../auth-profiles/usage.js";
 import { markEmbeddedRunAuthProfileSuccess } from "./auth-profile-success.js";
 import { createRetryController } from "./failover-retry-controller.test-support.js";
 
@@ -300,7 +303,7 @@ it.each(["personal", "shared"] as const)(
             : loadPersistedAuthProfileStore(f.ownerDir)?.usageStats?.[f.profileId];
         if (owner === "shared") {
           const blockedUntil = observedAt + 60_000;
-          await markAuthProfileBlockedUntil({
+          await settleObservedAuthProfileQuota({
             store: f.store,
             profileId: f.profileId,
             source: "codex_rate_limits",
@@ -328,7 +331,7 @@ it.each(["account quota", "model throttle", "shorter overlapping throttle"] as c
       const overlapping = kind === "shorter overlapping throttle";
       const blockedUntil = observedAt + (overlapping ? 80_000 : 60_000);
       if (kind === "account quota") {
-        await markAuthProfileBlockedUntil({
+        await settleObservedAuthProfileQuota({
           store: f.store,
           profileId: f.profileId,
           source: "codex_rate_limits",

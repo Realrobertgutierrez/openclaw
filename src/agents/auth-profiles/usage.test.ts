@@ -25,6 +25,7 @@ import {
 import {
   isProfileInCooldown,
   markAuthProfileBlockedUntil,
+  settleObservedAuthProfileQuota,
   markAuthProfileFailure,
   maybeReprobeWhamBlockedProfiles,
   reconcileAuthProfileQuotaBlocks,
@@ -312,7 +313,7 @@ describe("markAuthProfileBlockedUntil", () => {
     const store = codexStore({ lastSuccessAt });
     mockLockedUpdateForStore(store);
     await atTime(now, () =>
-      markAuthProfileBlockedUntil({
+      settleObservedAuthProfileQuota({
         store,
         profileId: codexId,
         source: "codex_rate_limits",
@@ -342,7 +343,7 @@ describe("markAuthProfileBlockedUntil", () => {
     const record = (reset: number | null, observedAt: number) => {
       mockLockedUpdateForStore(store);
       return atTime(now, () =>
-        markAuthProfileBlockedUntil({
+        settleObservedAuthProfileQuota({
           store,
           profileId: codexId,
           source: "codex_rate_limits",
@@ -377,7 +378,7 @@ describe("markAuthProfileBlockedUntil", () => {
       oauthProfile(replacement).accountId = "different-account";
       mockLockedUpdateForStore(replacement);
       await atTime(now, () =>
-        markAuthProfileBlockedUntil({
+        settleObservedAuthProfileQuota({
           store: observed,
           profileId: codexId,
           source: "codex_rate_limits",

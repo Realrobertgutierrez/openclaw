@@ -1,6 +1,7 @@
 import {
   recordNativeRateLimitFailure,
   settleNativeAuthProfileBilling,
+  settleObservedAuthProfileQuota,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessModelRequestPolicyError,
@@ -9,7 +10,6 @@ import {
   formatErrorMessage,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { markAuthProfileBlockedUntil } from "openclaw/plugin-sdk/agent-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -306,7 +306,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       await settleNativeAuthProfileBilling({ ...profile, ...accountBilling });
     }
     if (observation && blockedUntil !== undefined) {
-      await markAuthProfileBlockedUntil({
+      await settleObservedAuthProfileQuota({
         ...profile,
         blockedUntil,
         observedAt: observation.observedAt,
