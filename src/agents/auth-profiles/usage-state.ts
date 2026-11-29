@@ -218,11 +218,11 @@ function isLegacyModelScopedCooldownReason(reason: AuthProfileFailureReason | un
   return reason === "rate_limit" || reason === "timeout" || reason === "model_not_found";
 }
 
-/** Resolves the latest recorded deadline, optionally excluding expired model windows. */
+/** Resolves the latest recorded deadline, optionally excluding expired model and native billing windows. */
 export function resolveProfileUnusableUntil(
   stats: ProfileUsageStats,
   forModel?: string | null,
-  modelWindowsAfter = 0,
+  windowsAfter = 0,
 ): number | null {
   const blockedUntil = isBlockScopedToDifferentModel(stats, forModel)
     ? undefined
@@ -243,8 +243,10 @@ export function resolveProfileUnusableUntil(
     blockedUntil,
     cooldownUntil,
     stats.disabledUntil,
-    stats.accountBillingUntil,
-    scopedUntil !== undefined && scopedUntil > modelWindowsAfter ? scopedUntil : undefined,
+    isActiveUnusableWindow(stats.accountBillingUntil, windowsAfter)
+      ? stats.accountBillingUntil
+      : undefined,
+    scopedUntil !== undefined && scopedUntil > windowsAfter ? scopedUntil : undefined,
   ]
     .map((value) => asDateTimestampMs(value))
     .filter((value): value is number => value !== undefined && value > 0);
@@ -345,7 +347,7 @@ export function isProfileInCooldown(
 /**
  * Return the soonest `unusableUntil` timestamp (ms epoch) among the given
  * profiles, or `null` when no profile has a recorded cooldown. Legacy scalar
- * deadlines may be in the past; an expired model recovery hint is not a retry deadline.
+ * deadlines may be in the past; expired model and native billing windows do not count.
  */
 export function getSoonestCooldownExpiry(
   store: AuthProfileStore,

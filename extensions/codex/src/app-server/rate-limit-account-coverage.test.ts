@@ -92,12 +92,28 @@ it.each([
   { scenario: "billing allowance", billing: "allowed", seconds: 120 },
   { scenario: "partial shorter meter", meterSeconds: 30, seconds: 120 },
   { scenario: "partial longer meter", meterSeconds: 300, seconds: 300, minimum: true },
+  {
+    scenario: "tied meter with exhausted sibling",
+    meterSeconds: 120,
+    untimedSibling: true,
+    seconds: 120,
+    minimum: true,
+  },
   { scenario: "complete corrected meter", meterSeconds: 30, complete: true, seconds: 30 },
   { scenario: "complete healthy meters", complete: true, recovered: true },
   { scenario: "sparse spending cap", spendingCap: true },
 ])(
   "settles $scenario after a complete ordinary meter and a distinct Reserve refusal",
-  async ({ billing, meterSeconds, complete, seconds, minimum, recovered, spendingCap }) => {
+  async ({
+    billing,
+    meterSeconds,
+    complete,
+    seconds,
+    minimum,
+    recovered,
+    spendingCap,
+    untimedSibling,
+  }) => {
     const now = 1_900_000_000_000;
     vi.spyOn(Date, "now").mockReturnValue(now);
     const ordinary = {
@@ -117,7 +133,11 @@ it.each([
           rateLimits: {
             limitId: "codex",
             primary: { usedPercent: 100, resetsAt: now / 1000 + meterSeconds },
-            ...(complete ? { secondary: ordinary.secondary } : {}),
+            ...(untimedSibling
+              ? { secondary: { usedPercent: 100 } }
+              : complete
+                ? { secondary: ordinary.secondary }
+                : {}),
           },
         };
       }

@@ -484,11 +484,11 @@ async function refreshCodexUsageLimitError(params: {
   const settledObservation =
     selected &&
     !refreshSettles &&
-    !(hasExactAccountDeadline && keepInitial) &&
-    (hasExactAccountDeadline ||
-      !hasCompleteAccountCoverage(selected) ||
-      initialObservation?.minimumResetOnly ||
-      refreshed?.minimumResetOnly ||
+    ((hasExactAccountDeadline
+      ? !keepInitial
+      : !hasCompleteAccountCoverage(selected) ||
+        initialObservation?.minimumResetOnly ||
+        refreshed?.minimumResetOnly) ||
       [initialObservation?.value, refreshed?.value].some((value) =>
         readCodexAccountWindows(value).some(({ window }) =>
           isUnresolvedCodexAccountExhaustion(window, now),
