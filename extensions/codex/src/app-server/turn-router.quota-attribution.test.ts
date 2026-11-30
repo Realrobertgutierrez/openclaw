@@ -115,9 +115,7 @@ it.each([
     await own.drain();
     expect(onNotification).toHaveBeenCalledOnce();
     expect(onNotification.mock.calls[0]?.[0].rateLimitsAtFailure?.rateLimits).toEqual(
-      peerState === "no peer" && retained
-        ? { rateLimits: rateLimits.limitId === "premium" ? billing : rateLimits }
-        : undefined,
+      peerState === "no peer" && retained ? { rateLimits } : undefined,
     );
   },
 );

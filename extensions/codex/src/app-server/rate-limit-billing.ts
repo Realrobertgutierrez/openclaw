@@ -18,10 +18,10 @@ export type CodexAccountBillingObservation = {
 
 const latestBilling = defineCodexBuildState(
   "openclaw.codexAppServerBillingObservation",
-  () => new WeakMap<CodexAppServerClient, number>(),
+  () => new WeakMap<CodexAppServerClient, Map<string, number>>(),
 )();
 
-function isCodexCreditDepletion(
+export function isCodexCreditDepletion(
   code: unknown,
 ): code is "workspace_owner_credits_depleted" | "workspace_member_credits_depleted" {
   return (
@@ -29,7 +29,18 @@ function isCodexCreditDepletion(
   );
 }
 
-type BillingRefusal = { order: number; code: string };
+export function readCodexBillingRefusalScope(
+  reply: JsonValue | undefined,
+  code: string | undefined,
+) {
+  if (!isCodexCreditDepletion(code)) {
+    return undefined;
+  }
+  const row = collectCodexRateLimitRows(reply).find((entry) => entry.rateLimitReachedType === code);
+  return row ? resolveCodexRateLimitId(row) : undefined;
+}
+
+type BillingRefusal = { order: number; code: string; scope: string };
 export type CodexNamedBillingRefusals = ReadonlyMap<string, BillingRefusal>;
 const MAX_NAMED_BILLING_REFUSALS = 16;
 
@@ -50,7 +61,7 @@ export function updateCodexNamedBillingRefusals(
   const next = new Map(current);
   next.delete(limitId);
   if (depleted) {
-    next.set(limitId, { order, code });
+    next.set(limitId, { order, code, scope: limitId });
     if (next.size > MAX_NAMED_BILLING_REFUSALS) {
       const oldest = next.keys().next();
       if (!oldest.done) {
@@ -92,11 +103,31 @@ export function acceptCodexBillingEvidence(
       depleted.add(id);
     }
   }
-  const prior = latestBilling.get(client);
-  if ((!cleared.size && !depleted.size) || checkpoint.order <= (prior ?? 0)) {
+  const prior = latestBilling.get(client) ?? new Map<string, number>();
+  for (const scope of depleted) {
+    cleared.delete(scope);
+  }
+  for (const scopes of [cleared, depleted]) {
+    for (const scope of scopes) {
+      if (checkpoint.order <= (prior.get(scope) ?? 0)) {
+        scopes.delete(scope);
+      } else {
+        prior.delete(scope);
+        prior.set(scope, checkpoint.order);
+      }
+    }
+  }
+  if (!cleared.size && !depleted.size) {
     return undefined;
   }
-  latestBilling.set(client, checkpoint.order);
+  while (prior.size > MAX_NAMED_BILLING_REFUSALS + 1) {
+    const oldest = prior.keys().next();
+    if (oldest.done) {
+      break;
+    }
+    prior.delete(oldest.value);
+  }
+  latestBilling.set(client, prior);
   return {
     state: depleted.size ? "depleted" : "allowed",
     depletedScopes: [...depleted],

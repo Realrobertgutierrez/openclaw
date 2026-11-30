@@ -122,19 +122,21 @@ export type ModelCooldown =
     });
 
 /** Per-profile usage statistics for round-robin and cooldown tracking */
+export type AuthProfileBillingCondition = {
+  observedAt: number;
+  order?: { epoch: number; sequence: number };
+  until?: number;
+};
+
 export type ProfileUsageStats = {
   lastUsed?: number;
   blockedUntil?: number;
   /** Latest settled account-quota observation, including confirmed recovery. */
   lastAccountQuotaAt?: number;
-  /** Direct ordinary-use allowance and credit depletion share this clock, not the meter clock. */
-  lastAccountBillingAt?: number;
-  /** Orders same-millisecond observations from the same runtime, not across restarts. */
-  lastAccountBillingOrder?: { epoch: number; sequence: number };
   /** Billing backoff from a native account read, separate from generic disables. */
   accountBillingUntil?: number;
-  /** Native credit conditions behind the account billing deadline; omitted for ordinary only. */
-  accountBillingScopes?: readonly (string | null)[];
+  /** Native evidence by provider bucket. A cleared row keeps its ordering watermark. */
+  accountBillingConditions?: Record<string, AuthProfileBillingCondition>;
   blockedReason?: AuthProfileBlockedReason;
   blockedSource?: AuthProfileBlockedSource;
   /** @deprecated Legacy model scope; use modelCooldowns. */

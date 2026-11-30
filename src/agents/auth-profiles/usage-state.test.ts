@@ -255,12 +255,11 @@ it.each([undefined, sonnet])("filters expired model retry deadlines (%s)", (forM
 
 it("does not let expired native billing hide another profile's retry deadline", () => {
   const store = makeStore({
-    primary: { accountBillingUntil: now, lastAccountBillingAt: now - 600_000 },
+    primary: { accountBillingUntil: now },
     backup: { cooldownUntil: until, cooldownReason: "rate_limit" },
   });
   expect(getSoonestCooldownExpiry(store, ["primary", "backup"], { now })).toBe(until);
   expect(getSoonestCooldownExpiry(store, ["primary", "backup"], { now: now - 1 })).toBe(now);
-  expect(store.usageStats?.primary?.lastAccountBillingAt).toBe(now - 600_000);
 });
 
 const reasonCase = (

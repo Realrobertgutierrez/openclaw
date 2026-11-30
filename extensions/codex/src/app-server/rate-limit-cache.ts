@@ -622,8 +622,10 @@ export function readCodexTurnOrdinaryRefusal(
   const ordinary = state?.accountRefusalNotice;
   const billing = readLatestCodexNamedBillingRefusal(state?.namedBillingRefusals);
   const latest =
-    !ordinary?.code || (billing && billing.order > ordinary.order) ? billing : ordinary;
-  return latest?.code && latest.order > checkpoint.order ? latest : undefined;
+    !ordinary?.code || (billing && billing.order > ordinary.order)
+      ? billing
+      : { code: ordinary.code, order: ordinary.order, scope: "codex" };
+  return latest && latest.order > checkpoint.order ? latest : undefined;
 }
 
 export function readCodexTurnReserveNotification(

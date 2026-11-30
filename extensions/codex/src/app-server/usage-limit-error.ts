@@ -8,7 +8,6 @@ import {
   embeddedAgentLog,
   formatErrorMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexAppServerAuthHandoff } from "./auth-types.js";
 import { readCodexAppServerAuthHandoff } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -21,7 +20,11 @@ import {
 } from "./protocol.js";
 import { readCodexUsageLimitAccountEvidence } from "./rate-limit-account-read.js";
 import { projectCodexAccountWindows } from "./rate-limit-account-windows.js";
-import type { CodexAccountBillingObservation } from "./rate-limit-billing.js";
+import {
+  isCodexCreditDepletion,
+  readCodexBillingRefusalScope,
+  type CodexAccountBillingObservation,
+} from "./rate-limit-billing.js";
 import {
   confirmsMeasuredCodexAccountCapacity,
   isUntimedCodexAccountRead,
@@ -48,7 +51,11 @@ import {
   resolveCodexTurnReserveBlock,
   selectSnapshotBlockingReset,
 } from "./rate-limits.js";
-import { CodexAppServerRpcError } from "./rpc-error.js";
+import {
+  CodexAppServerRpcError,
+  readCodexErrorNotification,
+  readCodexErrorPayload,
+} from "./rpc-error.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
 import type { CodexThreadRouteReservation } from "./turn-router.types.js";
 
@@ -109,6 +116,7 @@ type CodexUsageLimitErrorSource = {
   turnStartReceipt?: CodexTurnRateLimitCheckpoint;
   // A captured absence is also authoritative; account refresh only updates guidance and quota.
   nativeRateLimitReachedType: string | undefined;
+  billingRefusalScope?: string;
   rateLimitsForProfile?: CodexRateLimitObservation;
 };
 
@@ -117,6 +125,7 @@ type CodexUsageLimitErrorResult = {
   promptError: Error & { readonly code?: string };
   rateLimitsForProfile?: CodexRateLimitObservation;
   accountBilling?: CodexAccountBillingObservation;
+  billingRefusalScope?: string;
   authHandoff?: CodexAppServerAuthHandoff;
   reserveRefusal?: "blocked" | "recovered";
   reserveRetry?: { retryAt?: number; nativeMessage?: string };
@@ -301,6 +310,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       await params.settle({
         quota,
         billing: accountBilling,
+        billingRefusalScope: params.failure.billingRefusalScope,
         promptError,
         authHandoff: params.failure.authHandoff,
       });
@@ -408,6 +418,10 @@ export async function refreshCodexUsageLimitPromptError(params: {
       // Refresh from the native cause, never from our already formatted guidance.
       message: params.promptError.nativeMessage,
       nativeRateLimitReachedType: params.promptError.code,
+      billingRefusalScope: readCodexBillingRefusalScope(
+        params.promptError.rateLimitsAtFailure?.rateLimits,
+        params.promptError.code,
+      ),
       codexErrorInfo: "usageLimitExceeded",
       reserveNotice: params.promptError.rateLimitsAtFailure?.rateLimits,
       reserveRefusalOrder: params.promptError.rateLimitsAtFailure?.reserveRefusalOrder,
@@ -579,6 +593,7 @@ async function refreshCodexUsageLimitError(params: {
       : undefined,
     promptError,
     accountBilling: accountRead?.billing,
+    billingRefusalScope: params.source.billingRefusalScope,
     authHandoff,
     rateLimitsForProfile: settledObservation
       ? {
@@ -609,7 +624,7 @@ function readTurnQuotaNotice(
       reserve: currentOrdinary ? readCodexTurnReserveNotification(cached, checkpoint) : reserve,
     };
   }
-  return { ordinaryCode: currentOrdinary?.code };
+  return { ordinary: currentOrdinary };
 }
 
 /** Project only observations from this failed turn, never the display cache. */
@@ -623,15 +638,17 @@ export function readCodexTurnRateLimits(
     return undefined;
   }
   const cached = readRecentCodexRateLimitState(client);
-  const { reserve, ordinaryCode } = readTurnQuotaNotice(cached, checkpoint);
+  const { reserve, ordinary } = readTurnQuotaNotice(cached, checkpoint);
   if (reserve) {
     return {
       rateLimits: { rateLimits: reserve },
       reserveRefusalOrder: cached?.reserveEvidence?.rateLimitReachedType?.order ?? 0,
     };
   }
-  if (ordinaryCode) {
-    return { rateLimits: { rateLimits: { limitId: "codex", rateLimitReachedType: ordinaryCode } } };
+  if (ordinary) {
+    return {
+      rateLimits: { rateLimits: { limitId: ordinary.scope, rateLimitReachedType: ordinary.code } },
+    };
   }
   const account = selectCodexTurnAccountObservation(cached, checkpoint);
   return account && { rateLimits: projectCodexAccountWindows(account.value) };
@@ -686,7 +703,7 @@ function readCodexTurnStartUsageLimitErrorSource(
       : undefined;
   // Inline failures own their code. Without one, only the failed turn's
   // Reserve or ordinary notice can explain the refusal, not the merged cache.
-  const { reserve: reserveNotice, ordinaryCode } = overlappedNativeTurn
+  const { reserve: reserveNotice, ordinary } = overlappedNativeTurn
     ? {}
     : readTurnQuotaNotice(cached, beforeTurnStart);
   const nativeRateLimitReachedType =
@@ -694,11 +711,17 @@ function readCodexTurnStartUsageLimitErrorSource(
       ? readCodexRateLimitReachedType(errorPayload.rateLimits)
       : reserveNotice
         ? readCodexRateLimitReachedType(reserveNotice)
-        : ordinaryCode;
+        : ordinary?.code;
   return {
     message: source.message,
     codexErrorInfo: source.codexErrorInfo,
     nativeRateLimitReachedType,
+    billingRefusalScope:
+      errorPayload.rateLimits !== undefined
+        ? readCodexBillingRefusalScope(errorPayload.rateLimits, nativeRateLimitReachedType)
+        : isCodexCreditDepletion(nativeRateLimitReachedType)
+          ? ordinary?.scope
+          : undefined,
     rateLimits: errorPayload.rateLimits,
     reserveNotice,
     turnStartReceipt: error instanceof CodexAppServerRpcError ? error.turnStartReceipt : undefined,
@@ -711,46 +734,5 @@ function readCodexTurnStartUsageLimitErrorSource(
           ),
         }
       : inlineAccount,
-  };
-}
-
-function readCodexErrorNotification(
-  notification: CodexServerNotification | undefined,
-): { message?: string; codexErrorInfo?: JsonValue | null } | undefined {
-  if (
-    notification?.method !== "error" ||
-    !isJsonObject(notification.params) ||
-    notification.params.willRetry === true
-  ) {
-    return undefined;
-  }
-  const error = notification.params.error;
-  return isJsonObject(error)
-    ? {
-        message: readString(error, "message"),
-        codexErrorInfo: error.codexErrorInfo,
-      }
-    : undefined;
-}
-
-function readCodexErrorPayload(error: unknown): {
-  message?: string;
-  codexErrorInfo?: JsonValue | null;
-  rateLimits?: JsonValue;
-} {
-  const message = error instanceof Error ? error.message : undefined;
-  if (!error || typeof error !== "object" || !("data" in error)) {
-    return { message };
-  }
-  const data = error.data;
-  if (!isJsonObject(data)) {
-    return { message };
-  }
-  const nestedError = isJsonObject(data.error) ? data.error : data;
-  const rateLimits = nestedError.rateLimits ?? data.rateLimits;
-  return {
-    message: readString(nestedError, "message") ?? message,
-    codexErrorInfo: nestedError.codexErrorInfo,
-    rateLimits,
   };
 }

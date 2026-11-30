@@ -4,6 +4,7 @@ import {
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { resolveOpenAICodexAuthIdentity } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
+import type { NativeAccountBillingEvidence } from "./account-billing.js";
 import {
   fingerprintCodexAuthAccess,
   isCodexOAuthRotationOf,
@@ -15,11 +16,7 @@ import {
   updateAuthProfileStoreWithLock,
 } from "./store-runtime.js";
 import type { AuthProfileBlockedSource, AuthProfileCredential, AuthProfileStore } from "./types.js";
-import {
-  isSameQuotaCredential,
-  reduceAuthProfileQuota,
-  type NativeAccountBillingEvidence,
-} from "./usage-reduction.js";
+import { isSameQuotaCredential, reduceAuthProfileQuota } from "./usage-reduction.js";
 
 export async function updateOwnedAuthProfileUsage(
   store: AuthProfileStore,

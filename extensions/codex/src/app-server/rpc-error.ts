@@ -1,5 +1,6 @@
 import { coerceErrorMessage, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { isJsonObject, type JsonValue } from "./protocol.js";
+import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
   captureCodexRateLimitCheckpoint,
   type CodexTurnRateLimitCheckpoint,
@@ -128,4 +129,45 @@ export function isMissingCodexParentThreadError(error: unknown): boolean {
     message.includes("no rollout found for thread id") ||
     message.includes("includeTurns is unavailable before first user message")
   );
+}
+
+export function readCodexErrorNotification(
+  notification: CodexServerNotification | undefined,
+): { message?: string; codexErrorInfo?: JsonValue | null } | undefined {
+  if (
+    notification?.method !== "error" ||
+    !isJsonObject(notification.params) ||
+    notification.params.willRetry === true
+  ) {
+    return undefined;
+  }
+  const error = notification.params.error;
+  return isJsonObject(error)
+    ? {
+        message: readString(error, "message"),
+        codexErrorInfo: error.codexErrorInfo,
+      }
+    : undefined;
+}
+
+export function readCodexErrorPayload(error: unknown): {
+  message?: string;
+  codexErrorInfo?: JsonValue | null;
+  rateLimits?: JsonValue;
+} {
+  const message = error instanceof Error ? error.message : undefined;
+  if (!error || typeof error !== "object" || !("data" in error)) {
+    return { message };
+  }
+  const data = error.data;
+  if (!isJsonObject(data)) {
+    return { message };
+  }
+  const nestedError = isJsonObject(data.error) ? data.error : data;
+  const rateLimits = nestedError.rateLimits ?? data.rateLimits;
+  return {
+    message: readString(nestedError, "message") ?? message,
+    codexErrorInfo: nestedError.codexErrorInfo,
+    rateLimits,
+  };
 }

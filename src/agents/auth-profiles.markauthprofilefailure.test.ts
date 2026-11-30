@@ -438,9 +438,51 @@ it("clears only explicitly recovered native billing conditions across fresh owne
   expect(ordinary.usageStats?.[profileId]?.accountBillingUntil).toBe(deadline);
   const unrelated = await settle(3, "allowed", [], ["extra"]);
   expect(isProfileInCooldown(unrelated, profileId, deadline - 1, "sibling")).toBe(true);
+  await settle(5, "allowed", [], ["codex"]);
   const recovered = await settle(4, "allowed", [], ["premium"]);
   expect(recovered.usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
   expect(isProfileInCooldown(recovered, profileId, deadline - 1, "sibling")).toBe(false);
+
+  await settle(6, "depleted", ["premium"], []);
+  _.mockReturnValue(deadline - 1);
+  const replacement = await settle(7, "depleted", ["extra"], ["premium"]);
+  expect(replacement.usageStats?.[profileId]?.accountBillingUntil).toBe(deadline - 1 + 600_000);
+  const stale = await settle(6, "depleted", ["premium"], []);
+  expect(stale.usageStats?.[profileId]?.accountBillingUntil).toBe(deadline - 1 + 600_000);
+  const clearExtra = await settle(8, "allowed", [], ["extra"]);
+  expect(isProfileInCooldown(clearExtra, profileId, deadline, "sibling")).toBe(false);
+});
+
+it("does not mark a named refusal handled by an unrelated ordinary allowance", async () => {
+  const auth = fixture();
+  const profile = { ...auth, profileId };
+  const promptError = new Error("Workspace credits are depleted");
+  const host = await createAgentHarnessHostCapabilitiesForTest({
+    attempt: {
+      runId: "fixture-named-billing",
+      agentDir: auth.agentDir,
+      authProfileId: profileId,
+      authProfileStore: auth.store,
+    },
+    pluginId: "codex",
+    codexAccountSettlement: true,
+  });
+  try {
+    const settle = resolveCodexAccountSettlement(host.capabilities, profileId);
+    assert(settle);
+    await settle({
+      promptError,
+      billingRefusalScope: "premium",
+      billing: { state: "allowed", clearedScopes: ["codex"], observedAt: Date.now() },
+    });
+  } finally {
+    host.close();
+  }
+  await markFailure({ ...profile, reason: "billing", promptError });
+  const persisted = loadStore(auth.agentDir).usageStats?.[profileId];
+  expect(persisted?.disabledReason).toBe("billing");
+  expect(persisted?.disabledUntil).toBeGreaterThan(Date.now());
+  expect(persisted?.accountBillingUntil).toBeUndefined();
 });
 
 it.each(["allowed", "depleted"] as const)(

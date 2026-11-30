@@ -26,31 +26,39 @@ const allowances = {
   },
 };
 
-it("keeps the captured streamed billing cause when refreshing ordinary quota", async () => {
-  const nativeMessage = "You've reached your usage limit.";
-  const capacity = {
-    rateLimits: { limitId: "codex", primary: { usedPercent: 45 }, secondary: { usedPercent: 20 } },
-  };
-  const request = vi.fn().mockResolvedValue({ ...capacity, ordinaryUsageAllowed: true });
-  const client = { request } as unknown as CodexAppServerClient;
-  rememberCodexRateLimitsRead(client, capacity);
-  const promptError = resolveCodexPromptError(
-    {
-      message: nativeMessage,
-      codexErrorInfo: "usageLimitExceeded",
-      rateLimits: allowances.depleted,
-    },
-    { model: "gpt-5.5" },
-  );
-  const refreshed = await refreshCodexUsageLimitPromptError({ client, promptError });
-  expect(request.mock.calls.map(([method]) => method)).toEqual(["account/rateLimits/read"]);
-  expect(refreshed?.promptError).toMatchObject({
-    nativeMessage,
-    code: "workspace_owner_credits_depleted",
-  });
-  expect(refreshed?.accountBilling?.state).toBe("allowed");
-  expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
-});
+it.each(["codex", "premium"])(
+  "keeps the captured %s billing cause when refreshing ordinary quota",
+  async (limitId) => {
+    const nativeMessage = "You've reached your usage limit.";
+    const capacity = {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 45 },
+        secondary: { usedPercent: 20 },
+      },
+    };
+    const request = vi.fn().mockResolvedValue({ ...capacity, ordinaryUsageAllowed: true });
+    const client = { request } as unknown as CodexAppServerClient;
+    rememberCodexRateLimitsRead(client, capacity);
+    const promptError = resolveCodexPromptError(
+      {
+        message: nativeMessage,
+        codexErrorInfo: "usageLimitExceeded",
+        rateLimits: { rateLimits: { ...allowances.depleted.rateLimits, limitId } },
+      },
+      { model: "gpt-5.5" },
+    );
+    const refreshed = await refreshCodexUsageLimitPromptError({ client, promptError });
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["account/rateLimits/read"]);
+    expect(refreshed?.promptError).toMatchObject({
+      nativeMessage,
+      code: "workspace_owner_credits_depleted",
+    });
+    expect(refreshed?.accountBilling?.state).toBe("allowed");
+    expect(refreshed?.billingRefusalScope).toBe(limitId);
+    expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
+  },
+);
 
 it("does not clear named credit depletion with ordinary account allowance", async () => {
   const ordinary = {
@@ -96,6 +104,26 @@ it("does not clear named credit depletion with ordinary account allowance", asyn
   expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex"]);
   expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex", "extra"]);
   expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex", "premium"]);
+});
+
+it("accepts a delayed premium clear after newer ordinary allowance", async () => {
+  const pending = Promise.withResolvers<JsonValue>();
+  const request = vi
+    .fn()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(allowances.allowed);
+  const client = { request } as unknown as CodexAppServerClient;
+  const promptError = resolveCodexPromptError(
+    { message: "Usage limit reached.", codexErrorInfo: "usageLimitExceeded" },
+    { model: "chat" },
+  );
+  const refresh = () => refreshCodexUsageLimitPromptError({ client, promptError });
+  const earlier = refresh();
+  expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex"]);
+  pending.resolve({
+    rateLimitsByLimitId: { premium: { limitId: "premium", rateLimitReachedType: null } },
+  });
+  expect((await earlier)?.accountBilling?.clearedScopes).toEqual(["premium"]);
 });
 
 it("finishes an exact ordinary quota refusal while the billing probe is still unanswered", async () => {

@@ -18,8 +18,8 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import type { NativeAccountBillingEvidence } from "../auth-profiles/account-billing.js";
 import type { CodexAuthHandoff } from "../auth-profiles/codex-auth-handoff.js";
-import type { NativeAccountBillingEvidence } from "../auth-profiles/usage-reduction.js";
 import type { CronScheduledToolProjectionRequest } from "../exec-tool-target-pinning.js";
 import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -620,6 +620,7 @@ export function registerAgentHarnessBeforeToolCallRetention(
 export type CodexAccountSettlement = (evidence: {
   authHandoff?: CodexAuthHandoff;
   billing?: NativeAccountBillingEvidence & { observedAt: number };
+  billingRefusalScope?: string;
   promptError: Error;
   quota?: { blockedUntil: number | null; observedAt: number; partialAccountQuota: boolean };
 }) => Promise<void>;
@@ -646,10 +647,13 @@ export function registerCodexAccountSettlement(
   const target = { store, profileId, agentDir };
   codexAccountSettlements.set(host, {
     profileId,
-    settle: async ({ billing, promptError, quota, authHandoff }) => {
+    settle: async ({ billing, billingRefusalScope, promptError, quota, authHandoff }) => {
       if (
         billing &&
-        (billing.state === "depleted" || (billing.clearedScopes?.includes("codex") ?? true))
+        (billingRefusalScope
+          ? billing.clearedScopes?.includes(billingRefusalScope) ||
+            billing.depletedScopes?.includes(billingRefusalScope)
+          : billing.state === "depleted" || (billing.clearedScopes?.includes("codex") ?? true))
       ) {
         // Do not fall back to a different writer if this one rejects or has an uncertain outcome.
         recordNativeBillingSettlement(promptError, profileId);
