@@ -4,6 +4,7 @@ import type * as Control from "./protocol-control-plane.js";
 import type { CodexCursorPage, JsonObject, JsonValue } from "./protocol-json.js";
 import type * as CodexMcpProtocol from "./protocol-mcp.js";
 import type { CodexSessionSource, CodexThreadSourceKind } from "./protocol-session-source.js";
+import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-checkpoint.js";
 
 export type {
   CodexConfigReadResponse,
@@ -385,7 +386,11 @@ export type CodexServerNotification = {
   params?: JsonValue;
 };
 
-export type CodexTurnFailureRateLimits = { rateLimits: JsonValue; reserveRefusalOrder?: number };
+export type CodexTurnFailureRateLimits = {
+  rateLimits: JsonValue;
+  reserveRefusalOrder?: number;
+  billingRefusalReceipt?: CodexTurnRateLimitCheckpoint;
+};
 
 export type CodexPreparedServerNotification = CodexServerNotification & {
   threadId?: string;

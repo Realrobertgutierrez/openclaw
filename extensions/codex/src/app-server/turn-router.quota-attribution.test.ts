@@ -120,6 +120,58 @@ it.each([
   },
 );
 
+it("keeps streamed billing refusal order when recovery precedes the old turn's read", async () => {
+  const now = 1_900_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const harness = createHarness();
+  const onNotification = vi.fn();
+  const own = harness.reserve({
+    onNotification,
+    readFailureRateLimits: () => readCodexTurnRateLimits(harness.client, checkpoint),
+  });
+  own.armTurn();
+  const checkpoint = captureCodexRateLimitCheckpoint();
+  await own.bindTurn("turn-1");
+  const cause = { message: "Usage limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+  const premium = { ...billing, limitId: "premium" };
+  mergeCodexRateLimitsUpdate(harness.client, { rateLimits: premium });
+  harness.turn("error", { error: cause, willRetry: false });
+  await own.drain();
+
+  // Another turn clears this bucket before the failed turn finishes projection.
+  clock.mockReturnValue(now + 1);
+  vi.spyOn(harness.client, "request")
+    .mockResolvedValueOnce({
+      rateLimitsByLimitId: { premium: { ...premium, rateLimitReachedType: null } },
+    })
+    .mockResolvedValueOnce({ ordinaryUsageAllowed: true });
+  const recovery = await refreshCodexUsageLimitPromptError({
+    client: harness.client,
+    promptError: resolveCodexPromptError(cause, { model: "chat" }),
+  });
+  expect(recovery?.accountBilling?.clearedScopes).toEqual(["premium"]);
+
+  clock.mockReturnValue(now + 2);
+  const promptError = resolveCodexPromptError(
+    { ...cause, rateLimitsAtFailure: onNotification.mock.calls[0]?.[0].rateLimitsAtFailure },
+    { model: "chat" },
+  );
+  const failure = await refreshCodexUsageLimitPromptError({ client: harness.client, promptError });
+  if (!failure) {
+    throw new Error("Expected settled usage-limit evidence");
+  }
+  expect(failure.promptError.code).toBe(premium.rateLimitReachedType);
+  const settle = vi.fn();
+  await markCodexAuthProfileBlockedFromRateLimits({ failure, settle });
+  expect(settle).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      billingRefusalScope: "premium",
+      billingRefusalObservation: expect.objectContaining({ observedAt: now }),
+      billing: expect.objectContaining({ observedAt: now + 2, clearedScopes: ["codex"] }),
+    }),
+  );
+});
+
 it.each([
   [false, false],
   [true, false],

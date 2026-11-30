@@ -18,7 +18,10 @@ import {
   type CodexTurnFailureRateLimits,
   type JsonValue,
 } from "./protocol.js";
-import { readCodexUsageLimitAccountEvidence } from "./rate-limit-account-read.js";
+import {
+  readCodexTurnQuotaNotice,
+  readCodexUsageLimitAccountEvidence,
+} from "./rate-limit-account-read.js";
 import { projectCodexAccountWindows } from "./rate-limit-account-windows.js";
 import {
   isCodexCreditDepletion,
@@ -26,9 +29,9 @@ import {
   type CodexAccountBillingObservation,
 } from "./rate-limit-billing.js";
 import {
+  captureCodexRateLimitCheckpoint,
   confirmsMeasuredCodexAccountCapacity,
   isUntimedCodexAccountRead,
-  readCodexTurnOrdinaryRefusal,
   readCodexTurnReserveNotification,
   readRecentCodexRateLimitState,
   reconcileCodexAccountObservation,
@@ -117,6 +120,7 @@ type CodexUsageLimitErrorSource = {
   // A captured absence is also authoritative; account refresh only updates guidance and quota.
   nativeRateLimitReachedType: string | undefined;
   billingRefusalScope?: string;
+  billingRefusalReceipt?: CodexTurnRateLimitCheckpoint;
   rateLimitsForProfile?: CodexRateLimitObservation;
 };
 
@@ -435,6 +439,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
         params.promptError.rateLimitsAtFailure?.rateLimits,
         params.promptError.code,
       ),
+      billingRefusalReceipt: params.promptError.rateLimitsAtFailure?.billingRefusalReceipt,
       codexErrorInfo: "usageLimitExceeded",
       reserveNotice: params.promptError.rateLimitsAtFailure?.rateLimits,
       reserveRefusalOrder: params.promptError.rateLimitsAtFailure?.reserveRefusalOrder,
@@ -591,6 +596,9 @@ async function refreshCodexUsageLimitError(params: {
     nativeMessage,
     params.source.nativeRateLimitReachedType,
   );
+  const billingRefusalReceipt = params.source.billingRefusalScope
+    ? (params.source.billingRefusalReceipt ?? params.source.turnStartReceipt)
+    : undefined;
   return {
     message,
     reserveRefusal,
@@ -606,7 +614,10 @@ async function refreshCodexUsageLimitError(params: {
       : undefined,
     promptError,
     accountBilling: accountRead?.billing,
-    billingRefusalObservation: accountRead?.billingRefusalObservation,
+    billingRefusalObservation: billingRefusalReceipt && {
+      observedAt: billingRefusalReceipt.requestedAt,
+      order: { epoch: performance.timeOrigin, sequence: billingRefusalReceipt.order },
+    },
     supersededBillingScopes: accountRead?.supersededBillingScopes,
     billingRefusalScope: params.source.billingRefusalScope,
     authHandoff,
@@ -620,28 +631,6 @@ async function refreshCodexUsageLimitError(params: {
   };
 }
 
-function readTurnQuotaNotice(
-  cached: ReturnType<typeof readRecentCodexRateLimitState>,
-  checkpoint: CodexTurnRateLimitCheckpoint | undefined,
-) {
-  if (!checkpoint) {
-    return {};
-  }
-  const currentOrdinary = readCodexTurnOrdinaryRefusal(cached, checkpoint);
-  const reserve = readCodexTurnReserveNotification(
-    cached,
-    currentOrdinary ? { ...checkpoint, order: currentOrdinary.order } : checkpoint,
-  );
-  const reserveBlock = reserve && resolveCodexTurnReserveBlock([reserve]);
-  if (reserveBlock && (!currentOrdinary || reserveBlock.rateLimitReachedType != null)) {
-    // A meter cannot replace an already-attributed ordinary refusal.
-    return {
-      reserve: currentOrdinary ? readCodexTurnReserveNotification(cached, checkpoint) : reserve,
-    };
-  }
-  return { ordinary: currentOrdinary };
-}
-
 /** Project only observations from this failed turn, never the display cache. */
 export function readCodexTurnRateLimits(
   client: CodexAppServerClient,
@@ -653,7 +642,7 @@ export function readCodexTurnRateLimits(
     return undefined;
   }
   const cached = readRecentCodexRateLimitState(client);
-  const { reserve, ordinary } = readTurnQuotaNotice(cached, checkpoint);
+  const { reserve, ordinary } = readCodexTurnQuotaNotice(cached, checkpoint);
   if (reserve) {
     return {
       rateLimits: { rateLimits: reserve },
@@ -663,6 +652,10 @@ export function readCodexTurnRateLimits(
   if (ordinary) {
     return {
       rateLimits: { rateLimits: { limitId: ordinary.scope, rateLimitReachedType: ordinary.code } },
+      // The router calls this before queued projection or transcript settlement.
+      billingRefusalReceipt: isCodexCreditDepletion(ordinary.code)
+        ? captureCodexRateLimitCheckpoint()
+        : undefined,
     };
   }
   const account = selectCodexTurnAccountObservation(cached, checkpoint);
@@ -720,7 +713,7 @@ function readCodexTurnStartUsageLimitErrorSource(
   // Reserve or ordinary notice can explain the refusal, not the merged cache.
   const { reserve: reserveNotice, ordinary } = overlappedNativeTurn
     ? {}
-    : readTurnQuotaNotice(cached, beforeTurnStart);
+    : readCodexTurnQuotaNotice(cached, beforeTurnStart);
   const nativeRateLimitReachedType =
     errorPayload.rateLimits !== undefined
       ? readCodexRateLimitReachedType(errorPayload.rateLimits)
