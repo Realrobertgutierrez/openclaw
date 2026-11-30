@@ -4,7 +4,13 @@ import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce
 import { isTerminalTurnStatus, readCodexNotificationItem } from "./attempt-notifications.js";
 import type { CodexAppServerClient } from "./client.js";
 import { CodexUsageProjection } from "./event-projector-usage.js";
-import { isJsonObject, type CodexThreadItem, type CodexTurn, type JsonObject } from "./protocol.js";
+import {
+  isJsonObject,
+  type CodexThreadItem,
+  type CodexTurn,
+  type CodexTurnFailureRateLimits,
+  type JsonObject,
+} from "./protocol.js";
 import { getCodexAppServerTurnRouter, type CodexThreadRouteReservation } from "./turn-router.js";
 
 type RouteHandlers = Parameters<CodexThreadRouteReservation["activate"]>[0];
@@ -19,6 +25,7 @@ export class CodexEphemeralTurn {
   private assistantText = "";
   private turn: CodexTurn | undefined;
   private error: JsonObject | undefined;
+  private rateLimitsAtFailure: CodexTurnFailureRateLimits | undefined;
 
   constructor(
     client: CodexAppServerClient,
@@ -61,12 +68,16 @@ export class CodexEphemeralTurn {
           } else if (notification.method === "turn/completed") {
             if (notification.completedTurn) {
               this.turn = notification.completedTurn;
+              if (!this.error) {
+                this.rateLimitsAtFailure = notification.rateLimitsAtFailure;
+              }
               this.completion.resolve();
             }
           } else if (notification.method === "error") {
             this.usage.invalidateContext();
             if (params.willRetry !== true) {
               this.error = params;
+              this.rateLimitsAtFailure = notification.rateLimitsAtFailure;
               this.completion.resolve();
             }
           }
@@ -156,6 +167,7 @@ export class CodexEphemeralTurn {
     return {
       turn: this.turn,
       error: this.error,
+      rateLimitsAtFailure: this.rateLimitsAtFailure,
       items: [...items.values()],
       text: text.trim(),
       usage: this.usage.usage,
