@@ -21,9 +21,11 @@ it.each([
   ["peer already released", billing],
   ["no peer", { ...billing, limitId: "premium" }],
   ["peer still active", { ...billing, limitId: "premium" }],
+  ["no peer", { ...billing, limitId: "premium" }, "premium", false],
+  ["no peer", { ...billing, limitId: "premium" }, "starter", true],
 ] as const)(
-  "does not attach a competing turn's anonymous notice: %s, %j",
-  async (peerState, rateLimits) => {
+  "scopes anonymous refusal evidence: %s, %j, cleared bucket=%s",
+  async (peerState, rateLimits, clearedBucket?: "premium" | "starter", retained = true) => {
     const harness = createHarness();
     const onNotification = vi.fn();
     const own = harness.router.reserveThread({
@@ -41,6 +43,11 @@ it.each([
         : harness.router.reserveThread({ threadId: "thread-2", onNotification: vi.fn() });
     peer?.armTurn();
     mergeCodexRateLimitsUpdate(harness.client, { rateLimits });
+    if (clearedBucket) {
+      mergeCodexRateLimitsUpdate(harness.client, {
+        rateLimits: { limitId: clearedBucket, rateLimitReachedType: null },
+      });
+    }
     if (peerState === "peer already released") {
       peer?.release();
     }
@@ -51,7 +58,7 @@ it.each([
     await own.drain();
     expect(onNotification).toHaveBeenCalledOnce();
     expect(onNotification.mock.calls[0]?.[0].rateLimitsAtFailure?.rateLimits).toEqual(
-      peerState === "no peer"
+      peerState === "no peer" && retained
         ? { rateLimits: rateLimits.limitId === "premium" ? billing : rateLimits }
         : undefined,
     );

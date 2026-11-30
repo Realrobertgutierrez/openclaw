@@ -9,8 +9,6 @@ import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { listProfilesForProvider } from "../../agents/auth-profiles/profiles.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
-import { readActiveProfileDisable } from "../../agents/auth-profiles/usage-state.js";
-import { resolveProfileUnusableUntilForDisplay } from "../../agents/auth-profiles/usage.js";
 import { isNonSecretApiKeyMarker, isOAuthApiKeyMarker } from "../../agents/model-auth-markers.js";
 import { resolveProviderConfigSecretInput } from "../../agents/model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../../agents/model-auth-runtime-config.js";
@@ -26,6 +24,7 @@ import { NON_ENV_SECRETREF_MARKER } from "../../secrets/provider-credential-valu
 import type { ProviderAuthEvidence } from "../../secrets/provider-env-vars.js";
 import { maskApiKey } from "../../security/secret-mask.js";
 import { shortenHomePath } from "../../utils.js";
+import { readUnavailableAuthProfile } from "./auth-unavailability.js";
 import type { ProviderAuthOverview } from "./list.types.js";
 
 /**
@@ -60,14 +59,14 @@ export function resolveProviderAuthOverview(params: {
   const now = Date.now();
   const profiles = listProfilesForProvider(store, provider);
   const withUnusableSuffix = (base: string, profileId: string) => {
-    const unusableUntil = resolveProfileUnusableUntilForDisplay(store, profileId, null);
-    if (!unusableUntil || now >= unusableUntil) {
+    const unavailable = readUnavailableAuthProfile(store, profileId, now);
+    if (!unavailable) {
       return base;
     }
-    const disable = readActiveProfileDisable(store.usageStats?.[profileId], now);
-    const kind = disable ? `disabled${disable.reason ? `:${disable.reason}` : ""}` : "cooldown";
-    const remaining = formatRemainingShort(unusableUntil - now);
-    return `${base} [${kind} ${remaining}]`;
+    const { kind, reason, remainingMs } = unavailable;
+    const label = kind === "disabled" && reason ? `${kind}:${reason}` : kind;
+    const remaining = formatRemainingShort(remainingMs);
+    return `${base} [${label} ${remaining}]`;
   };
   const labels = profiles.map((profileId) => {
     const profile = store.profiles[profileId];

@@ -44,7 +44,6 @@ const mocks = vi.hoisted(() => {
     resolveAuthStorePathForDisplay: vi.fn(
       (agentDir?: string) => `${agentDir ?? "/tmp/openclaw-agent"}/auth-profiles.json`,
     ),
-    resolveProfileUnusableUntilForDisplay: vi.fn(),
     resolveEnvApiKey: vi.fn((provider: string) => envAuth[provider] ?? null),
     resolveProviderEnvAuthLookupMaps: vi.fn().mockReturnValue({
       aliasMap: { "codex-cli": "openai" },
@@ -106,9 +105,6 @@ vi.mock("../../agents/auth-profiles/store-runtime.js", async (importOriginal) =>
   ensureAuthProfileStoreAsync: async (...args: unknown[]) => mocks.ensureAuthProfileStore(...args),
   ensureAuthProfileStoreWithoutExternalProfilesAsync: async (...args: unknown[]) =>
     mocks.ensureAuthProfileStore(...args),
-}));
-vi.mock("../../agents/auth-profiles/usage.js", () => ({
-  resolveProfileUnusableUntilForDisplay: mocks.resolveProfileUnusableUntilForDisplay,
 }));
 vi.mock("../../agents/model-auth-env.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/model-auth-env.js")>()),
@@ -326,6 +322,29 @@ function configureStatus(params: {
 }
 
 describe("modelsStatusCommand auth overview", () => {
+  it("pairs the reason and recovery hint with the longest active account hold", async () => {
+    const now = Date.now();
+    const quotaUntil = now + 6 * 60 * 60_000;
+    mocks.store.usageStats = {
+      "openai:default": {
+        accountBillingUntil: now + 10 * 60_000,
+        blockedUntil: quotaUntil,
+        blockedReason: "subscription_limit",
+        blockedSource: "codex_rate_limits",
+      },
+    };
+    const { payload } = await jsonStatus();
+    expect(payload.auth.unusableProfiles).toEqual([
+      expect.objectContaining({
+        profileId: "openai:default",
+        kind: "cooldown",
+        reason: "rate_limit",
+        recoveryHint: "Wait for cooldown or switch provider.",
+        until: quotaUntil,
+      }),
+    ]);
+  });
+
   it.each([
     ["anthropic:default", "session_expired", undefined],
     ["openai:default", "auth", "wham_token_expired"],
@@ -340,9 +359,6 @@ describe("modelsStatusCommand auth overview", () => {
           cooldownClassification: classification,
         },
       };
-      mocks.resolveProfileUnusableUntilForDisplay.mockImplementation((_store, id) =>
-        id === profileId ? until : undefined,
-      );
       const { payload } = await jsonStatus();
       expect(payload.auth.unusableProfiles).toEqual([
         expect.objectContaining({

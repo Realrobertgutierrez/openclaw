@@ -71,7 +71,7 @@ type CodexRateLimitCacheState = ReturnType<typeof projectCodexAccountReadDisplay
   spendControlOrder?: number;
   accountRefusalNotice?: { order: number; code?: string };
   accountRefusalReadOrder?: number;
-  namedBillingRefusalNotice?: { order: number; code: string };
+  namedBillingRefusalNotice?: { limitId: string; order: number; code: string };
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -567,6 +567,8 @@ export function mergeCodexRateLimitsUpdate(
       update = { ...update, rateLimitReachedType: null };
     }
   }
+  const namedBilling = currentState?.namedBillingRefusalNotice;
+  const refusalCode = update.rateLimitReachedType;
   rateLimitsByClient.set(client, {
     ...projectNoticeDisplay(currentState, update, limitId, ordinaryObservation, observation),
     spendControlReached,
@@ -589,9 +591,12 @@ export function mergeCodexRateLimitsUpdate(
     accountRefusalReadOrder: currentState?.accountRefusalReadOrder,
     // Named meters cannot speak for account quota, but explicit credit codes can classify a refusal.
     namedBillingRefusalNotice:
-      limitId !== "codex" && isCodexCreditDepletion(update.rateLimitReachedType)
-        ? { order, code: update.rateLimitReachedType }
-        : currentState?.namedBillingRefusalNotice,
+      limitId !== "codex" && isCodexCreditDepletion(refusalCode)
+        ? { limitId, order, code: refusalCode }
+        : namedBilling?.limitId === limitId &&
+            (refusalCode === null || typeof refusalCode === "string")
+          ? undefined
+          : namedBilling,
   });
 }
 
