@@ -189,6 +189,54 @@ it("does not revive credits or renew the selected sample after an older measured
   expect(readRecentCodexRateLimits(client, 60_000)).toBeUndefined();
 });
 
+it.each([false, true])(
+  "keeps sparse and complete read results identical when reversed: %s",
+  (reverse) => {
+    const client = clientIdentity();
+    const start = Date.UTC(2026, 10, 29);
+    using now = vi.spyOn(Date, "now").mockReturnValue(start);
+    const older = captureCodexRateLimitCheckpoint();
+    const newer = captureCodexRateLimitCheckpoint();
+    const readComplete = () =>
+      rememberCodexRateLimitsRead(
+        client,
+        {
+          rateLimits: {
+            limitId: "codex",
+            planType: "pro",
+            credits: { balance: "7" },
+            primary: { usedPercent: 25 },
+            secondary: { usedPercent: 40 },
+          },
+        },
+        older,
+      );
+    const readPartial = () =>
+      rememberCodexRateLimitsRead(
+        client,
+        {
+          rateLimits: { limitId: "codex", primary: { usedPercent: 22 }, secondary: null },
+        },
+        newer,
+      );
+    const readDisplay = () => readRecentCodexRateLimits(client, 60_000, "saved-account");
+    (reverse ? readPartial : readComplete)();
+    now.mockReturnValue(start + 4_000);
+    (reverse ? readComplete : readPartial)();
+    expect(buildCodexAppServerUsageSnapshot(readDisplay(), { accountDetails: true })).toMatchObject(
+      {
+        plan: "pro",
+        billing: [{ type: "balance", amount: 7, unit: "credits" }],
+        windows: [{ usedPercent: 22 }, { usedPercent: 40 }],
+      },
+    );
+    now.mockReturnValue(start + 59_000);
+    expect(readDisplay()).toBeDefined();
+    now.mockReturnValue(start + 61_000);
+    expect(readDisplay()).toBeUndefined();
+  },
+);
+
 it("orders windows independently when the newest measured read has only one window", () => {
   const client = clientIdentity();
   const start = Date.UTC(2026, 10, 29);

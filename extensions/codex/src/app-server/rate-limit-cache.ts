@@ -317,12 +317,12 @@ export function rememberCodexRateLimitsRead(
   const reportedSpendControlReached = newerSpendControl ?? replySpendControl;
   const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   const receivedAt = Date.now();
-  const display = projectCodexAccountReadDisplay(
-    currentState,
-    reply,
-    { order: checkpoint.order, receivedAt, discardMeters: value !== reply, spendControlReached },
-    newerObservation,
-  );
+  const display = projectCodexAccountReadDisplay(currentState, reply, {
+    order: checkpoint.order,
+    receivedAt,
+    discardMeters: value !== reply,
+    spendControlReached,
+  });
   const displayChanged = display.value !== currentState?.value;
   const accountMeters =
     value === undefined

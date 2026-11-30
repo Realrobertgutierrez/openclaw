@@ -519,11 +519,10 @@ export function isRateLimitSnapshot(value: JsonObject): boolean {
 }
 
 export function snapshotHasDisplayableData(snapshot: RateLimitSnapshot): boolean {
-  return Boolean(snapshot.rateLimitReachedType) || snapshotHasDisplayableMeters(snapshot);
-}
-
-export function snapshotHasDisplayableMeters(snapshot: RateLimitSnapshot | undefined): boolean {
-  return LIMIT_WINDOW_KEYS.some((key) => isDisplayableRateLimitWindow(snapshot?.[key]));
+  return (
+    Boolean(snapshot.rateLimitReachedType) ||
+    LIMIT_WINDOW_KEYS.some((key) => isDisplayableRateLimitWindow(snapshot[key]))
+  );
 }
 
 export function isDisplayableRateLimitWindow(window: RateLimitReset | undefined): boolean {

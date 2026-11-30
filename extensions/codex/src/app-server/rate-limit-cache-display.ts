@@ -9,7 +9,6 @@ import {
   readCodexAccountSnapshot,
   readOrdinaryUsageAllowed,
   resolveCodexRateLimitId,
-  snapshotHasDisplayableMeters,
 } from "./rate-limits.js";
 
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
@@ -18,6 +17,7 @@ type AccountDisplayDetails = Partial<
   Record<(typeof SPARSE_ACCOUNT_METADATA_KEYS)[number], DisplayField>
 >;
 type IndependentDisplayField = DisplayField & { observedAt: number };
+type AccountDisplayWindows = Partial<Record<LimitWindowKey, IndependentDisplayField>>;
 type IndependentDisplayFields = ReadonlyMap<string, IndependentDisplayField>;
 const RESERVE_GUIDANCE_FIELDS = ["primary", "secondary", "rateLimitReachedType"] as const;
 
@@ -26,8 +26,7 @@ export type CodexUsageDisplay = {
   updatedAtMs: number;
   ordinaryUpdatedAtMs?: number;
   accountDisplayOrder?: number;
-  // Only windows filled by a late reply differ from accountDisplayOrder.
-  mixedAccountWindowOrders?: Partial<Record<LimitWindowKey, number>>;
+  accountDisplayWindows?: AccountDisplayWindows;
   accountAllowanceOrder?: number;
   accountDisplayDetails?: AccountDisplayDetails;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
@@ -92,17 +91,17 @@ export function projectCodexAccountReadDisplay(
     discardMeters,
     spendControlReached,
   }: { order: number; receivedAt: number; discardMeters: boolean; spendControlReached?: boolean },
-  newer?: { value: JsonValue; order: number },
 ): CodexUsageDisplay {
   const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
   const previousDetails = current?.accountDisplayDetails;
+  const previousWindows = current?.accountDisplayWindows;
   const allowanceOrder = current?.accountAllowanceOrder ?? 0;
   if (reply === undefined) {
     return {
       value,
       updatedAtMs,
       accountDisplayOrder,
-      mixedAccountWindowOrders: current?.mixedAccountWindowOrders,
+      accountDisplayWindows: previousWindows,
       accountAllowanceOrder: current?.accountAllowanceOrder,
       accountDisplayDetails: previousDetails,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
@@ -113,30 +112,32 @@ export function projectCodexAccountReadDisplay(
   const account = replyRows.find(isCodexLimitSnapshot);
   const ordinary = readCodexAccountSnapshot(reply);
   const allowance = readOrdinaryUsageAllowed(reply);
-  const meterlessUpdate = !snapshotHasDisplayableMeters(ordinary);
+  const keys = LIMIT_WINDOW_KEYS.filter((key) => isDisplayableRateLimitWindow(ordinary?.[key]));
+  const meterlessUpdate = keys.length === 0;
   const keepOrdinary = discardMeters || (meterlessUpdate && value !== undefined);
-  // Turn coverage can reject a partial observation for quota settlement. The
-  // display still keeps its newer windows and can fill the gaps independently.
-  const mergeOlderWindows = !keepOrdinary && order < accountDisplayOrder;
-  const priorOrdinary = mergeOlderWindows ? readCodexAccountSnapshot(value) : undefined;
-  const retainMeterAge =
-    keepOrdinary || (mergeOlderWindows && snapshotHasDisplayableMeters(priorOrdinary));
-  const keepPriorRows = keepOrdinary || mergeOlderWindows;
-  let mixedAccountWindowOrders = keepPriorRows ? current?.mixedAccountWindowOrders : undefined;
-  let measured = keepPriorRows
-    ? value
-    : newer === undefined
-      ? reply
-      : mergeAccountReadForDisplay(reply, newer.value);
+  const latestOrder = Math.max(accountDisplayOrder, allowanceOrder);
+  const keepPriorRows = keepOrdinary || order < latestOrder;
+  let measured = keepPriorRows ? value : reply;
+  // A partial read can amend either display window without satisfying the
+  // separate, stricter rules for settling ordinary account quota.
+  const accountDisplayWindows =
+    account && !discardMeters
+      ? rememberAccountDisplayWindows(previousWindows, account, keys, order, receivedAt)
+      : previousWindows;
   const accountDisplayDetails =
     account && !discardMeters
-      ? rememberAccountDisplayDetails(previousDetails, account, order, !meterlessUpdate && !newer)
+      ? rememberAccountDisplayDetails(
+          previousDetails,
+          account,
+          order,
+          keys.length === LIMIT_WINDOW_KEYS.length,
+        )
       : previousDetails;
   // A plan-only reply does not date the retained balance, and neither field
   // dates the measured windows.
   const adoptsAccess =
     !discardMeters &&
-    order >= Math.max(accountDisplayOrder, allowanceOrder, newer?.order ?? 0) &&
+    order >= latestOrder &&
     (typeof allowance === "boolean" || Boolean(ordinary?.rateLimitReachedType));
   const retainedRefusal = keepOrdinary && adoptsAccess ? ordinary?.rateLimitReachedType : undefined;
   if (account) {
@@ -151,23 +152,11 @@ export function projectCodexAccountReadDisplay(
     if (retainedRefusal && retainedRefusal !== row?.rateLimitReachedType) {
       summary = { ...(summary ?? row), rateLimitReachedType: retainedRefusal };
     }
-    if (mergeOlderWindows) {
-      let acceptedOrders: typeof mixedAccountWindowOrders;
-      for (const key of LIMIT_WINDOW_KEYS) {
-        const previousOrder =
-          mixedAccountWindowOrders?.[key] ??
-          (isDisplayableRateLimitWindow(priorOrdinary?.[key]) ? accountDisplayOrder : 0);
-        const window = account[key];
-        if (
-          window !== undefined &&
-          order > previousOrder &&
-          isDisplayableRateLimitWindow(ordinary?.[key])
-        ) {
-          (summary ??= { ...row })[key] = window;
-          (acceptedOrders ??= { ...mixedAccountWindowOrders })[key] = order;
-        }
+    for (const key of LIMIT_WINDOW_KEYS) {
+      const window = accountDisplayWindows?.[key];
+      if (window && window.value !== row?.[key]) {
+        (summary ??= { ...row })[key] = window.value;
       }
-      mixedAccountWindowOrders = acceptedOrders ?? mixedAccountWindowOrders;
     }
     if (summary) {
       measured = mergeRateLimitUpdate(measured, summary, "codex", false, accountDisplayDetails);
@@ -217,22 +206,28 @@ export function projectCodexAccountReadDisplay(
       }
     }
   }
+  const meterUpdatedAt =
+    accountDisplayWindows &&
+    Math.min(...Object.values(accountDisplayWindows).map((window) => window.observedAt));
+  const metersChanged = accountDisplayWindows !== previousWindows;
   return {
     value: measured,
     // Independent meters never redate retained ordinary meters on account
     // reads. Notices keep their own policy.
-    updatedAtMs:
-      !retainMeterAge || (updatedIndependent && current?.ordinaryUpdatedAtMs === undefined)
+    updatedAtMs: metersChanged
+      ? (meterUpdatedAt ?? receivedAt)
+      : !keepPriorRows || (updatedIndependent && current?.ordinaryUpdatedAtMs === undefined)
         ? receivedAt
         : updatedAtMs,
-    ordinaryUpdatedAtMs: retainMeterAge ? current?.ordinaryUpdatedAtMs : receivedAt,
+    ordinaryUpdatedAtMs:
+      meterUpdatedAt ?? (keepPriorRows ? current?.ordinaryUpdatedAtMs : receivedAt),
     accountAllowanceOrder: adoptsAccess ? order : current?.accountAllowanceOrder,
     accountDisplayOrder:
       !keepOrdinary && !meterlessUpdate && account
         ? Math.max(accountDisplayOrder, order)
         : accountDisplayOrder,
     accountDisplayDetails,
-    mixedAccountWindowOrders,
+    accountDisplayWindows,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
   };
 }
@@ -264,7 +259,11 @@ export function projectCodexInlineAccountDisplay(
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
-    mixedAccountWindowOrders: undefined,
+    accountDisplayWindows: readAccountDisplayWindows(
+      row,
+      observation.order,
+      observation.observedAt,
+    ),
     accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
     independentDisplayRows: current?.independentDisplayRows,
@@ -297,7 +296,9 @@ export function projectNoticeDisplay(
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
-    mixedAccountWindowOrders: isAccount ? undefined : current?.mixedAccountWindowOrders,
+    accountDisplayWindows: isAccount
+      ? readAccountDisplayWindows(update, order, observedAt)
+      : current?.accountDisplayWindows,
     accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
@@ -388,29 +389,32 @@ function mergeRateLimitUpdate(
   return next;
 }
 
-function mergeAccountReadForDisplay(read: JsonValue, newer: JsonValue): JsonValue {
-  const envelope = asCodexRateLimitEnvelope(read);
-  const notice = readCodexAccountRateLimitRow(newer);
-  const allowance = readOrdinaryUsageAllowed(newer);
-  if (!envelope) {
-    return read;
-  }
-  if (!notice) {
-    return allowance === undefined ? read : { ...envelope, ordinaryUsageAllowed: allowance };
-  }
-  const prior = readCodexAccountRateLimitRow(envelope);
-  const merged = mergeRateLimitUpdate(
-    read,
-    {
-      ...prior,
-      ...notice,
-      primary: notice.primary ?? prior?.primary ?? null,
-      secondary: notice.secondary ?? prior?.secondary ?? null,
-    },
-    "codex",
-    true,
+function readAccountDisplayWindows(row: JsonObject, order: number, observedAt: number) {
+  const parsed = readCodexAccountSnapshot(row);
+  return rememberAccountDisplayWindows(
+    undefined,
+    row,
+    LIMIT_WINDOW_KEYS.filter((key) => isDisplayableRateLimitWindow(parsed?.[key])),
+    order,
+    observedAt,
   );
-  return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
+}
+
+function rememberAccountDisplayWindows(
+  current: AccountDisplayWindows | undefined,
+  row: JsonObject,
+  keys: readonly LimitWindowKey[],
+  order: number,
+  observedAt: number,
+) {
+  let next: AccountDisplayWindows | undefined;
+  for (const key of keys) {
+    const value = row[key];
+    if (value !== undefined && order > (current?.[key]?.order ?? 0)) {
+      (next ??= { ...current })[key] = { value, order, observedAt };
+    }
+  }
+  return next ?? current;
 }
 
 function rememberAccountDisplayDetails(
