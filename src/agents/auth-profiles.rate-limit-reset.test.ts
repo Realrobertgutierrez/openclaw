@@ -224,19 +224,42 @@ describe("provider-driven rate-limit cooldowns", () => {
         partialAccountQuota,
       });
     await report(observedAt + hour, 0);
-    await report(observedAt + hour / 2, 1, true);
     expect(getStoredRateLimitResetAt(reload(auth.agentDir), [profileId], model)).toBe(
       observedAt + hour,
     );
+    await report(observedAt + hour / 2, 1, true);
+    const lower = reload(auth.agentDir);
+    expect(lower.usageStats?.[profileId]?.blockedUntil).toBe(observedAt + hour);
+    expect(getStoredRateLimitResetAt(lower, [profileId], model)).toBeUndefined();
     await report(floor, 2, true);
     const partial = reload(auth.agentDir);
     expect(isProfileInCooldown(partial, profileId, floor - 1, model)).toBe(true);
     expect(isProfileInCooldown(partial, profileId, floor, model)).toBe(false);
     expect(getStoredRateLimitResetAt(partial, [profileId], model)).toBeUndefined();
 
+    await markFailure({
+      ...auth,
+      profileId,
+      modelId: "sibling",
+      reason: "rate_limit",
+      retryAfterMs: 3 * hour,
+      observedAt,
+    });
+    const combined = reload(auth.agentDir);
+    const throttle = combined.usageStats?.[profileId]?.modelCooldowns?.sibling?.until;
+    expect(throttle).toBeGreaterThan(floor);
+    expect(isProfileInCooldown(combined, profileId, floor, "sibling")).toBe(true);
+    expect(getStoredRateLimitResetAt(combined, [profileId], "sibling")).toBeUndefined();
+    {
+      using _ = vi.spyOn(Date, "now").mockReturnValue(floor);
+      expect(getStoredRateLimitResetAt(combined, [profileId], "sibling")).toBe(throttle);
+    }
+
     const exact = observedAt + 90 * 60_000;
     await report(exact, 3);
-    expect(getStoredRateLimitResetAt(reload(auth.agentDir), [profileId], model)).toBe(exact);
+    const complete = reload(auth.agentDir);
+    expect(getStoredRateLimitResetAt(complete, [profileId], model)).toBe(exact);
+    expect(getStoredRateLimitResetAt(complete, [profileId], "sibling")).toBe(throttle);
   });
 
   it("retains an authoritative model quota alongside a later Retry-After", async () => {

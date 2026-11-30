@@ -440,10 +440,10 @@ export function getStoredRateLimitResetAt(
     if (!stats || resolveProfileUnusableUntil(stats, model, now) !== resetAt) {
       continue;
     }
-    // A tied model deadline cannot establish when the account also becomes usable.
+    // A model throttle or supplemental renewal cannot resolve an incomplete account read.
     if (
-      stats.blockedUntil === resetAt &&
-      stats.partialAccountQuota?.floors.some((floor) => floor.until === resetAt)
+      isBlockedWindowActiveForModel(stats, now, null) &&
+      stats.partialAccountQuota?.floors.length
     ) {
       continue;
     }

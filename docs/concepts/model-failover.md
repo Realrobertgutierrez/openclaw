@@ -695,9 +695,10 @@ That cooldown summary is model-aware:
 When chat skips its only model, it shows a provider reset date if the stored
 provider deadline matches the cooldown for that account and model. An incomplete
 Codex quota read can establish a minimum wait but cannot establish when every
-blocking window resets. OpenClaw enforces that wait without presenting it as a
-provider reset date. Older cooldowns without a recorded provider deadline also
-keep their saved wait.
+blocking window resets. While that account hold is active, OpenClaw does not show
+an exact reset, even if a model rate limit or a supplemental usage meter reports
+a later reset. Older cooldowns without a recorded provider deadline also keep
+their saved wait.
 
 ## Related config
 
