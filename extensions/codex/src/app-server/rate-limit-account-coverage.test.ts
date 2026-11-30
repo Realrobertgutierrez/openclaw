@@ -141,9 +141,13 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
   );
 });
 
-it.each(["notice", "meterless read"] as const)(
-  "keeps newer credit and plan details from a %s after an older meterless reply",
-  (source) => {
+it.each([
+  { source: "notice", olderMeasured: false },
+  { source: "meterless read", olderMeasured: false },
+  { source: "meterless read", olderMeasured: true },
+] as const)(
+  "keeps newer credit and plan details from a $source after an older reply (measured: $olderMeasured)",
+  ({ source, olderMeasured }) => {
     const now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const client = {} as CodexAppServerClient;
@@ -171,17 +175,24 @@ it.each(["notice", "meterless read"] as const)(
       client,
       {
         ordinaryUsageAllowed: true,
-        rateLimits: { limitId: "codex", planType: "plus", credits: { balance: "2" } },
+        rateLimits: {
+          limitId: "codex",
+          ...(olderMeasured
+            ? { primary: { usedPercent: 25 }, secondary: { usedPercent: 40 } }
+            : {}),
+          planType: "plus",
+          credits: { balance: "2" },
+        },
       },
       older,
     );
     const display = readRecentCodexRateLimitState(client);
-    const sampledAt = source === "notice" ? now + 100 : now;
+    const sampledAt = olderMeasured ? now + 200 : source === "notice" ? now + 100 : now;
     expect(display).toMatchObject({ updatedAtMs: sampledAt, ordinaryUpdatedAtMs: sampledAt });
     expect(
       buildCodexAppServerUsageSnapshot(display?.value, { accountDetails: true }),
     ).toMatchObject({
-      windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
+      windows: [{ usedPercent: olderMeasured ? 25 : 20 }, { usedPercent: olderMeasured ? 40 : 35 }],
       plan: "pro",
       billing: [{ type: "balance", amount: 8, unit: "credits" }],
     });

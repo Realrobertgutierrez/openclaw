@@ -99,34 +99,34 @@ export function projectCodexAccountReadDisplay(
   const replyRows = collectCodexRateLimitRows(reply);
   const account = replyRows.find(isCodexLimitSnapshot);
   const ordinary = collectCodexRateLimitSnapshots(reply).find(isCodexLimitSnapshot);
-  const keepOrdinary =
-    discardMeters ||
-    (value !== undefined &&
-      readOrdinaryUsageAllowed(reply) === true &&
-      (!ordinary ||
-        (!snapshotHasDisplayableData(ordinary) && ordinary.spendControlReached === undefined)));
+  const meterlessAllowance =
+    readOrdinaryUsageAllowed(reply) === true &&
+    (!ordinary ||
+      (!snapshotHasDisplayableData(ordinary) && ordinary.spendControlReached === undefined));
+  const keepOrdinary = discardMeters || (meterlessAllowance && value !== undefined);
   let measured = keepOrdinary
     ? value
     : newer === undefined
       ? reply
       : mergeAccountReadForDisplay(reply, newer);
-  if (
-    keepOrdinary &&
-    !discardMeters &&
-    account &&
-    order >= Math.max(accountDisplayOrder, meterlessAccountDisplayOrder ?? 0)
-  ) {
-    const row = value === undefined ? undefined : readCodexAccountRateLimitRow(value);
-    let summary: JsonObject | undefined;
-    // A meterless allowance may supply display details, but cannot redate the meters.
-    for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
-      if (account[key] != null) {
-        (summary ??= { ...row })[key] = account[key];
-      }
-    }
+  const accountDetailsOrder = Math.max(accountDisplayOrder, meterlessAccountDisplayOrder ?? 0);
+  const acceptMeterlessDetails =
+    meterlessAllowance && !discardMeters && order >= accountDetailsOrder;
+  // A meterless allowance can replace summary fields without replacing meter
+  // evidence. A delayed measured reply can still contribute its windows.
+  if (account) {
+    const details = acceptMeterlessDetails
+      ? account
+      : !keepOrdinary && order < accountDetailsOrder
+        ? readCodexAccountRateLimitRow(value)
+        : undefined;
+    const summary =
+      details && copyAccountDisplayDetails(readCodexAccountRateLimitRow(measured), details);
     if (summary) {
       measured = mergeRateLimitUpdate(measured, summary, "codex", false);
-      meterlessAccountDisplayOrder = order;
+      if (acceptMeterlessDetails) {
+        meterlessAccountDisplayOrder = order;
+      }
     }
   }
   const priorRows = current?.independentDisplayRows;
@@ -161,7 +161,9 @@ export function projectCodexAccountReadDisplay(
     updatedAtMs: !keepOrdinary || updatedIndependent ? receivedAt : updatedAtMs,
     ordinaryUpdatedAtMs: keepOrdinary ? current?.ordinaryUpdatedAtMs : receivedAt,
     accountDisplayOrder:
-      !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
+      !keepOrdinary && !meterlessAllowance && account
+        ? Math.max(accountDisplayOrder, order)
+        : accountDisplayOrder,
     meterlessAccountDisplayOrder,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
   };
@@ -178,8 +180,17 @@ export function projectCodexInlineAccountDisplay(
   if (current && (current.accountDisplayOrder ?? 0) >= observation.order) {
     return undefined;
   }
+  const details =
+    observation.order < (current?.meterlessAccountDisplayOrder ?? 0)
+      ? readCodexAccountRateLimitRow(current?.value)
+      : undefined;
   return {
-    value: mergeRateLimitUpdate(current?.value, row, "codex", true),
+    value: mergeRateLimitUpdate(
+      current?.value,
+      (details && copyAccountDisplayDetails(row, details)) ?? row,
+      "codex",
+      true,
+    ),
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
@@ -318,7 +329,17 @@ function mergeAccountReadForDisplay(read: JsonValue, newer: JsonValue): JsonValu
   return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
 }
 
-function readCodexAccountRateLimitRow(value: JsonValue): JsonObject | undefined {
+function copyAccountDisplayDetails(row: JsonObject | undefined, details: JsonObject) {
+  let summary: JsonObject | undefined;
+  for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
+    if (details[key] != null) {
+      (summary ??= { ...row })[key] = details[key];
+    }
+  }
+  return summary;
+}
+
+function readCodexAccountRateLimitRow(value: JsonValue | undefined): JsonObject | undefined {
   return collectCodexRateLimitRows(value).find(isCodexLimitSnapshot);
 }
 
