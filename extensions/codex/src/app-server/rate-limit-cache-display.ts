@@ -84,7 +84,8 @@ export function projectCodexAccountReadDisplay(
     order,
     receivedAt,
     discardMeters,
-  }: { order: number; receivedAt: number; discardMeters: boolean },
+    spendControlReached,
+  }: { order: number; receivedAt: number; discardMeters: boolean; spendControlReached?: boolean },
   newer?: JsonValue,
 ): CodexUsageDisplay {
   const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
@@ -102,11 +103,11 @@ export function projectCodexAccountReadDisplay(
   const replyRows = collectCodexRateLimitRows(reply);
   const account = replyRows.find(isCodexLimitSnapshot);
   const ordinary = collectCodexRateLimitSnapshots(reply).find(isCodexLimitSnapshot);
-  const meterlessAllowance =
-    readOrdinaryUsageAllowed(reply) === true &&
-    (!ordinary ||
-      (!snapshotHasDisplayableData(ordinary) && ordinary.spendControlReached === undefined));
-  const keepOrdinary = discardMeters || (meterlessAllowance && value !== undefined);
+  const allowance = readOrdinaryUsageAllowed(reply);
+  const meterlessUpdate =
+    (!ordinary || !snapshotHasDisplayableData(ordinary)) &&
+    (allowance === true || (allowance !== false && ordinary?.spendControlReached !== undefined));
+  const keepOrdinary = discardMeters || (meterlessUpdate && value !== undefined);
   let measured = keepOrdinary
     ? value
     : newer === undefined
@@ -114,20 +115,19 @@ export function projectCodexAccountReadDisplay(
       : mergeAccountReadForDisplay(reply, newer);
   const accountDisplayDetails =
     account && !discardMeters
-      ? rememberAccountDisplayDetails(
-          previousDetails,
-          account,
-          order,
-          !meterlessAllowance && !newer,
-        )
+      ? rememberAccountDisplayDetails(previousDetails, account, order, !meterlessUpdate && !newer)
       : previousDetails;
   // A plan-only reply does not date the retained balance, and neither field
   // dates the measured windows.
-  if (account && (!keepOrdinary || accountDisplayDetails !== previousDetails)) {
-    const summary = applyAccountDisplayDetails(
-      readCodexAccountRateLimitRow(measured),
-      accountDisplayDetails,
-    );
+  if (account) {
+    const row = readCodexAccountRateLimitRow(measured);
+    let summary =
+      !keepOrdinary || accountDisplayDetails !== previousDetails
+        ? applyAccountDisplayDetails(row, accountDisplayDetails)
+        : undefined;
+    if (spendControlReached !== undefined && spendControlReached !== row?.spendControlReached) {
+      summary = { ...(summary ?? row), spendControlReached };
+    }
     if (summary) {
       measured = mergeRateLimitUpdate(measured, summary, "codex", false);
     }
@@ -161,16 +161,16 @@ export function projectCodexAccountReadDisplay(
   }
   return {
     value: measured,
-    // Independent meters on a billing-only reply do not redate retained
+    // Independent meters on a meterless account update do not redate retained
     // ordinary meters for saved-account lookup. Notices keep their own policy.
     updatedAtMs:
       !keepOrdinary ||
-      (updatedIndependent && (!meterlessAllowance || current?.ordinaryUpdatedAtMs === undefined))
+      (updatedIndependent && (!meterlessUpdate || current?.ordinaryUpdatedAtMs === undefined))
         ? receivedAt
         : updatedAtMs,
     ordinaryUpdatedAtMs: keepOrdinary ? current?.ordinaryUpdatedAtMs : receivedAt,
     accountDisplayOrder:
-      !keepOrdinary && !meterlessAllowance && account
+      !keepOrdinary && !meterlessUpdate && account
         ? Math.max(accountDisplayOrder, order)
         : accountDisplayOrder,
     accountDisplayDetails,

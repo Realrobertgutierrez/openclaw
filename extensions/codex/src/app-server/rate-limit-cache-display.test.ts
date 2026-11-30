@@ -66,6 +66,45 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  { reached: true, allowance: undefined },
+  { reached: false, allowance: true },
+])(
+  "keeps ordinary meters when a read only reports spending status $reached",
+  ({ reached, allowance }) => {
+    const start = Date.UTC(2026, 10, 29);
+    using now = vi.spyOn(Date, "now").mockReturnValue(start);
+    const client = clientIdentity();
+    rememberCodexRateLimitsRead(client, {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 20 },
+        secondary: { usedPercent: 35 },
+        spendControlReached: !reached,
+      },
+    });
+    now.mockReturnValue(start + 40_000);
+    rememberCodexRateLimitsRead(client, {
+      ...(allowance === undefined ? {} : { ordinaryUsageAllowed: allowance }),
+      rateLimits: {
+        limitId: "codex",
+        planType: "pro",
+        credits: { balance: "5" },
+        spendControlReached: reached,
+      },
+    });
+    const display = readRecentCodexRateLimits(client, 60_000, "saved-account");
+    expect(display).toMatchObject({ rateLimits: { spendControlReached: reached } });
+    expect(buildCodexAppServerUsageSnapshot(display, { accountDetails: true })).toMatchObject({
+      windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
+      plan: "pro",
+      billing: [{ type: "balance", amount: 5, unit: "credits" }],
+    });
+    now.mockReturnValue(start + 61_000);
+    expect(readRecentCodexRateLimits(client, 60_000, "saved-account")).toBeUndefined();
+  },
+);
+
 it("reports fresh Reserve retry guidance without reviving expired ordinary meters", () => {
   const client = clientIdentity();
   const startedAt = Date.UTC(2026, 10, 29);

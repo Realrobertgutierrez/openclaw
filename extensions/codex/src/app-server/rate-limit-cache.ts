@@ -314,11 +314,13 @@ export function rememberCodexRateLimitsRead(
       ? currentState?.spendControlReached
       : undefined;
   const replySpendControl = replyAccount?.spendControlReached;
+  const reportedSpendControlReached = newerSpendControl ?? replySpendControl;
+  const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   const receivedAt = Date.now();
   const display = projectCodexAccountReadDisplay(
     currentState,
     reply,
-    { order: checkpoint.order, receivedAt, discardMeters: value !== reply },
+    { order: checkpoint.order, receivedAt, discardMeters: value !== reply, spendControlReached },
     newerObservation?.value,
   );
   const displayChanged = display.value !== currentState?.value;
@@ -404,22 +406,20 @@ export function rememberCodexRateLimitsRead(
     if (displayChanged) {
       rateLimitsByClient.set(client, { ...currentState, ...display });
     }
-    const spendControlReached =
+    const rememberedSpendControl =
       replySpendControl === undefined
         ? newerSpendControl
         : rememberCodexSpendControl(client, replySpendControl, checkpoint);
-    return spendControlReached === undefined
+    return rememberedSpendControl === undefined
       ? undefined
       : {
-          value: { rateLimits: { spendControlReached } },
+          value: { rateLimits: { spendControlReached: rememberedSpendControl } },
           observedAt: checkpoint.requestedAt,
           order: checkpoint.order,
-          spendControlReached,
-          reportedSpendControlReached: spendControlReached,
+          spendControlReached: rememberedSpendControl,
+          reportedSpendControlReached: rememberedSpendControl,
         };
   }
-  const reportedSpendControlReached = newerSpendControl ?? replySpendControl;
-  const spendControlReached = reportedSpendControlReached ?? currentState?.spendControlReached;
   const reset = resolveCodexAccountUsageLimitResetAtMs(
     value,
     receivedAt,
