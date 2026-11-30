@@ -20,6 +20,7 @@ export type CodexUsageDisplay = {
   updatedAtMs: number;
   ordinaryUpdatedAtMs?: number;
   accountDisplayOrder?: number;
+  meterlessAccountDisplayOrder?: number;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
 };
 
@@ -84,11 +85,13 @@ export function projectCodexAccountReadDisplay(
   newer?: JsonValue,
 ): CodexUsageDisplay {
   const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
+  let meterlessAccountDisplayOrder = current?.meterlessAccountDisplayOrder;
   if (reply === undefined) {
     return {
       value,
       updatedAtMs,
       accountDisplayOrder,
+      meterlessAccountDisplayOrder,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
       independentDisplayRows: current?.independentDisplayRows,
     };
@@ -107,7 +110,12 @@ export function projectCodexAccountReadDisplay(
     : newer === undefined
       ? reply
       : mergeAccountReadForDisplay(reply, newer);
-  if (keepOrdinary && !discardMeters && account && order >= accountDisplayOrder) {
+  if (
+    keepOrdinary &&
+    !discardMeters &&
+    account &&
+    order >= Math.max(accountDisplayOrder, meterlessAccountDisplayOrder ?? 0)
+  ) {
     const row = value === undefined ? undefined : readCodexAccountRateLimitRow(value);
     let summary: JsonObject | undefined;
     // A meterless allowance may supply display details, but cannot redate the meters.
@@ -118,6 +126,7 @@ export function projectCodexAccountReadDisplay(
     }
     if (summary) {
       measured = mergeRateLimitUpdate(measured, summary, "codex", false);
+      meterlessAccountDisplayOrder = order;
     }
   }
   const priorRows = current?.independentDisplayRows;
@@ -153,6 +162,7 @@ export function projectCodexAccountReadDisplay(
     ordinaryUpdatedAtMs: keepOrdinary ? current?.ordinaryUpdatedAtMs : receivedAt,
     accountDisplayOrder:
       !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
+    meterlessAccountDisplayOrder,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
   };
 }
@@ -173,6 +183,7 @@ export function projectCodexInlineAccountDisplay(
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
+    meterlessAccountDisplayOrder: current?.meterlessAccountDisplayOrder,
     independentDisplayRows: current?.independentDisplayRows,
   };
 }
@@ -194,6 +205,7 @@ export function projectNoticeDisplay(
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
+    meterlessAccountDisplayOrder: current?.meterlessAccountDisplayOrder,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
   };
 }

@@ -141,31 +141,52 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
   );
 });
 
-it("does not replace newer displayed credit details with an older meterless allowance", () => {
-  const client = {} as CodexAppServerClient;
-  const older = captureCodexRateLimitCheckpoint();
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: {
+it.each(["notice", "meterless read"] as const)(
+  "keeps newer credit and plan details from a %s after an older meterless reply",
+  (source) => {
+    const now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const client = {} as CodexAppServerClient;
+    const meters = {
       limitId: "codex",
       primary: { usedPercent: 20 },
       secondary: { usedPercent: 35 },
-      credits: { balance: "8" },
-    },
-  });
-  rememberCodexRateLimitsRead(
-    client,
-    {
-      ordinaryUsageAllowed: true,
-      rateLimits: { limitId: "codex", credits: { balance: "2" } },
-    },
-    older,
-  );
-  const value = readRecentCodexRateLimitState(client)?.value;
-  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
-    windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
-    billing: [{ type: "balance", amount: 8, unit: "credits" }],
-  });
-});
+    };
+    rememberCodexRateLimitsRead(client, { rateLimits: meters });
+    const older = captureCodexRateLimitCheckpoint();
+    const newer = captureCodexRateLimitCheckpoint();
+    clock.mockReturnValue(now + 100);
+    const current = { limitId: "codex", planType: "pro", credits: { balance: "8" } };
+    if (source === "notice") {
+      mergeCodexRateLimitsUpdate(client, { rateLimits: { ...meters, ...current } });
+    } else {
+      rememberCodexRateLimitsRead(
+        client,
+        { ordinaryUsageAllowed: true, rateLimits: current },
+        newer,
+      );
+    }
+    clock.mockReturnValue(now + 200);
+    rememberCodexRateLimitsRead(
+      client,
+      {
+        ordinaryUsageAllowed: true,
+        rateLimits: { limitId: "codex", planType: "plus", credits: { balance: "2" } },
+      },
+      older,
+    );
+    const display = readRecentCodexRateLimitState(client);
+    const sampledAt = source === "notice" ? now + 100 : now;
+    expect(display).toMatchObject({ updatedAtMs: sampledAt, ordinaryUpdatedAtMs: sampledAt });
+    expect(
+      buildCodexAppServerUsageSnapshot(display?.value, { accountDetails: true }),
+    ).toMatchObject({
+      windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
+      plan: "pro",
+      billing: [{ type: "balance", amount: 8, unit: "credits" }],
+    });
+  },
+);
 
 it("adds account billing details without dropping a cached Reserve meter", () => {
   const client = {} as CodexAppServerClient;
