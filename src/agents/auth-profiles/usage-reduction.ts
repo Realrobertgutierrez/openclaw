@@ -370,7 +370,13 @@ function reconcileAccountQuota(
     blockedSource: result.available ? undefined : "wham",
     // A supplemental renewal is not an observation of ordinary account quota.
     lastAccountQuotaAt: result.additionalOnly ? stats.lastAccountQuotaAt : observedAt,
-    partialAccountQuota: result.additionalOnly ? stats.partialAccountQuota : undefined,
+    partialAccountQuota: result.additionalOnly
+      ? {
+          floors: stats.partialAccountQuota?.floors ?? [],
+          completeAt: stats.partialAccountQuota?.completeAt ?? stats.lastAccountQuotaAt ?? 0,
+          supplementalOnly: true,
+        }
+      : undefined,
     ...(result.blockedUntil && !result.additionalOnly
       ? { lastRateLimitAt: Math.max(stats.lastRateLimitAt ?? 0, observedAt) }
       : {}),

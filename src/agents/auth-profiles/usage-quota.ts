@@ -17,6 +17,7 @@ import {
 } from "./store-runtime.js";
 import type { AuthProfileBlockedSource, AuthProfileCredential, AuthProfileStore } from "./types.js";
 import { isSameQuotaCredential, reduceAuthProfileQuota } from "./usage-reduction.js";
+import { isBlockedWindowActiveForModel } from "./usage-state.js";
 
 export async function updateOwnedAuthProfileUsage(
   store: AuthProfileStore,
@@ -92,7 +93,15 @@ export function markAuthProfileBlockedUntil({
 
 /** Settles ordered quota evidence from the official harness, including confirmed recovery. */
 export function settleObservedAuthProfileQuota(
-  params: AuthProfileQuotaWindow & { observedAt: number },
+  params:
+    | (AuthProfileQuotaWindow & { observedAt: number })
+    | (AuthProfileQuotaTarget & {
+        blockedUntil: "retain";
+        observedAt: number;
+        source: "codex_rate_limits";
+        partialAccountQuota: true;
+        modelId?: never;
+      }),
   admission?: AdmittedQuotaCredential,
 ): Promise<void> {
   return settleAuthProfileQuota(params, { admission });
@@ -138,7 +147,9 @@ function matchesAdmittedQuotaCredential(
 }
 
 async function settleAuthProfileQuota(
-  params: Omit<AuthProfileQuotaWindow, "blockedUntil"> & { blockedUntil?: number | null },
+  params: Omit<AuthProfileQuotaWindow, "blockedUntil"> & {
+    blockedUntil?: number | null | "retain";
+  },
   options: {
     accountBilling?: NativeAccountBillingEvidence;
     admission?: AdmittedQuotaCredential;
@@ -155,7 +166,10 @@ async function settleAuthProfileQuota(
     observedAt === undefined ||
     (extendOnly && (typeof blockedUntil !== "number" || observedAt > requestedAt)) ||
     (blockedUntil === null && (params.observedAt === undefined || modelId)) ||
-    (!accountBilling && blockedUntil !== null && !isFutureDateTimestampMs(blockedUntil))
+    (!accountBilling &&
+      blockedUntil !== null &&
+      blockedUntil !== "retain" &&
+      !isFutureDateTimestampMs(blockedUntil))
   ) {
     return;
   }
@@ -182,9 +196,18 @@ async function settleAuthProfileQuota(
       ) {
         return false;
       }
+      const existing = freshStore.usageStats?.[profileId] ?? {};
+      // Untimed exhaustion only changes the provenance of an existing account hold.
+      if (
+        blockedUntil === "retain" &&
+        (existing.blockedReason !== "subscription_limit" ||
+          !isBlockedWindowActiveForModel(existing, now, null))
+      ) {
+        return false;
+      }
       const nextStats = reduceAuthProfileQuota({
-        existing: freshStore.usageStats?.[profileId] ?? {},
-        blockedUntil,
+        existing,
+        blockedUntil: blockedUntil === "retain" ? existing.blockedUntil : blockedUntil,
         accountBilling,
         source,
         modelId,

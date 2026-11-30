@@ -627,7 +627,10 @@ export type CodexAccountSettlement = (evidence: {
   };
   supersededBillingScopes?: readonly string[];
   promptError: Error;
-  quota?: { blockedUntil: number | null; observedAt: number; partialAccountQuota: boolean };
+  quota?: { observedAt: number } & (
+    | { blockedUntil: number | null; partialAccountQuota: boolean }
+    | { blockedUntil: "retain"; partialAccountQuota: true }
+  );
 }) => Promise<void>;
 
 const codexAccountSettlements = new WeakMap<
@@ -698,15 +701,8 @@ export function registerCodexAccountSettlement(
         );
       }
       if (quota && !signal.aborted) {
-        const { blockedUntil, observedAt, partialAccountQuota } = quota;
         await settleObservedAuthProfileQuota(
-          {
-            ...target,
-            source: "codex_rate_limits",
-            blockedUntil,
-            observedAt,
-            partialAccountQuota,
-          },
+          { ...target, source: "codex_rate_limits", ...quota },
           admittedCredential,
         );
       }

@@ -443,7 +443,7 @@ export function getStoredRateLimitResetAt(
     // A model throttle or supplemental renewal cannot resolve an incomplete account read.
     if (
       isBlockedWindowActiveForModel(stats, now, null) &&
-      stats.partialAccountQuota?.floors.length
+      (stats.partialAccountQuota?.supplementalOnly || stats.partialAccountQuota?.floors.length)
     ) {
       continue;
     }

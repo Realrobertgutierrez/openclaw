@@ -38,7 +38,7 @@ import {
   withEnvOnlyAuthProfileStore,
 } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
-import { isProfileInCooldown } from "./usage-state.js";
+import { getStoredRateLimitResetAt, isProfileInCooldown } from "./usage-state.js";
 import {
   markAuthProfileBlockedUntil,
   settleObservedAuthProfileQuota,
@@ -677,6 +677,8 @@ describe("inherited auth-profile usage persistence", () => {
       });
       const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
       expect(read()).toMatchObject({ lastProbeAt: now + 1, blockedUntil: now + 60_001 });
+      const renewed = loadPersistedAuthProfileStore(mainAgentDir);
+      expect(getStoredRateLimitResetAt(renewed!, [PRIMARY_ID], "gpt-5.5")).toBeUndefined();
       capacity.resolve(
         Response.json({ ...whamTestIdentity, rate_limit: { limit_reached: false } }),
       );

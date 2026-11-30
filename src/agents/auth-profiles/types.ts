@@ -141,6 +141,8 @@ export type ProfileUsageStats = {
   partialAccountQuota?: {
     floors: Array<{ observedAt: number; until: number }>;
     completeAt: number;
+    /** The current account deadline came from a supplemental meter alone. */
+    supplementalOnly?: true;
   };
   /** Billing backoff from a native account read, separate from generic disables. */
   accountBillingUntil?: number;

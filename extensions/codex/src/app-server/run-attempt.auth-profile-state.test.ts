@@ -4,13 +4,16 @@ import {
   saveAuthProfileStore,
 } from "openclaw/plugin-sdk/agent-runtime";
 import { updateAuthProfileStoreWithLock } from "openclaw/plugin-sdk/provider-auth";
+import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { expect, it } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { turnCompleted } from "./protocol.test-helpers.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createStartedThreadHarness,
   createTestParams,
+  runCodexAccountUsageAttemptForTest,
   runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
   tempDir,
@@ -134,3 +137,78 @@ it.each([
     }
   },
 );
+
+it("keeps an existing account hold but invalidates its exact reset after untimed exhaustion", async () => {
+  const now = Date.now();
+  const deadline = now + 6 * 3_600_000;
+  const harness = createStartedThreadHarness(async (method) => {
+    if (method === "account/rateLimits/read") {
+      return {
+        rateLimits: {
+          limitId: "codex",
+          primary: { usedPercent: 100 },
+          secondary: { usedPercent: 100 },
+          rateLimitReachedType: "rate_limit_reached",
+        },
+      };
+    }
+    return undefined;
+  });
+  const params = createTestParams();
+  params.agentDir = path.join(tempDir, "untimed-existing-quota-agent");
+  params.authProfileId = "openai:work";
+  params.authProfileStore = {
+    version: 1,
+    profiles: {
+      "openai:work": {
+        type: "oauth",
+        provider: "openai",
+        access: "placeholder",
+        refresh: "placeholder",
+        expires: now + 60_000,
+      },
+    },
+  };
+  saveAuthProfileStore(params.authProfileStore, params.agentDir);
+  const run = runCodexAccountUsageAttemptForTest(params);
+  await awaitGateBeforeSettlement(
+    harness.waitForMethod("turn/start"),
+    run,
+    "Codex attempt did not start",
+  );
+  await updateAuthProfileStoreWithLock({
+    agentDir: params.agentDir,
+    updater: (store) => {
+      store.usageStats = {
+        "openai:work": {
+          blockedUntil: deadline,
+          blockedReason: "subscription_limit",
+          blockedSource: "codex_rate_limits",
+          lastAccountQuotaAt: now,
+        },
+      };
+      return true;
+    },
+  });
+  await harness.notify(
+    turnCompleted({
+      id: "turn-1",
+      status: "failed",
+      error: { message: "You've reached your usage limit.", codexErrorInfo: "usageLimitExceeded" },
+    }),
+  );
+  const { promptError } = readAttemptTerminal(await run);
+  expect(promptError).toMatchObject({
+    status: 429,
+    message: expect.not.stringContaining("Next reset in"),
+  });
+  expect(
+    harness.requests.filter(({ method }) => method === "account/rateLimits/read"),
+  ).toHaveLength(1);
+  const persisted = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+  expect(persisted.usageStats?.["openai:work"]).toMatchObject({
+    blockedUntil: deadline,
+    blockedSource: "codex_rate_limits",
+    partialAccountQuota: { floors: [{ until: deadline }], completeAt: now },
+  });
+});

@@ -290,7 +290,7 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   failure: CodexUsageLimitErrorResult;
 }): Promise<void> {
   const {
-    rateLimitsForProfile: observation,
+    rateLimitsForProfile: account,
     accountBilling,
     billingRefusalScope,
     billingRefusalObservation,
@@ -298,22 +298,29 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
     promptError,
     reserveRetry,
   } = params.failure;
-  const settledReset = resolveObservedAccountReset(observation);
+  const settledReset = resolveObservedAccountReset(account);
   const blockedUntil =
     settledReset ??
-    resolveObservedAccountReset(observation, "lower-bound") ??
-    (observation?.confirmedAccountCapacity ? null : undefined);
+    resolveObservedAccountReset(account, "lower-bound") ??
+    (account?.confirmedAccountCapacity ? null : undefined);
   const confirmedCreditDepletion = accountBilling?.state === "depleted";
-  const quota =
-    observation && blockedUntil !== undefined
-      ? {
-          blockedUntil,
-          observedAt: observation.observedAt,
-          partialAccountQuota:
-            (typeof blockedUntil === "number" && settledReset === undefined) ||
-            !hasCompleteAccountCoverage(observation),
-        }
-      : undefined;
+  let quota: Parameters<NonNullable<typeof params.settle>>[0]["quota"];
+  if (account && blockedUntil !== undefined) {
+    quota = {
+      blockedUntil,
+      observedAt: account.observedAt,
+      partialAccountQuota:
+        (typeof blockedUntil === "number" && settledReset === undefined) ||
+        !hasCompleteAccountCoverage(account),
+    };
+  } else if (
+    account &&
+    readCodexAccountWindows(account.value).some(({ window }) =>
+      isUnresolvedCodexAccountExhaustion(window, Date.now()),
+    )
+  ) {
+    quota = { blockedUntil: "retain", observedAt: account.observedAt, partialAccountQuota: true };
+  }
   if (
     params.settle &&
     (quota ||

@@ -75,7 +75,11 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
         const until = asDateTimestampMs(entry.until);
         return observedAt !== undefined && until !== undefined ? [{ observedAt, until }] : [];
       });
-      setStat("partialAccountQuota", { floors, completeAt });
+      setStat("partialAccountQuota", {
+        floors,
+        completeAt,
+        ...(raw.partialAccountQuota.supplementalOnly === true ? { supplementalOnly: true } : {}),
+      });
     }
   }
   const billing = coerceAccountBilling(raw);

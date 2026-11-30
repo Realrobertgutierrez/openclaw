@@ -361,7 +361,7 @@ Use `auth.order.openai` for the user-facing order:
 }
 ```
 
-Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles. When the subscription hits a Codex usage limit, OpenClaw records the exact reset time when Codex provides one. It tries the next ordered auth profile, and keeps the run inside the Codex harness. Once the reset time passes, the subscription profile is eligible again and the next automatic selection can return to it. Purchased credits on the same ChatGPT account and user cover exhausted included usage. Separate quota limits and spending caps still apply.
+Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles. When the subscription hits a Codex usage limit, OpenClaw records the exact reset time when Codex provides one. It tries the next ordered auth profile, and keeps the run inside the Codex harness. Once the reset time passes, the subscription profile is eligible again and the next automatic selection can return to it. Purchased credits on the same ChatGPT account and user can cover exhausted included usage. A credit balance or spending allowance alone does not end an existing native Codex quota hold. Separate quota limits and spending caps still apply.
 
 Use a user-pinned profile to make one account/key the durable first preference for that session. If it becomes unavailable, OpenClaw temporarily rotates through the remaining eligible `auth.order.openai` profiles and returns to the pinned profile after recovery.
 
@@ -695,10 +695,11 @@ That cooldown summary is model-aware:
 When chat skips its only model, it shows a provider reset date if the stored
 provider deadline matches the cooldown for that account and model. An incomplete
 Codex quota read can establish a minimum wait but cannot establish when every
-blocking window resets. While that account hold is active, OpenClaw does not show
-an exact reset, even if a model rate limit or a supplemental usage meter reports
-a later reset. Older cooldowns without a recorded provider deadline also keep
-their saved wait.
+blocking window resets. A supplemental usage meter may extend the hold without
+establishing an exact account reset. A newer account report that confirms
+exhaustion but gives no reset keeps the existing wait without showing it as exact.
+A newer complete report can restore precise guidance. Older cooldowns without a
+recorded provider deadline also keep their saved wait.
 
 ## Related config
 
