@@ -146,6 +146,7 @@ export function projectCodexAccountReadDisplay(
   const ordinary = readCodexAccountSnapshot(reply);
   const allowance = readOrdinaryUsageAllowed(reply);
   const keys = LIMIT_WINDOW_KEYS.filter((key) => isDisplayableRateLimitWindow(ordinary?.[key]));
+  const completeRead = keys.length === LIMIT_WINDOW_KEYS.length;
   const meterlessUpdate = keys.length === 0;
   const keepOrdinary = discardMeters || (meterlessUpdate && value !== undefined);
   const latestOrder = Math.max(accountDisplayOrder, allowanceOrder);
@@ -159,12 +160,7 @@ export function projectCodexAccountReadDisplay(
       : previousWindows;
   const accountDisplayDetails =
     account && !discardMeters
-      ? rememberAccountDisplayDetails(
-          previousDetails,
-          account,
-          order,
-          keys.length === LIMIT_WINDOW_KEYS.length,
-        )
+      ? rememberAccountDisplayDetails(previousDetails, account, order, completeRead)
       : previousDetails;
   // A plan-only reply does not date the retained balance, and neither field
   // dates the measured windows.
@@ -214,6 +210,7 @@ export function projectCodexAccountReadDisplay(
   }
   const priorRows = current?.independentDisplayRows;
   const independentRows = new Map(keepPriorRows ? priorRows : undefined);
+  const replacesReserveDisplay = completeRead && !keepPriorRows;
   let updatedIndependent = false;
   for (const row of replyRows) {
     const id = resolveCodexRateLimitId(row);
@@ -224,7 +221,14 @@ export function projectCodexAccountReadDisplay(
     const fields = rememberIndependentDisplayFields(prior, row, order, receivedAt);
     independentRows.set(id, fields);
     if (keepPriorRows ? fields !== prior : prior !== undefined) {
-      measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
+      const replacement =
+        replacesReserveDisplay && id === "gpt-reserve" ? { row, order } : undefined;
+      measured = mergeRateLimitUpdate(
+        measured,
+        projectIndependentRow(fields, replacement),
+        id,
+        false,
+      );
       updatedIndependent = true;
     }
   }
@@ -234,7 +238,13 @@ export function projectCodexAccountReadDisplay(
         !independentRows.has(id) &&
         Array.from(fields.values()).some((field) => field.order > order)
       ) {
-        measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
+        const replacement = replacesReserveDisplay && id === "gpt-reserve" ? { order } : undefined;
+        measured = mergeRateLimitUpdate(
+          measured,
+          projectIndependentRow(fields, replacement),
+          id,
+          false,
+        );
         independentRows.set(id, fields);
       }
     }
@@ -363,8 +373,19 @@ function rememberIndependentDisplayFields(
   return next ?? current ?? new Map();
 }
 
-function projectIndependentRow(fields: IndependentDisplayFields): JsonObject {
-  return Object.fromEntries(Array.from(fields, ([key, field]) => [key, field.value]));
+function projectIndependentRow(
+  fields: IndependentDisplayFields,
+  replacement?: { row?: JsonObject; order: number },
+): JsonObject {
+  const projected: JsonObject = {};
+  for (const [key, field] of fields) {
+    // A complete account reply can omit older display fields. Preserve their
+    // independent records for retry guidance and retain newer in-flight evidence.
+    if (!replacement || field.order > replacement.order || replacement.row?.[key] !== undefined) {
+      projected[key] = field.value;
+    }
+  }
+  return projected;
 }
 
 function mergeRateLimitUpdate(

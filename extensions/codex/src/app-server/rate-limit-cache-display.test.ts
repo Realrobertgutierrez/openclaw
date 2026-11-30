@@ -364,6 +364,52 @@ it("omits a stale exhausted Reserve meter from side-question retry guidance", ()
   });
 });
 
+it.each([false, true])(
+  "a complete account read omits older Reserve fields but keeps newer ones: %s",
+  (newerReserve) => {
+    const client = clientIdentity();
+    const start = Date.UTC(2026, 10, 29);
+    using now = vi.spyOn(Date, "now").mockReturnValue(start);
+    const codex = {
+      limitId: "codex",
+      primary: { usedPercent: 20 },
+      secondary: { usedPercent: 35 },
+    };
+    const reserve = (usedPercent: number) => ({
+      rateLimits: { limitId: "gpt-reserve", secondary: { usedPercent } },
+    });
+    rememberCodexRateLimitsRead(client, { rateLimits: codex });
+    mergeCodexRateLimitsUpdate(client, reserve(100));
+    now.mockReturnValue(start + 61_000);
+    const read = captureCodexRateLimitCheckpoint();
+    if (newerReserve) {
+      mergeCodexRateLimitsUpdate(client, reserve(25));
+    }
+    rememberCodexRateLimitsRead(
+      client,
+      {
+        rateLimits: codex,
+        rateLimitsByLimitId: {
+          codex,
+          "gpt-reserve": { limitId: "gpt-reserve", primary: { usedPercent: 45 } },
+        },
+      },
+      read,
+    );
+    const saved = readRecentCodexRateLimits(client, 60_000, "saved-account");
+    expect(saved).toHaveProperty("rateLimitsByLimitId.gpt-reserve.primary.usedPercent", 45);
+    if (newerReserve) {
+      expect(saved).toHaveProperty("rateLimitsByLimitId.gpt-reserve.secondary.usedPercent", 25);
+    } else {
+      expect(saved).not.toHaveProperty("rateLimitsByLimitId.gpt-reserve.secondary");
+    }
+    expect(readRecentCodexRateLimits(client)).toHaveProperty(
+      "rateLimitsByLimitId.gpt-reserve.secondary.usedPercent",
+      newerReserve ? 25 : 100,
+    );
+  },
+);
+
 it("keeps saved-account updates separate from retained Reserve retry evidence", () => {
   const client = clientIdentity();
   const start = Date.UTC(2026, 10, 29);
