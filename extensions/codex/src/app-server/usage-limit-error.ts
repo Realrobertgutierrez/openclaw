@@ -507,18 +507,18 @@ async function refreshCodexUsageLimitError(params: {
     (inlineReserveRefusal ? params.source.turnStartReceipt : undefined) ?? params.checkpoint;
   const reserveRead = accountRead?.reserveRead;
   const afterRead = reserveRead?.checkpoint ?? reserveCheckpoint;
-  const reviseReserve = !params.turnRoute?.overlappedNativeTurn && reserveRefused;
-  const turnReserveBlock = reviseReserve
+  const notices = params.turnRoute?.overlappedNativeTurn ? undefined : latest;
+  const turnReserveBlock = reserveRefused
     ? resolveCodexTurnReserveBlock(
         [
-          readCodexTurnReserveNotification(latest, afterRead),
+          readCodexTurnReserveNotification(notices, afterRead),
           reserveRead?.value,
           reserveRead &&
-            readCodexTurnReserveNotification(latest, reserveCheckpoint, afterRead?.order),
+            readCodexTurnReserveNotification(notices, reserveCheckpoint, afterRead?.order),
           ...initialReserve,
         ],
         reserveRead?.recovered === true ||
-          (latest?.reserveRecoveryOrder ?? 0) > (afterRead?.order ?? Infinity),
+          (notices?.reserveRecoveryOrder ?? 0) > (afterRead?.order ?? Infinity),
       )
     : reserveRefused;
   const reserveRefusal = reserveRefused ? (turnReserveBlock ? "blocked" : "recovered") : undefined;
@@ -527,15 +527,15 @@ async function refreshCodexUsageLimitError(params: {
     : undefined;
   // Retry prose belongs to the original refusal, not a new deadline or a newer typed refusal.
   const newerRefusal =
-    (latest?.reserveEvidence?.rateLimitReachedType?.order ?? 0) >
+    (notices?.reserveEvidence?.rateLimitReachedType?.order ?? 0) >
       (params.source.reserveRefusalOrder ??
         cached?.reserveEvidence?.rateLimitReachedType?.order ??
         0) || reserveRead?.typedRefusal === true;
   const nativeMessage =
-    reviseReserve &&
+    reserveRefused &&
     (newerRefusal ||
       reserveResetAt !==
-        selectSnapshotBlockingReset(reviseReserve, now, undefined, "lower-bound")?.resetsAtMs)
+        selectSnapshotBlockingReset(reserveRefused, now, undefined, "lower-bound")?.resetsAtMs)
       ? undefined
       : reserveResetAt === undefined
         ? params.source.message

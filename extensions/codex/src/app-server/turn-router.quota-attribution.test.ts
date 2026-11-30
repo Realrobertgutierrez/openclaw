@@ -54,9 +54,13 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "settles streamed Reserve recovery with a late peer: %s",
-  async (latePeer) => {
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "settles streamed Reserve with late peer=%s and a direct Reserve reply=%s",
+  async (latePeer, directReserve) => {
     const now = 1_900_000_000_000;
     vi.spyOn(Date, "now").mockReturnValue(now);
     const harness = createHarness();
@@ -98,7 +102,18 @@ it.each([false, true])(
         },
       });
       peer?.release();
-      return { rateLimits: ordinary };
+      return directReserve
+        ? {
+            rateLimits: ordinary,
+            rateLimitsByLimitId: {
+              codex: ordinary,
+              "gpt-reserve": {
+                primary: { usedPercent: 100, resetsAt: now / 1_000 + 1 },
+                secondary: { usedPercent: 25 },
+              },
+            },
+          }
+        : { rateLimits: ordinary };
     });
     const settled = await refreshCodexUsageLimitPromptError({
       client: harness.client,
@@ -109,6 +124,11 @@ it.each([false, true])(
     expect(settled?.promptError).toMatchObject({ status: 429, code: reserve.rateLimitReachedType });
     expect(settled?.rateLimitsForProfile?.value).toMatchObject({ rateLimits: ordinary });
     expect(settled?.reserveRefusal).toBe(latePeer ? "blocked" : "recovered");
-    expect(settled?.message).toContain(latePeer ? "2 seconds" : "Reserve has recovered");
+    expect(settled?.message).toContain(
+      directReserve ? "1 seconds" : latePeer ? "2 seconds" : "Reserve has recovered",
+    );
+    expect(settled?.reserveRetry?.retryAt).toBe(
+      now + (directReserve ? 1_000 : latePeer ? 2_000 : 0),
+    );
   },
 );
