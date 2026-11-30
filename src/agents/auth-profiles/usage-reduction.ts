@@ -326,6 +326,11 @@ function reconcileAccountQuota(
   now: number,
   observedAt = now,
 ): ProfileUsageStats {
+  // A supplemental meter can extend an existing hold, but it cannot attest
+  // that ordinary account capacity will recover sooner.
+  if (result.additionalOnly && (result.blockedUntil ?? 0) <= (stats.blockedUntil ?? 0)) {
+    return stats;
+  }
   if (
     (result.available || (result.blockedUntil && !result.additionalOnly)) &&
     (stats.lastAccountQuotaAt ?? 0) > observedAt

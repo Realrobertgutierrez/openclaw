@@ -717,7 +717,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       testNow + 60_000,
     ],
     ["wham", "is inconclusive", {}, accountUntil],
-    ["wham", "has only an exhausted additional meter", supplementalOnly, testNow + 3_600_000],
+    ["wham", "has only an exhausted additional meter", supplementalOnly, accountUntil],
   ] as const)(
     "rechecks a %s account hold when WHAM %s without clearing independent model waits",
     async (source, _scenario, response, blockedUntil) => {

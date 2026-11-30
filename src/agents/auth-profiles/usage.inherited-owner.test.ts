@@ -559,9 +559,13 @@ describe("inherited auth-profile usage persistence", () => {
     }
   });
 
-  it.each([40_000, 120_000])(
-    "keeps an ordinary account reset of %i ms over a supplemental renewal",
-    async (resetMs) => {
+  it.each([
+    [30_000, 40_000],
+    [30_000, 120_000],
+    [120_000, 40_000],
+  ])(
+    "rechecks an ordinary %i ms hold with a supplemental renewal before a new %i ms ordinary reset",
+    async (initialMs, resetMs) => {
       writeMainStore();
       const store = ensureAuthProfileStore(mainAgentDir);
       const now = Date.now();
@@ -574,7 +578,7 @@ describe("inherited auth-profile usage persistence", () => {
           observedAt,
           blockedUntil,
         });
-      await nativeBlock(now - 20_000, now + 30_000);
+      await nativeBlock(now - 20_000, now + initialMs);
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       const fetchQuota = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
         Response.json({
@@ -597,7 +601,11 @@ describe("inherited auth-profile usage persistence", () => {
         });
         expect(fetchQuota).toHaveBeenCalledOnce();
         const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
-        expect(read()?.blockedUntil).toBe(now + 60_000);
+        expect(read()).toMatchObject({
+          blockedUntil: now + Math.max(initialMs, 60_000),
+          blockedSource: initialMs > 60_000 ? "codex_rate_limits" : "wham",
+          lastAccountQuotaAt: now - 20_000,
+        });
         await nativeBlock(now - 10_000, now + resetMs);
         expect(read()).toMatchObject({
           blockedUntil: now + resetMs,
