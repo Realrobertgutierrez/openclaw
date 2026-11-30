@@ -1,4 +1,4 @@
-# Issue #141257. Net +6327 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +6343 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -68,4 +68,5 @@
 # A saved native cap bounds host jitter even when the measured provider floor is zero.
 # Reverse exact and partial quota commits through the SQLite owner, with newer recovery controls.
 # Keep complete recovery and newer partial floors across both write orders and a WHAM probe.
-5927
+# Check pre- and post-recovery partial floors across three-reply SQLite writes.
+5943

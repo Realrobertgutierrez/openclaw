@@ -65,10 +65,17 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   setStat("blockedUntil", asFiniteNumber(raw.blockedUntil));
   setStat("lastAccountQuotaAt", asDateTimestampMs(raw.lastAccountQuotaAt));
   if (isRecord(raw.partialAccountQuota)) {
-    const until = asDateTimestampMs(raw.partialAccountQuota.until);
     const completeAt = asDateTimestampMs(raw.partialAccountQuota.completeAt);
-    if (until !== undefined && completeAt !== undefined) {
-      setStat("partialAccountQuota", { until, completeAt });
+    if (completeAt !== undefined && Array.isArray(raw.partialAccountQuota.floors)) {
+      const floors = raw.partialAccountQuota.floors.flatMap((entry: unknown) => {
+        if (!isRecord(entry)) {
+          return [];
+        }
+        const observedAt = asDateTimestampMs(entry.observedAt);
+        const until = asDateTimestampMs(entry.until);
+        return observedAt !== undefined && until !== undefined ? [{ observedAt, until }] : [];
+      });
+      setStat("partialAccountQuota", { floors, completeAt });
     }
   }
   const billing = coerceAccountBilling(raw);

@@ -179,10 +179,14 @@ function reconcileDelayedCompleteQuota(
   if (!partial || observedAt < partial.completeAt) {
     return undefined;
   }
-  // Replace the superseded complete decision, not the newer partial floor.
+  // Replace the superseded complete decision and every lower bound predating this read.
+  const floors = partial.floors.filter(
+    (floor) => floor.observedAt >= observedAt && floor.until > now,
+  );
+  const floorUntil = floors.reduce((until, floor) => Math.max(until, floor.until), 0);
   // In an unordered tie keep the same conservative hold as the in-order path.
   const tied = observedAt === partial.completeAt ? (existing.blockedUntil ?? 0) : 0;
-  const until = Math.max(deadline ?? 0, partial.until, tied);
+  const until = Math.max(deadline ?? 0, floorUntil, tied);
   const blockedSource =
     until <= now
       ? undefined
@@ -193,10 +197,31 @@ function reconcileDelayedCompleteQuota(
           : "codex_rate_limits";
   return {
     ...existing,
-    partialAccountQuota: { ...partial, completeAt: observedAt },
+    partialAccountQuota: { floors, completeAt: observedAt },
     blockedUntil: until > now ? until : undefined,
     blockedReason: until > now ? "subscription_limit" : undefined,
     blockedSource,
+  };
+}
+
+function recordPartialAccountFloor(
+  existing: ProfileUsageStats["partialAccountQuota"],
+  completeAt: number,
+  observedAt: number,
+  until: number,
+  now: number,
+) {
+  const floors = existing?.floors.filter((floor) => floor.until > now) ?? [];
+  // An older, weaker floor can never affect a complete read that leaves the newer one intact.
+  if (floors.some((floor) => floor.observedAt >= observedAt && floor.until >= until)) {
+    return { floors, completeAt };
+  }
+  return {
+    floors: [
+      ...floors.filter((floor) => floor.observedAt > observedAt || floor.until > until),
+      { observedAt, until },
+    ].toSorted((a, b) => a.observedAt - b.observedAt),
+    completeAt,
   };
 }
 
@@ -356,33 +381,39 @@ export function reduceAuthProfileQuota(params: {
     return undefined;
   }
   const key = modelId ? modelCooldownKey(modelId) : "";
+  const accountAt = existing.lastAccountQuotaAt ?? 0;
+  const completeAt = existing.partialAccountQuota?.completeAt ?? accountAt;
+  const partial =
+    !key && reportedAt !== undefined && params.partialAccountQuota && blockedUntil !== null;
   // Codex's successful turns can spend Reserve, so only observed ordinary
   // quota can supersede a separate ordinary account read.
-  const latest = key
-    ? readModelSuccessAt(existing, key)
-    : Math.max(
-        source === "codex_rate_limits" ? 0 : (existing.lastSuccessAt ?? 0),
-        existing.lastAccountQuotaAt ?? 0,
-      );
-  if (latest > observedAt) {
+  const successAt = source === "codex_rate_limits" ? 0 : (existing.lastSuccessAt ?? 0);
+  const latest = key ? readModelSuccessAt(existing, key) : Math.max(successAt, accountAt);
+  if (partial && observedAt < Math.max(completeAt, successAt)) {
+    return undefined;
+  }
+  if (!partial && latest > observedAt) {
     return !key &&
       reportedAt !== undefined &&
       !params.partialAccountQuota &&
-      (source === "codex_rate_limits" || (existing.lastSuccessAt ?? 0) <= observedAt)
+      successAt <= observedAt
       ? reconcileDelayedCompleteQuota(existing, blockedUntil, source, observedAt, now)
       : undefined;
   }
   const quotaWatermark = {
-    lastAccountQuotaAt: reportedAt ?? existing.lastAccountQuotaAt,
+    lastAccountQuotaAt:
+      reportedAt === undefined ? existing.lastAccountQuotaAt : Math.max(reportedAt, accountAt),
     partialAccountQuota:
       reportedAt === undefined
         ? existing.partialAccountQuota
-        : params.partialAccountQuota && blockedUntil !== null
-          ? {
-              until: Math.max(existing.partialAccountQuota?.until ?? 0, blockedUntil),
-              completeAt:
-                existing.partialAccountQuota?.completeAt ?? existing.lastAccountQuotaAt ?? 0,
-            }
+        : partial
+          ? recordPartialAccountFloor(
+              existing.partialAccountQuota,
+              completeAt,
+              observedAt,
+              blockedUntil,
+              now,
+            )
           : undefined,
   };
   if (
@@ -400,9 +431,7 @@ export function reduceAuthProfileQuota(params: {
     blockedUntil <= (existing.blockedUntil ?? 0)
   ) {
     // Keep the accepted deadline and its source. A partial observation may still date exhaustion.
-    return reportedAt !== undefined && observedAt > (existing.lastAccountQuotaAt ?? 0)
-      ? { ...existing, ...quotaWatermark }
-      : undefined;
+    return partial ? { ...existing, ...quotaWatermark } : undefined;
   }
   if (blockedUntil === null) {
     return reconcileAccountQuota(existing, { available: true }, now, observedAt);

@@ -133,8 +133,11 @@ export type ProfileUsageStats = {
   blockedUntil?: number;
   /** Latest settled account-quota observation, including confirmed recovery. */
   lastAccountQuotaAt?: number;
-  /** Codex lower bound and the watermark of the last complete account decision. */
-  partialAccountQuota?: { until: number; completeAt: number };
+  /** Undominated Codex lower bounds and the last complete account decision's watermark. */
+  partialAccountQuota?: {
+    floors: Array<{ observedAt: number; until: number }>;
+    completeAt: number;
+  };
   /** Billing backoff from a native account read, separate from generic disables. */
   accountBillingUntil?: number;
   /** Native evidence by provider bucket. A cleared row keeps its ordering watermark. */

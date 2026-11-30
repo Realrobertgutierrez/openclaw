@@ -200,14 +200,39 @@ it("rejects stale public quota reports without letting JavaScript callers clear 
   );
 });
 
+const SHORT_FLOOR = 40_000;
+const EXACT = 60_000;
+const LONG_FLOOR = 6 * 3_600_000;
 it.each([
-  ["clear", true],
-  ["clear", false],
-  ["shorter reset", true],
-  ["shorter reset", false],
+  ["clear, then floor", false, null, [0, 1, 2, 0], [LONG_FLOOR, null, SHORT_FLOOR, SHORT_FLOOR]],
+  [
+    "floor, then clear",
+    false,
+    null,
+    [0, 2, 1, 0],
+    [LONG_FLOOR, LONG_FLOOR, SHORT_FLOOR, SHORT_FLOOR],
+  ],
+  [
+    "shorter exact reset, then floor",
+    false,
+    EXACT,
+    [0, 1, 2, 0],
+    [LONG_FLOOR, EXACT, EXACT, EXACT],
+  ],
+  [
+    "floor, then shorter exact reset",
+    false,
+    EXACT,
+    [0, 2, 1, 0],
+    [LONG_FLOOR, LONG_FLOOR, EXACT, EXACT],
+  ],
+  ["long floor, clear, short floor", true, null, [0, 1, 2], [LONG_FLOOR, null, SHORT_FLOOR]],
+  ["long floor, short floor, clear", true, null, [0, 2, 1], [LONG_FLOOR, LONG_FLOOR, SHORT_FLOOR]],
+  ["short floor, long floor, clear", true, null, [2, 0, 1], [SHORT_FLOOR, LONG_FLOOR, SHORT_FLOOR]],
+  ["clear, short floor, stale long floor", true, null, [1, 2, 0], [null, SHORT_FLOOR, SHORT_FLOOR]],
 ] as const)(
-  "keeps both %s and a newer partial floor (partial settled first: %s)",
-  async (kind, partialFirst) => {
+  "settles quota in SQLite: %s",
+  async (_scenario, olderPartial, complete, order, expected) => {
     await withOpenClawTestState(
       { label: "auth-quota-order", scenario: "minimal" },
       async (state) => {
@@ -215,39 +240,30 @@ it.each([
         const store = createPersistedSnapshot(agentDir);
         const now = Date.now();
         using _ = vi.spyOn(Date, "now").mockReturnValue(now);
-        const write = (
-          blockedUntil: number | null,
-          observedAt: number,
-          partialAccountQuota = false,
-        ) =>
-          settleObservedAuthProfileQuota({
+        const replies = [LONG_FLOOR, complete, SHORT_FLOOR] as const;
+        const read = () => loadPersistedAuthProfileStore(agentDir);
+        for (const [step, reply] of order.entries()) {
+          const deadline = replies[reply];
+          await settleObservedAuthProfileQuota({
             store: { ...store },
             agentDir,
             profileId,
             source: "codex_rate_limits",
-            blockedUntil,
-            observedAt,
-            partialAccountQuota,
+            observedAt: now - 300 + reply * 100,
+            blockedUntil: deadline === null ? null : now + deadline,
+            partialAccountQuota: reply === 2 || (reply === 0 && olderPartial),
           });
-        const old = now + 6 * 3_600_000;
-        const floor = now + 40_000;
-        const shorter = now + 60_000;
-        const complete = () => write(kind === "clear" ? null : shorter, now - 200);
-        const partial = () => write(floor, now - 100, true);
-        await write(old, now - 300);
-        for (const settle of partialFirst ? [partial, complete] : [complete, partial]) {
-          await settle();
+          const until = expected[step];
+          expect(read()?.usageStats?.[profileId]?.blockedUntil).toBe(
+            until === null || until === undefined ? undefined : now + until,
+          );
         }
-        await write(old, now - 300); // Replay of the superseded complete decision.
-        const deadline = kind === "clear" ? floor : shorter;
-        const current = loadPersistedAuthProfileStore(agentDir);
-        expect(current?.usageStats?.[profileId]).toMatchObject({
-          blockedUntil: deadline,
-          lastAccountQuotaAt: now - 100,
-        });
-        assert(current);
-        expect(isProfileInCooldown(current, profileId, deadline - 1, "sibling")).toBe(true);
-        expect(isProfileInCooldown(current, profileId, deadline, "sibling")).toBe(false);
+        const saved = read();
+        assert(saved);
+        expect(saved.usageStats?.[profileId]?.lastAccountQuotaAt).toBe(now - 100);
+        const until = now + (expected.at(-1) ?? 0);
+        expect(isProfileInCooldown(saved, profileId, until - 1, "sibling")).toBe(true);
+        expect(isProfileInCooldown(saved, profileId, until, "sibling")).toBe(false);
       },
     );
   },
