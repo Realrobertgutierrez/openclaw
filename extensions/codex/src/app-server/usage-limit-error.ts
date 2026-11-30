@@ -25,6 +25,7 @@ import type { CodexAccountBillingObservation } from "./rate-limit-billing.js";
 import {
   confirmsMeasuredCodexAccountCapacity,
   isUntimedCodexAccountRead,
+  readCodexTurnOrdinaryRefusal,
   readCodexTurnReserveNotification,
   readRecentCodexRateLimitState,
   reconcileCodexAccountObservation,
@@ -596,10 +597,7 @@ function readTurnQuotaNotice(
   if (!checkpoint) {
     return {};
   }
-  const ordinary = cached?.accountRefusalNotice;
-  const billing = cached?.namedBillingRefusalNotice;
-  const latest = billing && billing.order > (ordinary?.order ?? 0) ? billing : ordinary;
-  const currentOrdinary = latest?.code && latest.order > checkpoint.order ? latest : undefined;
+  const currentOrdinary = readCodexTurnOrdinaryRefusal(cached, checkpoint);
   const reserve = readCodexTurnReserveNotification(
     cached,
     currentOrdinary ? { ...checkpoint, order: currentOrdinary.order } : checkpoint,

@@ -1,4 +1,4 @@
-# Issue #141257. Net +5786 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5799 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -58,4 +58,5 @@
 # Keep an attributed direct Reserve reply distinct from a peer’s anonymous notice.
 # Preserve named credit refusals and let completion fill missing same-turn evidence.
 # Clear credit attribution only for the matching bucket; pair CLI reasons with the governing hold.
-5386
+# Clearing an independent named or ordinary bucket must not mask a live billing code.
+5399

@@ -23,9 +23,17 @@ it.each([
   ["peer still active", { ...billing, limitId: "premium" }],
   ["no peer", { ...billing, limitId: "premium" }, "premium", false],
   ["no peer", { ...billing, limitId: "premium" }, "starter", true],
+  ["no peer", { ...billing, limitId: "premium" }, "starter", true, "starter"],
+  ["no peer", { ...billing, limitId: "premium" }, "codex", true, "codex"],
 ] as const)(
-  "scopes anonymous refusal evidence: %s, %j, cleared bucket=%s",
-  async (peerState, rateLimits, clearedBucket?: "premium" | "starter", retained = true) => {
+  "scopes anonymous refusal evidence: %s, %j, cleared=%s, retained=%s, second refusal=%s",
+  async (
+    peerState,
+    rateLimits,
+    clearedBucket?: "premium" | "starter" | "codex",
+    retained = true,
+    secondBucket?: "starter" | "codex",
+  ) => {
     const harness = createHarness();
     const onNotification = vi.fn();
     const own = harness.router.reserveThread({
@@ -43,6 +51,11 @@ it.each([
         : harness.router.reserveThread({ threadId: "thread-2", onNotification: vi.fn() });
     peer?.armTurn();
     mergeCodexRateLimitsUpdate(harness.client, { rateLimits });
+    if (secondBucket) {
+      mergeCodexRateLimitsUpdate(harness.client, {
+        rateLimits: { ...billing, limitId: secondBucket },
+      });
+    }
     if (clearedBucket) {
       mergeCodexRateLimitsUpdate(harness.client, {
         rateLimits: { limitId: clearedBucket, rateLimitReachedType: null },

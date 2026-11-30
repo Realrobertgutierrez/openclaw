@@ -6,7 +6,11 @@ import {
   encodeCodexAccountMeter,
   projectCodexAccountWindows,
 } from "./rate-limit-account-windows.js";
-import { isCodexCreditDepletion } from "./rate-limit-billing.js";
+import {
+  readLatestCodexNamedBillingRefusal,
+  updateCodexNamedBillingRefusals,
+  type CodexNamedBillingRefusals,
+} from "./rate-limit-billing.js";
 import {
   projectCodexAccountReadDisplay,
   projectCodexInlineAccountDisplay,
@@ -71,7 +75,7 @@ type CodexRateLimitCacheState = ReturnType<typeof projectCodexAccountReadDisplay
   spendControlOrder?: number;
   accountRefusalNotice?: { order: number; code?: string };
   accountRefusalReadOrder?: number;
-  namedBillingRefusalNotice?: { limitId: string; order: number; code: string };
+  namedBillingRefusals?: CodexNamedBillingRefusals;
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -445,7 +449,7 @@ export function rememberCodexRateLimitsRead(
     reserveRecoveryOrder: currentState?.reserveRecoveryOrder,
     accountRefusalNotice: currentState?.accountRefusalNotice,
     accountRefusalReadOrder,
-    namedBillingRefusalNotice: currentState?.namedBillingRefusalNotice,
+    namedBillingRefusals: currentState?.namedBillingRefusals,
     spendControlReached,
     spendControlOrder:
       newerSpendControl !== undefined || reportedSpendControlReached === undefined
@@ -544,6 +548,7 @@ export function mergeCodexRateLimitsUpdate(
     limitId === "codex"
       ? recordAccountMeters(currentState?.accountMeters, observation)
       : currentState?.accountMeters;
+  const refusalCode = update.rateLimitReachedType;
   let reserveEvidence: CodexRateLimitCacheState["reserveEvidence"];
   let reserveRecoveryOrder = currentState?.reserveRecoveryOrder;
   if (limitId === "gpt-reserve") {
@@ -567,8 +572,6 @@ export function mergeCodexRateLimitsUpdate(
       update = { ...update, rateLimitReachedType: null };
     }
   }
-  const namedBilling = currentState?.namedBillingRefusalNotice;
-  const refusalCode = update.rateLimitReachedType;
   rateLimitsByClient.set(client, {
     ...projectNoticeDisplay(currentState, update, limitId, ordinaryObservation, observation),
     spendControlReached,
@@ -589,14 +592,12 @@ export function mergeCodexRateLimitsUpdate(
             ? { order: currentState.accountRefusalNotice.order }
             : currentState?.accountRefusalNotice,
     accountRefusalReadOrder: currentState?.accountRefusalReadOrder,
-    // Named meters cannot speak for account quota, but explicit credit codes can classify a refusal.
-    namedBillingRefusalNotice:
-      limitId !== "codex" && isCodexCreditDepletion(refusalCode)
-        ? { limitId, order, code: refusalCode }
-        : namedBilling?.limitId === limitId &&
-            (refusalCode === null || typeof refusalCode === "string")
-          ? undefined
-          : namedBilling,
+    namedBillingRefusals: updateCodexNamedBillingRefusals(
+      currentState?.namedBillingRefusals,
+      limitId,
+      refusalCode,
+      order,
+    ),
   });
 }
 
@@ -614,6 +615,17 @@ export function readRecentCodexRateLimitState(
   maxAgeMs = DEFAULT_CODEX_RATE_LIMIT_CACHE_MAX_AGE_MS,
 ): CodexRateLimitCacheState | undefined {
   return readFreshCodexUsage(rateLimitsByClient.get(client), maxAgeMs);
+}
+
+export function readCodexTurnOrdinaryRefusal(
+  state: CodexRateLimitCacheState | undefined,
+  checkpoint: CodexTurnRateLimitCheckpoint,
+) {
+  const ordinary = state?.accountRefusalNotice;
+  const billing = readLatestCodexNamedBillingRefusal(state?.namedBillingRefusals);
+  const latest =
+    !ordinary?.code || (billing && billing.order > ordinary.order) ? billing : ordinary;
+  return latest?.code && latest.order > checkpoint.order ? latest : undefined;
 }
 
 export function readCodexTurnReserveNotification(
