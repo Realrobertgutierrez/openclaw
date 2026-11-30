@@ -51,6 +51,12 @@ describe("resolveRetryAfterMs", () => {
     expectDelay(error.message, 301_000, error);
   });
 
+  it("does not reparse stale rendered timing after a native route selects its own floor", () => {
+    const error = new Error("Retry-After: 301s; quota is exhausted.");
+    recordNativeRateLimitFailure(error, { kind: "route", retryAt: NOW_MS + 3_000 });
+    expectDelay(error.message, 3_000, error);
+  });
+
   it("reads Google RetryInfo delays from projected Gemini errors", () => {
     const body = (retryDelay: string) =>
       `429: ${JSON.stringify({

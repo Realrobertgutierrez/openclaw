@@ -9,7 +9,7 @@ import {
 
 it.each([
   ["an untimed typed notice before the read", null, "Please try again in 301s."],
-  ["an unchanged measured refusal", 3, "Retry-After: 301s."],
+  ["an unchanged measured refusal", 3, "Retry-After: 301s;"],
   ["an untimed notice", null, "Please try again in 3s."],
   ["an untimed reply", null, "Please try again in 3s."],
   ["a shorter measured reply", 3, "Retry-After: 301s."],

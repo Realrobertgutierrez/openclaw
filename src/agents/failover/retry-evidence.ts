@@ -108,8 +108,9 @@ function retryTextSeconds(message: string | undefined, nowMs: number): number | 
 
 /**
  * Extracts the provider retry floor from error text and response headers. The greatest
- * explicit instruction (including a native route deadline) wins; an exhausted
- * bucket's full-refill reset applies only when the provider gave no explicit time.
+ * explicit instruction wins. A native deadline can still be extended by headers
+ * or an original provider hint supplied with it, not by rendered guidance text.
+ * An exhausted bucket's full-refill reset applies only without explicit timing.
  */
 export function resolveRetryAfterMs(
   message: string | undefined,
@@ -125,7 +126,7 @@ export function resolveRetryAfterMs(
       headers?.explicitSeconds,
       route?.retryAt === undefined ? undefined : Math.max(0, route.retryAt - nowMs) / 1000,
       retryTextSeconds(route?.nativeMessage, nowMs),
-      retryTextSeconds(message, nowMs),
+      route?.retryAt === undefined ? retryTextSeconds(message, nowMs) : undefined,
       parseGoogleRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);

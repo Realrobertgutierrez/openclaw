@@ -1,4 +1,4 @@
-# Issue #141257. Net +5730 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5736 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -54,4 +54,5 @@
 # Check same-ID billing writes, host-owned settlement receipts, and saved native retry caps.
 # Distinguish notice order before refresh from unchanged failure evidence.
 # Verify typed account attribution and measured Reserve timing over stale prose.
-5330
+# Keep rendered advice out of an already structured route retry.
+5336

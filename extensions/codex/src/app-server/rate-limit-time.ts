@@ -23,7 +23,7 @@ export function stripCodexRetryAdvice(message: string | null | undefined): strin
   return (
     message
       ?.replace(new RegExp(CODEX_RETRY_ADVICE, "giu"), "")
-      .replace(/\bretry(?:[- ]after\b\s*:?\s*| in\s+)(?:[^.!?\n;]|\.(?=\d))+(?:[.!?]|$)/giu, "")
+      .replace(/\bretry(?:[- ]after\b\s*:?\s*| in\s+)(?:[^.!?\n;]|\.(?=\d))+(?:[.!?;]|$)/giu, "")
       .trim() || undefined
   );
 }
