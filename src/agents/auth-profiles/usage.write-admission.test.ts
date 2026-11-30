@@ -147,13 +147,13 @@ it.each([
   },
 );
 
-it("keeps public quota writes deadline-only even for JavaScript callers", async () => {
+it("rejects stale public quota reports without letting JavaScript callers clear or shorten holds", async () => {
   await withOpenClawTestState(
     { label: "auth-public-deadline", scenario: "minimal" },
     async (state) => {
       const agentDir = state.agentDir("main");
       const store = createPersistedSnapshot(agentDir);
-      const now = Date.now();
+      const now = Date.now() - 1_000;
       const deadline = now + 120_000;
       const target = { store, profileId, agentDir, source: "codex_rate_limits" as const };
       await markAuthProfileBlockedUntil({ ...target, blockedUntil: deadline });
@@ -185,6 +185,16 @@ it("keeps public quota writes deadline-only even for JavaScript callers", async 
       await settleObservedAuthProfileQuota({ ...target, blockedUntil: null, observedAt: now + 2 });
       expect(read()?.blockedUntil).toBeUndefined();
       expect(read()?.lastAccountQuotaAt).toBe(now + 2);
+      for (const [observedAt, acceptedUntil] of [
+        [now + 1, undefined],
+        [now + 3, deadline],
+      ] as const) {
+        await Reflect.apply(markAuthProfileBlockedUntil, undefined, [
+          { ...target, blockedUntil: deadline, observedAt },
+        ]);
+        expect(read()?.blockedUntil).toBe(acceptedUntil);
+        expect(read()?.lastAccountQuotaAt).toBe(now + 2);
+      }
     },
   );
 });

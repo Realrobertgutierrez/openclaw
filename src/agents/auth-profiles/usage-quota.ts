@@ -75,7 +75,7 @@ type AuthProfileQuotaWindow = AuthProfileQuotaTarget & {
   partialAccountQuota?: boolean;
 };
 
-/** Reports a future deadline without authority to shorten or clear an active hold. */
+/** Reports a future deadline. A sample time can reject stale writes, not shorten or clear holds. */
 export function markAuthProfileBlockedUntil({
   store,
   profileId,
@@ -83,10 +83,14 @@ export function markAuthProfileBlockedUntil({
   source,
   agentDir,
   modelId,
-}: Omit<AuthProfileQuotaWindow, "blockedUntil" | "observedAt" | "partialAccountQuota"> & {
+  observedAt,
+}: Omit<AuthProfileQuotaWindow, "blockedUntil" | "partialAccountQuota"> & {
   blockedUntil: number;
 }): Promise<void> {
-  return settleAuthProfileQuota({ store, profileId, blockedUntil, source, agentDir, modelId });
+  return settleAuthProfileQuota(
+    { store, profileId, blockedUntil, source, agentDir, modelId, observedAt },
+    { extendOnly: true },
+  );
 }
 
 /** Settles ordered quota evidence from the official harness, including confirmed recovery. */
@@ -94,7 +98,7 @@ export function settleObservedAuthProfileQuota(
   params: AuthProfileQuotaWindow & { observedAt: number },
   admission?: AdmittedQuotaCredential,
 ): Promise<void> {
-  return settleAuthProfileQuota(params, undefined, admission);
+  return settleAuthProfileQuota(params, { admission });
 }
 
 /** Official native harnesses settle direct billing evidence independently of quota. */
@@ -102,7 +106,10 @@ export function settleNativeAuthProfileBilling(
   target: AuthProfileQuotaTarget & NativeAccountBillingEvidence & { observedAt: number },
   admission?: AdmittedQuotaCredential,
 ): Promise<void> {
-  return settleAuthProfileQuota({ ...target, source: "codex_rate_limits" }, target, admission);
+  return settleAuthProfileQuota(
+    { ...target, source: "codex_rate_limits" },
+    { accountBilling: target, admission },
+  );
 }
 
 function matchesAdmittedQuotaCredential(
@@ -135,15 +142,21 @@ function matchesAdmittedQuotaCredential(
 
 async function settleAuthProfileQuota(
   params: Omit<AuthProfileQuotaWindow, "blockedUntil"> & { blockedUntil?: number | null },
-  accountBilling?: NativeAccountBillingEvidence,
-  admission?: AdmittedQuotaCredential,
+  options: {
+    accountBilling?: NativeAccountBillingEvidence;
+    admission?: AdmittedQuotaCredential;
+    extendOnly?: true;
+  },
 ): Promise<void> {
   const { store, profileId, blockedUntil, agentDir, modelId, source } = params;
-  const observedAt = asDateTimestampMs(params.observedAt ?? Date.now());
+  const { accountBilling, admission, extendOnly } = options;
+  const requestedAt = Date.now();
+  const observedAt = asDateTimestampMs(params.observedAt ?? requestedAt);
   const observedProfile = admission?.credential ?? store.profiles[profileId];
   if (
     !observedProfile ||
     observedAt === undefined ||
+    (extendOnly && (typeof blockedUntil !== "number" || observedAt > requestedAt)) ||
     (blockedUntil === null && (params.observedAt === undefined || modelId)) ||
     (!accountBilling && blockedUntil !== null && !isFutureDateTimestampMs(blockedUntil))
   ) {
@@ -179,7 +192,8 @@ async function settleAuthProfileQuota(
         source,
         modelId,
         observedAt,
-        reportedAt: params.observedAt,
+        // Public sample times fence stale reports but cannot advance the authoritative watermark.
+        reportedAt: extendOnly ? undefined : params.observedAt,
         partialAccountQuota: params.partialAccountQuota,
         now,
       });

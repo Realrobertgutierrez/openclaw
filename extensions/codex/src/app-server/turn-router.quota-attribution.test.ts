@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { captureCodexRateLimitCheckpoint, mergeCodexRateLimitsUpdate } from "./rate-limit-cache.js";
 import { useRouterHarness } from "./turn-router.fixture.test-support.js";
 import {
+  markCodexAuthProfileBlockedFromRateLimits,
   readCodexTurnRateLimits,
   refreshCodexUsageLimitPromptError,
   resolveCodexPromptError,
@@ -11,6 +12,49 @@ const createHarness = useRouterHarness();
 const reserve = { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" };
 
 const billing = { limitId: "codex", rateLimitReachedType: "workspace_owner_credits_depleted" };
+
+it.each([undefined, "rate_limit_reached"])(
+  "settles named direct credit evidence without changing the original code %s",
+  async (nativeCode) => {
+    const harness = createHarness();
+    const checkpoint = captureCodexRateLimitCheckpoint();
+    const promptError = resolveCodexPromptError(
+      {
+        message: "Usage limit exceeded",
+        codexErrorInfo: "usageLimitExceeded",
+        rateLimits: nativeCode && { rateLimits: { ...billing, rateLimitReachedType: nativeCode } },
+      },
+      { model: "chat" },
+    );
+    vi.spyOn(harness.client, "request").mockResolvedValueOnce({
+      rateLimits: { limitId: "codex" },
+      rateLimitsByLimitId: {
+        premium: {
+          ...billing,
+          limitId: "premium",
+          primary: { usedPercent: 100, resetsAt: Math.floor(Date.now() / 1_000) + 300 },
+        },
+      },
+    });
+    const failure = await refreshCodexUsageLimitPromptError({
+      client: harness.client,
+      promptError,
+      checkpoint,
+    });
+    if (!failure) {
+      throw new Error("Expected settled usage-limit evidence");
+    }
+    expect(failure.promptError.code).toBe(nativeCode);
+    const settle = vi.fn();
+    await markCodexAuthProfileBlockedFromRateLimits({ settle, failure });
+    expect(settle).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        quota: undefined,
+        billing: expect.objectContaining({ state: "depleted" }),
+      }),
+    );
+  },
+);
 
 it.each([
   ["no peer", reserve],

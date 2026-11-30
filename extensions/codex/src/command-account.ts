@@ -148,6 +148,7 @@ function resolveDisplayAuthOrder(params: {
     cfg: params.config,
     store: params.store,
     provider: OPENAI_PROVIDER_ID,
+    cooldownScope: "all-models",
   });
 }
 

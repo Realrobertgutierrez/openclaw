@@ -427,6 +427,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
             agentDir,
             source: "codex_rate_limits",
             blockedUntil: quota.blockedUntil,
+            observedAt: quota.observedAt,
           });
         }
       };

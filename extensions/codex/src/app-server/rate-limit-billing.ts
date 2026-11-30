@@ -2,7 +2,7 @@ import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { JsonValue } from "./protocol.js";
 import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-checkpoint.js";
-import { readCodexAccountSnapshot, readOrdinaryUsageAllowed } from "./rate-limits.js";
+import { collectCodexRateLimitRows, readOrdinaryUsageAllowed } from "./rate-limits.js";
 
 export type CodexAccountBillingObservation = {
   state: "allowed" | "depleted";
@@ -71,9 +71,11 @@ export function acceptCodexBillingEvidence(
   checkpoint: CodexTurnRateLimitCheckpoint,
 ): CodexAccountBillingObservation | undefined {
   const allowed = readOrdinaryUsageAllowed(reply) === true;
-  const code = readCodexAccountSnapshot(reply)?.rateLimitReachedType;
+  const depleted = collectCodexRateLimitRows(reply).some(({ rateLimitReachedType }) =>
+    isCodexCreditDepletion(rateLimitReachedType),
+  );
   const prior = latestBilling.get(client);
-  if ((!allowed && !isCodexCreditDepletion(code)) || checkpoint.order <= (prior ?? 0)) {
+  if ((!allowed && !depleted) || checkpoint.order <= (prior ?? 0)) {
     return undefined;
   }
   latestBilling.set(client, checkpoint.order);

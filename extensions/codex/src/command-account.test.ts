@@ -159,4 +159,37 @@ describe("Codex account workspace identity", () => {
     expect(text).toContain("\n  2. stale@example.com   ChatGPT subscription   — sign-in expired");
     expect(text).not.toContain("active now");
   });
+
+  it("uses the preferred subscription for account usage despite its model cooldowns", async () => {
+    const now = Date.now();
+    replaceRuntimeAuthProfileStoreSnapshots([
+      {
+        agentDir: path.join(tempDir, "agents", "main", "agent"),
+        store: {
+          version: 1,
+          profiles: {
+            "openai:api": { type: "api_key", provider: "openai", key: "fixture-key" },
+            "openai:preferred": oauthProfile("preferred@example.test", now),
+            "openai:other": oauthProfile("other@example.test", now),
+          },
+          usageStats: {
+            "openai:preferred": {
+              lastUsed: now - 2_000,
+              modelCooldowns: { "model-a": { until: now + 60_000, reason: "rate_limit" } },
+            },
+            "openai:other": { lastUsed: now - 1_000 },
+          },
+        },
+      },
+    ]);
+    await bindProfile("api");
+    const request = accountRequests("operator@example.test");
+    const { text } = await account(request);
+    expect(request.mock.calls.map((call) => call[3]?.authProfileId)).toEqual([
+      "openai:api",
+      "openai:api",
+      "openai:preferred",
+    ]);
+    expect(text).toContain("Subscription  preferred@example.test");
+  });
 });
