@@ -27,6 +27,7 @@ import {
 } from "../../admitted-run-context.js";
 import { resolveSessionGitCoauthorPrompt } from "../../git-coauthor-prompt.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { recordNativeRateLimitFailure } from "../../harness/errors.js";
 import * as harnessHost from "../../harness/host-capability.js";
 import { registerAgentHarness } from "../../harness/registry.js";
 import type { AgentHarness, AgentHarnessAttemptParamsV2 } from "../../harness/types.js";
@@ -109,6 +110,7 @@ it.each(dispatchCases)(
     retryCount,
     legacyRetryCount,
     legacyRetryDelayMs,
+    nativeRouteRetryCapMs,
     retryPreparation,
     cancelTrajectory,
     preparedAuth,
@@ -364,7 +366,12 @@ it.each(dispatchCases)(
             retainedRetryPreparer?.({ cwd: path.join(cwd, "different") });
           }
         }
+        const error = nativeRouteRetryCapMs ? new Error("Native Reserve floor") : undefined;
+        if (error) {
+          recordNativeRateLimitFailure(error, { kind: "route" });
+        }
         return makeEmbeddedRunnerAttempt({
+          ...(error && { terminal: { kind: "failed", source: "prompt", error } }),
           sessionIdUsed: params.sessionId,
           assistantTexts: [`${params.agentId} answered`],
           replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
@@ -674,7 +681,7 @@ it.each(dispatchCases)(
           : managedWorkspace && !realManagedWorkspace
             ? path.join(projection, ".openclaw")
             : state.agentDir(agentId);
-        await writeRetrySettings(settingsDir, retryCount, 5);
+        await writeRetrySettings(settingsDir, retryCount, nativeRouteRetryCapMs ?? 5);
         if (explicitCwd || (managedWorkspace && !realManagedWorkspace)) {
           await writeRetrySettings(path.join(workspaceDir, ".openclaw"), 7);
         }
@@ -854,12 +861,14 @@ it.each(dispatchCases)(
         const { dispatchedAttempt: result } = await pending;
         sourceTurn.expectPrepared(result.preparedAttempt);
         const dispatched = runAttempt.mock.calls[0]?.[0];
-        expect(result.rawAttempt.terminal).toEqual({ kind: "ok" });
+        expect(result.rawAttempt.terminal.kind).toBe(nativeRouteRetryCapMs ? "failed" : "ok");
         expect(result.rawAttempt.assistantTexts).toEqual([`${agentId} answered`]);
         expect(result.rawAttempt.providerRetryMaxRetries).toBe(
           retryPreparation === "omit" ? legacyRetryCount : (retryCount ?? legacyRetryCount),
         );
-        expect(result.rawAttempt.providerRetryMaxDelayMs).toBe(legacyRetryDelayMs);
+        expect(result.rawAttempt.providerRetryMaxDelayMs).toBe(
+          nativeRouteRetryCapMs ?? legacyRetryDelayMs,
+        );
         expect(() => retainedRetryPreparer?.({ cwd: workspaceDir })).toThrow();
         if (explicitCwd) {
           expect(dispatched).toMatchObject({

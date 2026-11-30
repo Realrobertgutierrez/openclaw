@@ -220,6 +220,7 @@ type DispatchCase = {
   retryCount?: number;
   legacyRetryCount?: number;
   legacyRetryDelayMs?: number;
+  nativeRouteRetryCapMs?: number;
   retryPreparation?: "omit" | "mutate" | "change-cwd";
   cancelTrajectory?: boolean;
   preparedAuth?: "explicit-header" | "no-auth";
@@ -277,6 +278,12 @@ export const dispatchCases: DispatchCase[] = [
     retryCount: 0,
     legacyRetryCount: 3,
     retryPreparation,
+  })),
+  ...[30_000, 120_000].map((nativeRouteRetryCapMs) => ({
+    agentId: "main",
+    retryCount: 1,
+    nativeRouteRetryCapMs,
+    retryPreparation: "mutate" as const,
   })),
   {
     agentId: "main",

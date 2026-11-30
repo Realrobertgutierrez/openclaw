@@ -89,8 +89,14 @@ export async function modelsAuthListCommand(
     const cooldownUntil = profileCooldownUntil ?? legacyThrottle?.until;
     const cooldownReason = legacyThrottle ? "rate_limit" : usage?.cooldownReason;
     const authReason = readActiveProfileAuthReason(usage, now);
+    const accountBillingUntil = usage?.accountBillingUntil ?? 0;
+    const accountBillingActive = isActiveUnusableWindow(accountBillingUntil, now);
+    const quotaOutlastsBilling =
+      accountBillingActive &&
+      usage?.blockedScope !== "model" &&
+      (usage?.blockedUntil ?? 0) > accountBillingUntil;
     const recoveryReasons =
-      authReason && isActiveUnusableWindow(usage?.accountBillingUntil, now)
+      authReason && accountBillingActive
         ? ([authReason, "billing"] as const)
         : [
             disabledUntil
@@ -110,7 +116,10 @@ export async function modelsAuthListCommand(
                 profileId,
               }),
             )
-            .join(" ")
+            .join(" ") +
+          (quotaOutlastsBilling
+            ? " Account quota must also reset before this profile can be used."
+            : "")
         : undefined;
     summaries.push({
       id: profileId,

@@ -261,6 +261,24 @@ describe("modelsAuthListCommand", () => {
     });
   });
 
+  it("warns that topping up won't clear a longer measured account quota hold", async () => {
+    setOAuthProfile("openai:manual", "openai", {
+      ...block(NOW + 6 * 60 * 60_000, { blockedSource: "codex_rate_limits" }),
+      accountBillingUntil: NOW + 10 * 60_000,
+    });
+    const { text, json } = await listBoth();
+    const hint =
+      "Top up credits (provider billing) or switch provider. Account quota must also reset before this profile can be used.";
+    expect(text.at(-1)).toContain(hint);
+    expectProfile(json, {
+      blockedScope: "profile",
+      blockedUntil: "2026-08-30T06:00:00.000Z",
+      disabledReason: "billing",
+      disabledUntil: "2026-08-30T00:10:00.000Z",
+      recoveryHint: hint,
+    });
+  });
+
   it("includes a recovery hint for multiple model throttles without inventing a profile hold", async () => {
     setOAuthProfile("openai:limited", "openai", {
       modelCooldowns: {

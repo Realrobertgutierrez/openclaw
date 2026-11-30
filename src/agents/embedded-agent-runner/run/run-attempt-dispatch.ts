@@ -26,7 +26,7 @@ import { remapExplicitSkillSelectionPath, remapSkillReferencePaths } from "../sa
 import { preparePluginHarnessSkills } from "../skill-runtime.js";
 import { mapThinkingLevelForProvider } from "../utils.js";
 import { readDispatchAccessPrograms } from "./access-program.js";
-import { createAttemptContinuationRetryCount } from "./attempt-continuation-retry.js";
+import { createAttemptContinuationRetrySettings } from "./attempt-continuation-retry.js";
 import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { resolveEmbeddedAttemptMemoryAudience } from "./attempt-memory-audience.js";
 import { applyResolvedToolPromptFinalizer } from "./attempt-prompt-support.js";
@@ -260,7 +260,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     : null;
   assertActiveRun();
   const pluginWorkspace = placement?.workspace;
-  const continuationRetryCount = createAttemptContinuationRetryCount(
+  const continuationRetrySettings = createAttemptContinuationRetrySettings(
     params,
     runtime,
     { sessionId, agentDir },
@@ -679,7 +679,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     },
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     privateCompletion: params.privateCompletion,
-    ...continuationRetryCount.capability,
+    ...continuationRetrySettings.capability,
   };
   // Recovery changes execution IDs without changing the original admitted input source.
   sourceTurn.copyChannelSourceTurnContext(attemptParams, params);
@@ -711,7 +711,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   if (pluginWorkspace?.sandboxRuntime) {
     rawAttempt.sandboxRuntime = pluginWorkspace.sandboxRuntime;
   }
-  continuationRetryCount.applyTo(rawAttempt);
+  continuationRetrySettings.applyTo(rawAttempt);
   return {
     dispatchedAttempt: { rawAttempt, preparedAttempt: attemptParams },
     runtimePlan,

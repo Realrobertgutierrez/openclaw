@@ -29,7 +29,8 @@ const { loadEnabledBundleAgentSettingsSnapshot } =
   await import("./agent-project-settings-snapshot.js");
 const { createPreparedEmbeddedAgentSettingsManager, clearPreparedEmbeddedAgentSettings } =
   await import("./agent-project-settings.js");
-const { prepareAgentProviderRetryCount } = await import("./agent-project-settings-prepared.js");
+const { prepareAgentContinuationRetrySettings } =
+  await import("./agent-project-settings-prepared.js");
 
 const tempDirs = createTrackedTempDirs();
 const bundleConfig = (enabled = true) => ({
@@ -90,7 +91,7 @@ describe("loadEnabledBundleAgentSettingsSnapshot", () => {
       agentDir: path.join(workspaceDir, "agent"),
       cfg: bundleConfig(),
     };
-    expect(prepareAgentProviderRetryCount(prepared)).toBeUndefined();
+    expect(prepareAgentContinuationRetrySettings(prepared)?.maxRetries).toBeUndefined();
     expect(bundleTestDeps.loadEmbeddedAgentMcpConfig).not.toHaveBeenCalled();
     const embedded = createPreparedEmbeddedAgentSettingsManager(prepared).getGlobalSettings();
     expect((embedded as Record<string, unknown>).mcpServers).toEqual(bundleTestDeps.mcpServers);

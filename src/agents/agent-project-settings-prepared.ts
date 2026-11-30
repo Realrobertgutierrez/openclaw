@@ -24,6 +24,11 @@ type PreparedSettingsParams = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 };
 
+type ContinuationRetrySettings = Readonly<{
+  maxRetries?: number;
+  maxRetryDelayMs?: number;
+}>;
+
 type PreparedSettings = {
   cwd: string;
   agentDir: string;
@@ -33,7 +38,7 @@ type PreparedSettings = {
   globalSettings: AgentSettingsSnapshot;
   projectSettings: AgentSettingsSnapshot;
   pluginSettings: AgentSettingsSnapshot;
-  providerRetryCount: number | undefined;
+  providerRetry: ContinuationRetrySettings | undefined;
   embeddedSnapshot?: AgentSettingsSnapshot;
 };
 
@@ -78,12 +83,12 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
       globalSettings,
       projectSettings,
       pluginSettings,
-      providerRetryCount: buildEmbeddedAgentSettingsSnapshot({
+      providerRetry: buildEmbeddedAgentSettingsSnapshot({
         globalSettings,
         pluginSettings,
         projectSettings,
         policy: resolveEmbeddedAgentProjectSettingsPolicy(params.cfg),
-      }).retry?.provider?.maxRetries,
+      }).retry?.provider,
     };
   }
   preparedSessionSettings.delete(params.sessionId);
@@ -92,7 +97,9 @@ export function prepareAgentSettingsSnapshot(params: PreparedSettingsParams): Pr
   return prepared;
 }
 
-/** Absence must preserve a harness's shipped result budget and the host defaults. */
-export function prepareAgentProviderRetryCount(params: PreparedSettingsParams): number | undefined {
-  return prepareAgentSettingsSnapshot(params).providerRetryCount;
+/** Absence preserves a harness's shipped policy and the host defaults. */
+export function prepareAgentContinuationRetrySettings(
+  params: PreparedSettingsParams,
+): ContinuationRetrySettings | undefined {
+  return prepareAgentSettingsSnapshot(params).providerRetry;
 }
