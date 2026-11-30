@@ -167,82 +167,6 @@ it("does not replace newer displayed credit details with an older meterless allo
   });
 });
 
-it("keeps newer allowance metadata when an older reply contributes measured windows", () => {
-  const client = {} as CodexAppServerClient;
-  const ordinary = {
-    limitId: "codex",
-    primary: { usedPercent: 10 },
-    secondary: { usedPercent: 25 },
-  };
-  rememberCodexRateLimitsRead(client, { rateLimits: ordinary });
-  const pending = captureCodexRateLimitCheckpoint();
-  rememberCodexRateLimitsRead(client, {
-    ordinaryUsageAllowed: true,
-    rateLimits: { limitId: "codex", credits: { balance: "8" } },
-  });
-  rememberCodexRateLimitsRead(
-    client,
-    {
-      rateLimits: {
-        ...ordinary,
-        primary: { usedPercent: 20 },
-        secondary: { usedPercent: 35 },
-        credits: { balance: "2" },
-      },
-    },
-    pending,
-  );
-  const value = readRecentCodexRateLimitState(client)?.value;
-  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
-    windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
-    billing: [{ type: "balance", amount: 8, unit: "credits" }],
-  });
-});
-
-it("only redates metadata fields actually sent with newer meters", () => {
-  const client = {} as CodexAppServerClient;
-  const ordinary = {
-    limitId: "codex",
-    primary: { usedPercent: 10 },
-    secondary: { usedPercent: 25 },
-  };
-  rememberCodexRateLimitsRead(client, {
-    rateLimits: {
-      ...ordinary,
-      credits: { balance: "2" },
-      individualLimit: { remainingPercent: 68 },
-    },
-  });
-  const pending = captureCodexRateLimitCheckpoint();
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: {
-      ...ordinary,
-      primary: { usedPercent: 20 },
-      secondary: { usedPercent: 35 },
-      planType: "pro",
-    },
-  });
-  rememberCodexRateLimitsRead(
-    client,
-    {
-      rateLimits: {
-        ...ordinary,
-        credits: { balance: "8" },
-        individualLimit: { remainingPercent: 52 },
-        planType: "team",
-      },
-    },
-    pending,
-  );
-  const value = readRecentCodexRateLimitState(client)?.value;
-  expect(value).toMatchObject({ rateLimits: { individualLimit: { remainingPercent: 52 } } });
-  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
-    windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
-    billing: [{ type: "balance", amount: 8, unit: "credits" }],
-    plan: "pro",
-  });
-});
-
 it("adds account billing details without dropping a cached Reserve meter", () => {
   const client = {} as CodexAppServerClient;
   mergeCodexRateLimitsUpdate(client, {
@@ -304,7 +228,7 @@ it("keeps ordinary meters when a billing allowance also updates Reserve", () => 
 });
 
 it.each([undefined, 45])(
-  "keeps independent Reserve and credits when ordinary capacity is stale (newer Reserve: %s)",
+  "keeps independent Reserve meters when ordinary capacity is stale (newer Reserve: %s)",
   (newerReserve) => {
     const client = {} as CodexAppServerClient;
     const resetsAt = Math.ceil(Date.now() / 1000) + 300;
@@ -313,7 +237,7 @@ it.each([undefined, 45])(
       primary: { usedPercent: 20 },
       secondary: { usedPercent: 25 },
     };
-    rememberCodexRateLimitsRead(client, { rateLimits: { ...capacity, credits: { balance: "2" } } });
+    rememberCodexRateLimitsRead(client, { rateLimits: capacity });
     const pending = captureCodexRateLimitCheckpoint();
     mergeCodexRateLimitsUpdate(client, {
       rateLimits: {
@@ -330,7 +254,7 @@ it.each([undefined, 45])(
       client,
       {
         ordinaryUsageAllowed: true,
-        rateLimits: { ...capacity, credits: { balance: "8" } },
+        rateLimits: capacity,
         rateLimitsByLimitId: { "gpt-reserve": snapshot("gpt-reserve", 30) },
       },
       pending,
@@ -343,7 +267,6 @@ it.each([undefined, 45])(
         { usedPercent: 35 },
         { usedPercent: newerReserve ?? 30, groupLabel: expect.stringMatching(/Reserve/) },
       ],
-      billing: [{ type: "balance", amount: 8, unit: "credits" }],
     });
   },
 );

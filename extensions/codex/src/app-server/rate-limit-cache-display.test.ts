@@ -149,31 +149,6 @@ it.each([
   expect(usage.windows.map(({ usedPercent }) => usedPercent)).toEqual(meters);
 });
 
-it("keeps a repeated plan observation newer than a delayed different plan", () => {
-  const client = clientIdentity();
-  const reply = (planType: string) => ({
-    ordinaryUsageAllowed: true,
-    rateLimits: { limitId: "codex", planType },
-  });
-  rememberCodexRateLimitsRead(client, reply("pro"));
-  const older = captureCodexRateLimitCheckpoint();
-  const newer = captureCodexRateLimitCheckpoint();
-  mergeCodexRateLimitsUpdate(client, {
-    rateLimits: {
-      limitId: "codex",
-      primary: { usedPercent: 100 },
-      rateLimitReachedType: "rate_limit_reached",
-    },
-  });
-  rememberCodexRateLimitsRead(client, reply("pro"), newer);
-  rememberCodexRateLimitsRead(client, reply("team"), older);
-  const value = readRecentCodexRateLimits(client);
-  expect(buildCodexAppServerUsageSnapshot(value, { accountDetails: true })).toMatchObject({
-    plan: "pro",
-    windows: [{ usedPercent: 100 }],
-  });
-});
-
 it("does not advise another Reserve reset after a complete healthy notice omits the cause", () => {
   const client = clientIdentity();
   const start = Date.UTC(2026, 10, 29);

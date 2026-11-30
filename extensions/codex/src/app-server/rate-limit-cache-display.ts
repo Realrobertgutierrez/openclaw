@@ -11,7 +11,6 @@ import {
 
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 type DisplayField = { value: JsonValue; order: number };
-type AccountMetadata = Partial<Record<(typeof SPARSE_ACCOUNT_METADATA_KEYS)[number], DisplayField>>;
 type IndependentDisplayField = DisplayField & { observedAt: number };
 type IndependentDisplayFields = ReadonlyMap<string, IndependentDisplayField>;
 const RESERVE_GUIDANCE_FIELDS = ["primary", "secondary", "rateLimitReachedType"] as const;
@@ -22,7 +21,6 @@ export type CodexUsageDisplay = {
   ordinaryUpdatedAtMs?: number;
   accountDisplayOrder?: number;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
-  accountMetadata?: AccountMetadata;
 };
 
 export function readFreshCodexUsage<T extends CodexUsageDisplay>(
@@ -100,12 +98,10 @@ export function projectCodexAccountReadDisplay(
       accountDisplayOrder,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
       independentDisplayRows: current?.independentDisplayRows,
-      accountMetadata: current?.accountMetadata,
     };
   }
   const replyRows = collectCodexRateLimitRows(reply);
   const account = replyRows.find(isCodexLimitSnapshot);
-  const accountMetadata = rememberAccountMetadata(current?.accountMetadata, account, order);
   const ordinary = collectCodexRateLimitSnapshots(reply).find(isCodexLimitSnapshot);
   const keepOrdinary =
     discardMeters ||
@@ -118,6 +114,19 @@ export function projectCodexAccountReadDisplay(
     : newer === undefined
       ? reply
       : mergeAccountReadForDisplay(reply, newer);
+  if (keepOrdinary && !discardMeters && account && order >= accountDisplayOrder) {
+    const row = value === undefined ? undefined : readCodexAccountRateLimitRow(value);
+    let summary: JsonObject | undefined;
+    // A meterless allowance may supply display details, but cannot redate the meters.
+    for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
+      if (account[key] != null) {
+        (summary ??= { ...row })[key] = account[key];
+      }
+    }
+    if (summary) {
+      measured = mergeRateLimitUpdate(measured, summary, "codex", false);
+    }
+  }
   const priorRows = current?.independentDisplayRows;
   const independentRows = new Map(keepOrdinary ? priorRows : undefined);
   let updatedIndependent = false;
@@ -146,13 +155,12 @@ export function projectCodexAccountReadDisplay(
     }
   }
   return {
-    value: applyAccountMetadata(measured, accountMetadata, keepOrdinary && account !== undefined),
+    value: measured,
     updatedAtMs: !keepOrdinary || updatedIndependent ? receivedAt : updatedAtMs,
     ordinaryUpdatedAtMs: keepOrdinary ? current?.ordinaryUpdatedAtMs : receivedAt,
     accountDisplayOrder:
       !keepOrdinary && account ? Math.max(accountDisplayOrder, order) : accountDisplayOrder,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
-    accountMetadata,
   };
 }
 
@@ -164,26 +172,15 @@ export function projectCodexInlineAccountDisplay(
   if (!row) {
     return undefined;
   }
-  const accountMetadata = rememberAccountMetadata(current?.accountMetadata, row, observation.order);
   if (current && (current.accountDisplayOrder ?? 0) >= observation.order) {
-    return accountMetadata === current.accountMetadata
-      ? undefined
-      : {
-          ...current,
-          value: applyAccountMetadata(current.value, accountMetadata),
-          accountMetadata,
-        };
+    return undefined;
   }
   return {
-    value: applyAccountMetadata(
-      mergeRateLimitUpdate(current?.value, row, "codex", true),
-      accountMetadata,
-    ),
+    value: mergeRateLimitUpdate(current?.value, row, "codex", true),
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
     independentDisplayRows: current?.independentDisplayRows,
-    accountMetadata,
   };
 }
 
@@ -195,11 +192,6 @@ export function projectNoticeDisplay(
   { order, observedAt }: { order: number; observedAt: number },
 ): CodexUsageDisplay {
   const isAccount = limitId === "codex";
-  const accountMetadata = rememberAccountMetadata(
-    current?.accountMetadata,
-    isAccount ? update : undefined,
-    order,
-  );
   const priorRows = current?.independentDisplayRows;
   const independent = isAccount
     ? undefined
@@ -207,9 +199,7 @@ export function projectNoticeDisplay(
   return {
     value: mergeRateLimitUpdate(
       current?.value,
-      independent
-        ? projectIndependentRow(independent)
-        : applyAccountMetadataToRow(update, accountMetadata),
+      independent ? projectIndependentRow(independent) : update,
       limitId,
       ordinaryObservation,
     ),
@@ -217,7 +207,6 @@ export function projectNoticeDisplay(
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
-    accountMetadata,
   };
 }
 
@@ -327,52 +316,6 @@ function mergeAccountReadForDisplay(read: JsonValue, newer: JsonValue): JsonValu
     true,
   );
   return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
-}
-
-function rememberAccountMetadata(
-  current: AccountMetadata | undefined,
-  row: JsonObject | undefined,
-  order: number,
-): AccountMetadata | undefined {
-  // Only a field present in the raw observation gets that observation's order.
-  let next: AccountMetadata | undefined;
-  for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
-    const value = row?.[key];
-    if (value != null && order > (current?.[key]?.order ?? 0)) {
-      (next ??= { ...current })[key] = { value, order };
-    }
-  }
-  return next ?? current;
-}
-
-function applyAccountMetadata(
-  value: JsonValue | undefined,
-  metadata: AccountMetadata | undefined,
-  addAccountRow = false,
-): JsonValue | undefined {
-  if (!metadata || value === undefined) {
-    return value;
-  }
-  const row = readCodexAccountRateLimitRow(value) ?? (addAccountRow ? {} : undefined);
-  if (!row) {
-    return value;
-  }
-  const update = applyAccountMetadataToRow(row, metadata);
-  return update === row ? value : mergeRateLimitUpdate(value, update, "codex", false);
-}
-
-function applyAccountMetadataToRow(
-  row: JsonObject,
-  metadata: AccountMetadata | undefined,
-): JsonObject {
-  let update: JsonObject | undefined;
-  for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
-    const latest = metadata?.[key];
-    if (latest && latest.value !== row[key]) {
-      (update ??= { ...row })[key] = latest.value;
-    }
-  }
-  return update ?? row;
 }
 
 function readCodexAccountRateLimitRow(value: JsonValue): JsonObject | undefined {

@@ -1,4 +1,4 @@
-# Issue #141257. Net +5928 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5832 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -18,9 +18,7 @@
 # allowance updates plan and credits without changing measured usage or its age.
 # Delayed allowance cannot overwrite newer displayed credits; an inline startup
 # meter still appears in selected-account usage after a meterless allowance.
-# Startup coverage includes bare, enveloped and keyed payloads. A late measured
-# reply can contribute meters without replacing newer allowance metadata.
-# Overlapping credit, individual-limit and plan observations are ordered per field.
+# Startup coverage includes bare, enveloped and keyed payloads.
 # The read-only native setup path reports billing guidance without writing profile state.
 # Account display retains a colliding Reserve row and displays credits without accepting stale capacity.
 # Cover mixed-scope meter replies, reversed SQLite billing commits, and the lifted probe interval.
@@ -60,5 +58,5 @@
 # Clear credit attribution only for the matching bucket; pair CLI reasons with the governing hold.
 # Clearing an independent named or ordinary bucket must not mask a live billing code.
 # Cover direct named credit, stale positive reports, and account-wide subscription selection.
-# Verify the saved cap at native dispatch and independent account quota guidance in auth list.
-5528
+# Verify the saved native retry cap and account quota guidance for both billing writers.
+5432

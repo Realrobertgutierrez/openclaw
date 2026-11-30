@@ -89,14 +89,15 @@ export async function modelsAuthListCommand(
     const cooldownUntil = profileCooldownUntil ?? legacyThrottle?.until;
     const cooldownReason = legacyThrottle ? "rate_limit" : usage?.cooldownReason;
     const authReason = readActiveProfileAuthReason(usage, now);
-    const accountBillingUntil = usage?.accountBillingUntil ?? 0;
-    const accountBillingActive = isActiveUnusableWindow(accountBillingUntil, now);
+    const billingUntil = Math.max(
+      usage?.accountBillingUntil ?? 0,
+      usage?.disabledReason === "billing" ? (usage.disabledUntil ?? 0) : 0,
+    );
+    const billingActive = isActiveUnusableWindow(billingUntil, now);
     const quotaOutlastsBilling =
-      accountBillingActive &&
-      usage?.blockedScope !== "model" &&
-      (usage?.blockedUntil ?? 0) > accountBillingUntil;
+      billingActive && usage?.blockedScope !== "model" && (usage?.blockedUntil ?? 0) > billingUntil;
     const recoveryReasons =
-      authReason && accountBillingActive
+      authReason && billingActive
         ? ([authReason, "billing"] as const)
         : [
             disabledUntil
