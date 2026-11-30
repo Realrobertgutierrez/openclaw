@@ -69,8 +69,9 @@ it.each([false, true])(
 it.each([
   { reached: true, allowance: undefined },
   { reached: false, allowance: true },
+  { reached: true, allowance: false },
 ])(
-  "keeps ordinary meters when a read only reports spending status $reached",
+  "keeps ordinary meters with spending status $reached and allowance $allowance",
   ({ reached, allowance }) => {
     const start = Date.UTC(2026, 10, 29);
     using now = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -95,6 +96,9 @@ it.each([
     });
     const display = readRecentCodexRateLimits(client, 60_000, "saved-account");
     expect(display).toMatchObject({ rateLimits: { spendControlReached: reached } });
+    if (allowance === false) {
+      expect(display).toHaveProperty("ordinaryUsageAllowed", false);
+    }
     expect(buildCodexAppServerUsageSnapshot(display, { accountDetails: true })).toMatchObject({
       windows: [{ usedPercent: 20 }, { usedPercent: 35 }],
       plan: "pro",
@@ -104,6 +108,26 @@ it.each([
     expect(readRecentCodexRateLimits(client, 60_000, "saved-account")).toBeUndefined();
   },
 );
+
+it("does not revive a credit balance cleared by a newer measured read", () => {
+  const client = clientIdentity();
+  const meters = { limitId: "codex", primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } };
+  rememberCodexRateLimitsRead(client, { rateLimits: { ...meters, credits: { balance: "8" } } });
+  const older = captureCodexRateLimitCheckpoint();
+  const newer = captureCodexRateLimitCheckpoint();
+  rememberCodexRateLimitsRead(client, { rateLimits: { ...meters, credits: null } }, newer);
+  rememberCodexRateLimitsRead(
+    client,
+    { rateLimits: { ...meters, credits: { balance: "2" } } },
+    older,
+  );
+  const snapshot = buildCodexAppServerUsageSnapshot(
+    readRecentCodexRateLimits(client, 60_000, "saved-account"),
+    { accountDetails: true },
+  );
+  expect(snapshot.windows).toHaveLength(2);
+  expect(snapshot.billing ?? []).toEqual([]);
+});
 
 it("reports fresh Reserve retry guidance without reviving expired ordinary meters", () => {
   const client = clientIdentity();

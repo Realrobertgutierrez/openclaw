@@ -104,9 +104,7 @@ export function projectCodexAccountReadDisplay(
   const account = replyRows.find(isCodexLimitSnapshot);
   const ordinary = collectCodexRateLimitSnapshots(reply).find(isCodexLimitSnapshot);
   const allowance = readOrdinaryUsageAllowed(reply);
-  const meterlessUpdate =
-    (!ordinary || !snapshotHasDisplayableData(ordinary)) &&
-    (allowance === true || (allowance !== false && ordinary?.spendControlReached !== undefined));
+  const meterlessUpdate = !ordinary || !snapshotHasDisplayableData(ordinary);
   const keepOrdinary = discardMeters || (meterlessUpdate && value !== undefined);
   let measured = keepOrdinary
     ? value
@@ -129,8 +127,18 @@ export function projectCodexAccountReadDisplay(
       summary = { ...(summary ?? row), spendControlReached };
     }
     if (summary) {
-      measured = mergeRateLimitUpdate(measured, summary, "codex", false);
+      measured = mergeRateLimitUpdate(measured, summary, "codex", false, accountDisplayDetails);
     }
+  }
+  if (
+    keepOrdinary &&
+    !discardMeters &&
+    allowance === false &&
+    order >= accountDisplayOrder &&
+    readOrdinaryUsageAllowed(measured) !== false
+  ) {
+    // A denial changes access, not the age or content of the sampled windows.
+    measured = { ...asCodexRateLimitEnvelope(measured), ordinaryUsageAllowed: false };
   }
   const priorRows = current?.independentDisplayRows;
   const independentRows = new Map(keepOrdinary ? priorRows : undefined);
@@ -200,6 +208,7 @@ export function projectCodexInlineAccountDisplay(
       applyAccountDisplayDetails(row, accountDisplayDetails) ?? row,
       "codex",
       true,
+      accountDisplayDetails,
     ),
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
@@ -221,14 +230,21 @@ export function projectNoticeDisplay(
   const independent = isAccount
     ? undefined
     : rememberIndependentDisplayFields(priorRows?.get(limitId), update, order, observedAt, true);
+  const accountDisplayDetails = isAccount
+    ? rememberAccountDisplayDetails(current?.accountDisplayDetails, update, order)
+    : current?.accountDisplayDetails;
   return {
-    value: mergeRateLimitUpdate(current?.value, update, limitId, ordinaryObservation),
+    value: mergeRateLimitUpdate(
+      current?.value,
+      update,
+      limitId,
+      ordinaryObservation,
+      isAccount ? accountDisplayDetails : undefined,
+    ),
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
-    accountDisplayDetails: isAccount
-      ? rememberAccountDisplayDetails(current?.accountDisplayDetails, update, order)
-      : current?.accountDisplayDetails,
+    accountDisplayDetails,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
   };
 }
@@ -267,6 +283,7 @@ function mergeRateLimitUpdate(
   update: JsonObject,
   limitId: string,
   ordinaryObservation: boolean,
+  orderedAccountDetails?: AccountDisplayDetails,
 ): JsonObject {
   const currentEnvelope = asCodexRateLimitEnvelope(current);
   const currentPrimary = readObjectField(currentEnvelope, "rateLimits");
@@ -289,7 +306,7 @@ function mergeRateLimitUpdate(
   // only those sparse fields; window and reached-state nulls remain authoritative.
   for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
     const previous = currentForLimit?.[key] ?? currentPrimary?.[key];
-    if (merged[key] == null && previous != null) {
+    if (merged[key] == null && previous != null && orderedAccountDetails?.[key]?.value !== null) {
       merged[key] = previous;
     }
   }
@@ -351,10 +368,15 @@ function rememberAccountDisplayDetails(
   for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
     const prior = current?.[key];
     const value = row[key];
-    if (order <= (prior?.order ?? 0) || (value == null && (!replaceMissing || !prior))) {
+    if (
+      order <= (prior?.order ?? 0) ||
+      (value == null && (!replaceMissing || (value === undefined && !prior)))
+    ) {
       continue;
     }
-    (details ??= { ...current })[key] = value == null ? undefined : { value, order };
+    // A complete read can clear a field. Retain that observation's order so
+    // an older in-flight read cannot restore it. Sparse replies don't clear.
+    (details ??= { ...current })[key] = { value: value ?? null, order };
   }
   return details ?? current;
 }

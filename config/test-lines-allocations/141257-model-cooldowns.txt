@@ -1,4 +1,4 @@
-# Issue #141257. Net +6515 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +6539 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -76,4 +76,5 @@
 # Also accept an older measured reply's meters without rolling back the plan or credits.
 # A plan-only reply leaves the balance independently ordered; a Reserve read never renews ordinary meters.
 # Either boolean spending status can arrive without a new measured window.
-6115
+# A meterless denial retains measured windows; a completed credit clear rejects older balance data.
+6139
