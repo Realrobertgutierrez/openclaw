@@ -396,17 +396,28 @@ it.each([false, true])(
       },
       read,
     );
-    const saved = readRecentCodexRateLimits(client, 60_000, "saved-account");
-    expect(saved).toHaveProperty("rateLimitsByLimitId.gpt-reserve.primary.usedPercent", 45);
-    if (newerReserve) {
-      expect(saved).toHaveProperty("rateLimitsByLimitId.gpt-reserve.secondary.usedPercent", 25);
-    } else {
-      expect(saved).not.toHaveProperty("rateLimitsByLimitId.gpt-reserve.secondary");
-    }
-    expect(readRecentCodexRateLimits(client)).toHaveProperty(
-      "rateLimitsByLimitId.gpt-reserve.secondary.usedPercent",
-      newerReserve ? 25 : 100,
-    );
+    const expectViews = (primary: number) => {
+      const saved = readRecentCodexRateLimits(client, 60_000, "saved-account");
+      expect(saved).toHaveProperty("rateLimitsByLimitId.gpt-reserve.primary.usedPercent", primary);
+      if (newerReserve) {
+        expect(saved).toHaveProperty("rateLimitsByLimitId.gpt-reserve.secondary.usedPercent", 25);
+      } else {
+        expect(saved).not.toHaveProperty("rateLimitsByLimitId.gpt-reserve.secondary");
+      }
+      expect(readRecentCodexRateLimits(client)).toHaveProperty(
+        "rateLimitsByLimitId.gpt-reserve.secondary.usedPercent",
+        newerReserve ? 25 : 100,
+      );
+    };
+    expectViews(45);
+    now.mockReturnValue(start + 65_000);
+    rememberCodexRateLimitsRead(client, {
+      rateLimits: { limitId: "codex" },
+      rateLimitsByLimitId: {
+        "gpt-reserve": { limitId: "gpt-reserve", primary: { usedPercent: 46 } },
+      },
+    });
+    expectViews(46);
   },
 );
 

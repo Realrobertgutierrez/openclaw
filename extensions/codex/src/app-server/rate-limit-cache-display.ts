@@ -29,6 +29,7 @@ export type CodexUsageDisplay = {
   accountDisplayWindows?: AccountDisplayWindows;
   accountAllowanceOrder?: number;
   accountDisplayDetails?: AccountDisplayDetails;
+  reserveDisplayOrder?: number;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
 };
 
@@ -138,6 +139,7 @@ export function projectCodexAccountReadDisplay(
       accountAllowanceOrder: current?.accountAllowanceOrder,
       accountDisplayDetails: previousDetails,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
+      reserveDisplayOrder: current?.reserveDisplayOrder,
       independentDisplayRows: current?.independentDisplayRows,
     };
   }
@@ -210,7 +212,9 @@ export function projectCodexAccountReadDisplay(
   }
   const priorRows = current?.independentDisplayRows;
   const independentRows = new Map(keepPriorRows ? priorRows : undefined);
-  const replacesReserveDisplay = completeRead && !keepPriorRows;
+  // Keep drop decisions across sparse reads; the independent records still
+  // feed retry guidance with its own freshness rules.
+  const reserveDisplayOrder = completeRead && !keepPriorRows ? order : current?.reserveDisplayOrder;
   let updatedIndependent = false;
   for (const row of replyRows) {
     const id = resolveCodexRateLimitId(row);
@@ -221,11 +225,10 @@ export function projectCodexAccountReadDisplay(
     const fields = rememberIndependentDisplayFields(prior, row, order, receivedAt);
     independentRows.set(id, fields);
     if (keepPriorRows ? fields !== prior : prior !== undefined) {
-      const replacement =
-        replacesReserveDisplay && id === "gpt-reserve" ? { row, order } : undefined;
+      const minimumOrder = id === "gpt-reserve" ? reserveDisplayOrder : undefined;
       measured = mergeRateLimitUpdate(
         measured,
-        projectIndependentRow(fields, replacement),
+        projectIndependentRow(fields, minimumOrder),
         id,
         false,
       );
@@ -238,10 +241,10 @@ export function projectCodexAccountReadDisplay(
         !independentRows.has(id) &&
         Array.from(fields.values()).some((field) => field.order > order)
       ) {
-        const replacement = replacesReserveDisplay && id === "gpt-reserve" ? { order } : undefined;
+        const minimumOrder = id === "gpt-reserve" ? reserveDisplayOrder : undefined;
         measured = mergeRateLimitUpdate(
           measured,
-          projectIndependentRow(fields, replacement),
+          projectIndependentRow(fields, minimumOrder),
           id,
           false,
         );
@@ -271,6 +274,7 @@ export function projectCodexAccountReadDisplay(
         : accountDisplayOrder,
     accountDisplayDetails,
     accountDisplayWindows,
+    reserveDisplayOrder,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
   };
 }
@@ -309,6 +313,7 @@ export function projectCodexInlineAccountDisplay(
     ),
     accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
+    reserveDisplayOrder: current?.reserveDisplayOrder,
     independentDisplayRows: current?.independentDisplayRows,
   };
 }
@@ -344,6 +349,7 @@ export function projectNoticeDisplay(
       : current?.accountDisplayWindows,
     accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
+    reserveDisplayOrder: current?.reserveDisplayOrder,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
   };
 }
@@ -373,19 +379,12 @@ function rememberIndependentDisplayFields(
   return next ?? current ?? new Map();
 }
 
-function projectIndependentRow(
-  fields: IndependentDisplayFields,
-  replacement?: { row?: JsonObject; order: number },
-): JsonObject {
-  const projected: JsonObject = {};
-  for (const [key, field] of fields) {
-    // A complete account reply can omit older display fields. Preserve their
-    // independent records for retry guidance and retain newer in-flight evidence.
-    if (!replacement || field.order > replacement.order || replacement.row?.[key] !== undefined) {
-      projected[key] = field.value;
-    }
-  }
-  return projected;
+function projectIndependentRow(fields: IndependentDisplayFields, minimumOrder = 0): JsonObject {
+  return Object.fromEntries(
+    Array.from(fields).flatMap(([key, field]) =>
+      field.order < minimumOrder ? [] : [[key, field.value]],
+    ),
+  );
 }
 
 function mergeRateLimitUpdate(
