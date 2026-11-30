@@ -385,11 +385,13 @@ export type CodexServerNotification = {
   params?: JsonValue;
 };
 
+export type CodexTurnFailureRateLimits = { rateLimits: JsonValue; reserveRefusalOrder?: number };
+
 export type CodexPreparedServerNotification = CodexServerNotification & {
   threadId?: string;
   turnId?: string;
   completedTurn: CodexTurn | undefined;
-  rateLimitsAtFailure?: JsonValue;
+  rateLimitsAtFailure?: CodexTurnFailureRateLimits;
 };
 
 export type CodexDynamicToolCallParams = {

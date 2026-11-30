@@ -48,7 +48,7 @@ it.each([
     });
     await own.drain();
     expect(onNotification).toHaveBeenCalledOnce();
-    expect(onNotification.mock.calls[0]?.[0].rateLimitsAtFailure).toEqual(
+    expect(onNotification.mock.calls[0]?.[0].rateLimitsAtFailure?.rateLimits).toEqual(
       peerState === "no peer" ? { rateLimits } : undefined,
     );
   },
@@ -79,7 +79,7 @@ it.each([false, true])(
     });
     await own.drain();
     const promptError = resolveCodexPromptError(
-      { ...cause, rateLimits: onNotification.mock.calls[0]?.[0].rateLimitsAtFailure },
+      { ...cause, rateLimitsAtFailure: onNotification.mock.calls[0]?.[0].rateLimitsAtFailure },
       { model: "chat" },
     );
     const ordinary = {

@@ -13,7 +13,12 @@ import type { CodexAppServerAuthHandoff } from "./auth-types.js";
 import { readCodexAppServerAuthHandoff } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
-import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
+import {
+  isJsonObject,
+  type CodexServerNotification,
+  type CodexTurnFailureRateLimits,
+  type JsonValue,
+} from "./protocol.js";
 import { readCodexUsageLimitAccountEvidence } from "./rate-limit-account-read.js";
 import type { CodexAccountBillingObservation } from "./rate-limit-billing.js";
 import {
@@ -98,6 +103,7 @@ type CodexUsageLimitErrorSource = {
   codexErrorInfo?: JsonValue | null;
   rateLimits?: JsonValue;
   reserveNotice?: JsonValue;
+  reserveRefusalOrder?: number;
   turnStartReceipt?: CodexTurnRateLimitCheckpoint;
   // A captured absence is also authoritative; account refresh only updates guidance and quota.
   nativeRateLimitReachedType: string | undefined;
@@ -123,23 +129,26 @@ export class CodexUsageLimitPromptError extends Error {
     message: string,
     readonly nativeMessage?: string | null,
     readonly code?: string,
-    readonly rateLimitsAtFailure?: JsonValue,
+    readonly rateLimitsAtFailure?: CodexTurnFailureRateLimits,
   ) {
     super(message);
   }
 }
 
 export function resolveCodexPromptError(
-  source: Pick<CodexUsageLimitErrorSource, "message" | "codexErrorInfo" | "rateLimits">,
+  source: Pick<CodexUsageLimitErrorSource, "message" | "codexErrorInfo" | "rateLimits"> & {
+    rateLimitsAtFailure?: CodexTurnFailureRateLimits;
+  },
   runtime: { model: string } & CodexRuntimeUpdateFacts,
 ): string | Error | undefined {
-  const usageLimitMessage = formatCodexUsageLimitErrorMessage(source);
+  const rateLimits = source.rateLimitsAtFailure?.rateLimits ?? source.rateLimits;
+  const usageLimitMessage = formatCodexUsageLimitErrorMessage({ ...source, rateLimits });
   if (usageLimitMessage) {
     return new CodexUsageLimitPromptError(
       usageLimitMessage,
       source.message,
-      readCodexRateLimitReachedType(source.rateLimits),
-      source.rateLimits,
+      readCodexRateLimitReachedType(rateLimits),
+      source.rateLimitsAtFailure ?? (rateLimits === undefined ? undefined : { rateLimits }),
     );
   }
   // Native retry exhaustion is not a permanent model/configuration failure.
@@ -398,7 +407,8 @@ export async function refreshCodexUsageLimitPromptError(params: {
       message: params.promptError.nativeMessage,
       nativeRateLimitReachedType: params.promptError.code,
       codexErrorInfo: "usageLimitExceeded",
-      reserveNotice: params.promptError.rateLimitsAtFailure,
+      reserveNotice: params.promptError.rateLimitsAtFailure?.rateLimits,
+      reserveRefusalOrder: params.promptError.rateLimitsAtFailure?.reserveRefusalOrder,
     },
   });
 }
@@ -524,8 +534,9 @@ async function refreshCodexUsageLimitError(params: {
   // Retry prose belongs to the original refusal, not a new deadline or a newer typed refusal.
   const newerRefusal =
     (latest?.reserveEvidence?.rateLimitReachedType?.order ?? 0) >
-      (cached?.reserveEvidence?.rateLimitReachedType?.order ?? 0) ||
-    reserveRead?.typedRefusal === true;
+      (params.source.reserveRefusalOrder ??
+        cached?.reserveEvidence?.rateLimitReachedType?.order ??
+        0) || reserveRead?.typedRefusal === true;
   const nativeMessage =
     reserveRefused &&
     !params.turnRoute?.overlappedNativeTurn &&
@@ -608,7 +619,7 @@ export function readCodexTurnRateLimits(
   client: CodexAppServerClient,
   checkpoint: CodexTurnRateLimitCheckpoint | undefined,
   overlappedNativeTurn = false,
-): JsonValue | undefined {
+): CodexTurnFailureRateLimits | undefined {
   // On overlap, anonymous notices inform account settlement, not this turn's failure.
   if (overlappedNativeTurn) {
     return undefined;
@@ -616,13 +627,16 @@ export function readCodexTurnRateLimits(
   const cached = readRecentCodexRateLimitState(client);
   const { reserve, ordinaryCode } = readTurnQuotaNotice(cached, checkpoint);
   if (reserve) {
-    return { rateLimits: reserve };
+    return {
+      rateLimits: { rateLimits: reserve },
+      reserveRefusalOrder: cached?.reserveEvidence?.rateLimitReachedType?.order ?? 0,
+    };
   }
   if (ordinaryCode) {
-    return { rateLimits: { limitId: "codex", rateLimitReachedType: ordinaryCode } };
+    return { rateLimits: { rateLimits: { limitId: "codex", rateLimitReachedType: ordinaryCode } } };
   }
   const account = selectCodexTurnAccountObservation(cached, checkpoint);
-  return account && projectCodexAccountWindows(account.value);
+  return account && { rateLimits: projectCodexAccountWindows(account.value) };
 }
 
 function readCodexTurnStartUsageLimitErrorSource(

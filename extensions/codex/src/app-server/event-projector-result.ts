@@ -29,7 +29,7 @@ import { CodexToolSearchEvidenceProjection } from "./event-projector-tool-search
 import { CodexToolTranscriptProjection } from "./event-projector-tool-transcript.js";
 import { CodexUsageProjection } from "./event-projector-usage.js";
 import { readCodexProviderRefusal, type CodexProviderRefusal } from "./event-projector-values.js";
-import type { CodexTurn, JsonValue } from "./protocol.js";
+import type { CodexTurn, CodexTurnFailureRateLimits, JsonValue } from "./protocol.js";
 import { CodexTranscriptCheckpoint } from "./transcript-checkpoint.js";
 import { attachCodexAssistantItemIds } from "./upstream-prompt-provenance.js";
 import { CodexUsageLimitPromptError, resolveCodexPromptError } from "./usage-limit-error.js";
@@ -480,7 +480,7 @@ export abstract class CodexTurnProjection {
     misalignment?: unknown;
     nativeThreadId?: string;
     nativeTurnId?: string;
-    rateLimits: JsonValue | undefined;
+    rateLimitsAtFailure: CodexTurnFailureRateLimits | undefined;
     fallbackMessage: string;
     promptErrorSource: AttemptFailureSource;
   }): void {
@@ -517,10 +517,10 @@ export abstract class CodexTurnProjection {
           message: params.message,
           codexErrorInfo: params.codexErrorInfo,
           // A later terminal snapshot can improve the message, not reattribute its quota route.
-          rateLimits:
+          rateLimitsAtFailure:
             this.promptError instanceof CodexUsageLimitPromptError
               ? this.promptError.rateLimitsAtFailure
-              : params.rateLimits,
+              : params.rateLimitsAtFailure,
         },
         { model: this.params.modelId, ...this.options.codexRuntime },
       ) ?? params.fallbackMessage;

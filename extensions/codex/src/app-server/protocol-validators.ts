@@ -18,6 +18,7 @@ import {
   type CodexErrorNotification,
   type CodexModelListResponse,
   type CodexPreparedServerNotification,
+  type CodexTurnFailureRateLimits,
   type CodexServerNotification,
   type CodexThread,
   type CodexThreadForkResponse,
@@ -27,7 +28,6 @@ import {
   type CodexTurnCompletedNotification,
   type CodexTurnStartResponse,
   type CodexUserInput,
-  type JsonValue,
 } from "./protocol.js";
 
 export function readSupervisionResponseThreadId(value: unknown): unknown {
@@ -211,7 +211,7 @@ function readCodexTurnCompletedNotification(
 export function prepareCodexServerNotification(
   notification: CodexServerNotification,
   scope = readCodexNotificationScope(notification.params),
-  readFailureRateLimits?: () => JsonValue | undefined,
+  readFailureRateLimits?: () => CodexTurnFailureRateLimits | undefined,
 ): CodexPreparedServerNotification {
   const completedTurn =
     notification.method === "turn/completed"

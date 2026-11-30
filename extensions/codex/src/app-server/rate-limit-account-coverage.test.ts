@@ -448,7 +448,7 @@ it.each(["earlier notice", "inline refusal", "current notice", "newest Reserve"]
       const promptError = resolveCodexPromptError(
         {
           codexErrorInfo: "usageLimitExceeded",
-          rateLimits: readCodexTurnRateLimits(client, checkpoint),
+          rateLimitsAtFailure: readCodexTurnRateLimits(client, checkpoint),
         },
         { model: "chat" },
       );
@@ -969,7 +969,7 @@ it.each([
     {
       message: "You've reached your usage limit.",
       codexErrorInfo: "usageLimitExceeded",
-      rateLimits: reserveBlocked ? readCodexTurnRateLimits(client, checkpoint) : undefined,
+      rateLimitsAtFailure: reserveBlocked ? readCodexTurnRateLimits(client, checkpoint) : undefined,
     },
     { model: "chat" },
   );

@@ -99,7 +99,8 @@ describe("CodexAppServerEventProjector terminal errors", () => {
           ? { turn: { id: TURN_ID, status: "failed", items: [], error } }
           : { error, willRetry: false },
       ),
-      rateLimitsAtFailure,
+      rateLimitsAtFailure:
+        rateLimitsAtFailure === undefined ? undefined : { rateLimits: rateLimitsAtFailure },
     });
   }
   function expectTerminal(

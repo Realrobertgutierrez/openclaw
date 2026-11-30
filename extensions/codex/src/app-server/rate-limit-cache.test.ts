@@ -738,7 +738,7 @@ function streamedQuotaFailure(
     {
       message,
       codexErrorInfo: "usageLimitExceeded",
-      rateLimits: readCodexTurnRateLimits(client, checkpoint),
+      rateLimitsAtFailure: readCodexTurnRateLimits(client, checkpoint),
     },
     { model: "chat" },
   );

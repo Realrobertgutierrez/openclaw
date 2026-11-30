@@ -1,4 +1,9 @@
-import type { CodexPreparedServerNotification, JsonValue, RpcRequest } from "./protocol.js";
+import type {
+  CodexPreparedServerNotification,
+  CodexTurnFailureRateLimits,
+  JsonValue,
+  RpcRequest,
+} from "./protocol.js";
 export type CodexAppServerServerRequest = Required<Pick<RpcRequest, "id" | "method">> &
   Pick<RpcRequest, "params">;
 export type CodexThreadRouteScope = {
@@ -25,7 +30,7 @@ export type CodexThreadRouteHandlers = {
   onNotificationReceived?: CodexThreadNotificationReceivedHandler;
   onNotification?: CodexThreadNotificationHandler;
   onRequest?: CodexThreadRequestHandler;
-  readFailureRateLimits?: () => JsonValue | undefined;
+  readFailureRateLimits?: () => CodexTurnFailureRateLimits | undefined;
 };
 
 export type CodexThreadRouteReservation = {
