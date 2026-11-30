@@ -11,6 +11,9 @@ import {
 
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
 type DisplayField = { value: JsonValue; order: number };
+type AccountDisplayDetails = Partial<
+  Record<(typeof SPARSE_ACCOUNT_METADATA_KEYS)[number], DisplayField>
+>;
 type IndependentDisplayField = DisplayField & { observedAt: number };
 type IndependentDisplayFields = ReadonlyMap<string, IndependentDisplayField>;
 const RESERVE_GUIDANCE_FIELDS = ["primary", "secondary", "rateLimitReachedType"] as const;
@@ -20,7 +23,7 @@ export type CodexUsageDisplay = {
   updatedAtMs: number;
   ordinaryUpdatedAtMs?: number;
   accountDisplayOrder?: number;
-  meterlessAccountDisplayOrder?: number;
+  accountDisplayDetails?: AccountDisplayDetails;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
 };
 
@@ -85,13 +88,13 @@ export function projectCodexAccountReadDisplay(
   newer?: JsonValue,
 ): CodexUsageDisplay {
   const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
-  let meterlessAccountDisplayOrder = current?.meterlessAccountDisplayOrder;
+  const previousDetails = current?.accountDisplayDetails;
   if (reply === undefined) {
     return {
       value,
       updatedAtMs,
       accountDisplayOrder,
-      meterlessAccountDisplayOrder,
+      accountDisplayDetails: previousDetails,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
       independentDisplayRows: current?.independentDisplayRows,
     };
@@ -109,24 +112,24 @@ export function projectCodexAccountReadDisplay(
     : newer === undefined
       ? reply
       : mergeAccountReadForDisplay(reply, newer);
-  const accountDetailsOrder = Math.max(accountDisplayOrder, meterlessAccountDisplayOrder ?? 0);
-  const acceptMeterlessDetails =
-    meterlessAllowance && !discardMeters && order >= accountDetailsOrder;
-  // A meterless allowance can replace summary fields without replacing meter
-  // evidence. A delayed measured reply can still contribute its windows.
-  if (account) {
-    const details = acceptMeterlessDetails
-      ? account
-      : !keepOrdinary && order < accountDetailsOrder
-        ? readCodexAccountRateLimitRow(value)
-        : undefined;
-    const summary =
-      details && copyAccountDisplayDetails(readCodexAccountRateLimitRow(measured), details);
+  const accountDisplayDetails =
+    account && !discardMeters
+      ? rememberAccountDisplayDetails(
+          previousDetails,
+          account,
+          order,
+          !meterlessAllowance && !newer,
+        )
+      : previousDetails;
+  // A plan-only reply does not date the retained balance, and neither field
+  // dates the measured windows.
+  if (account && (!keepOrdinary || accountDisplayDetails !== previousDetails)) {
+    const summary = applyAccountDisplayDetails(
+      readCodexAccountRateLimitRow(measured),
+      accountDisplayDetails,
+    );
     if (summary) {
       measured = mergeRateLimitUpdate(measured, summary, "codex", false);
-      if (acceptMeterlessDetails) {
-        meterlessAccountDisplayOrder = order;
-      }
     }
   }
   const priorRows = current?.independentDisplayRows;
@@ -158,13 +161,19 @@ export function projectCodexAccountReadDisplay(
   }
   return {
     value: measured,
-    updatedAtMs: !keepOrdinary || updatedIndependent ? receivedAt : updatedAtMs,
+    // Independent meters on a billing-only reply do not redate retained
+    // ordinary meters for saved-account lookup. Notices keep their own policy.
+    updatedAtMs:
+      !keepOrdinary ||
+      (updatedIndependent && (!meterlessAllowance || current?.ordinaryUpdatedAtMs === undefined))
+        ? receivedAt
+        : updatedAtMs,
     ordinaryUpdatedAtMs: keepOrdinary ? current?.ordinaryUpdatedAtMs : receivedAt,
     accountDisplayOrder:
       !keepOrdinary && !meterlessAllowance && account
         ? Math.max(accountDisplayOrder, order)
         : accountDisplayOrder,
-    meterlessAccountDisplayOrder,
+    accountDisplayDetails,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
   };
 }
@@ -180,21 +189,22 @@ export function projectCodexInlineAccountDisplay(
   if (current && (current.accountDisplayOrder ?? 0) >= observation.order) {
     return undefined;
   }
-  const details =
-    observation.order < (current?.meterlessAccountDisplayOrder ?? 0)
-      ? readCodexAccountRateLimitRow(current?.value)
-      : undefined;
+  const accountDisplayDetails = rememberAccountDisplayDetails(
+    current?.accountDisplayDetails,
+    row,
+    observation.order,
+  );
   return {
     value: mergeRateLimitUpdate(
       current?.value,
-      (details && copyAccountDisplayDetails(row, details)) ?? row,
+      applyAccountDisplayDetails(row, accountDisplayDetails) ?? row,
       "codex",
       true,
     ),
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
-    meterlessAccountDisplayOrder: current?.meterlessAccountDisplayOrder,
+    accountDisplayDetails,
     independentDisplayRows: current?.independentDisplayRows,
   };
 }
@@ -216,7 +226,9 @@ export function projectNoticeDisplay(
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
-    meterlessAccountDisplayOrder: current?.meterlessAccountDisplayOrder,
+    accountDisplayDetails: isAccount
+      ? rememberAccountDisplayDetails(current?.accountDisplayDetails, update, order)
+      : current?.accountDisplayDetails,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
   };
 }
@@ -329,11 +341,33 @@ function mergeAccountReadForDisplay(read: JsonValue, newer: JsonValue): JsonValu
   return allowance === undefined ? merged : { ...merged, ordinaryUsageAllowed: allowance };
 }
 
-function copyAccountDisplayDetails(row: JsonObject | undefined, details: JsonObject) {
+function rememberAccountDisplayDetails(
+  current: AccountDisplayDetails | undefined,
+  row: JsonObject,
+  order: number,
+  replaceMissing = false,
+) {
+  let details: AccountDisplayDetails | undefined;
+  for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
+    const prior = current?.[key];
+    const value = row[key];
+    if (order <= (prior?.order ?? 0) || (value == null && (!replaceMissing || !prior))) {
+      continue;
+    }
+    (details ??= { ...current })[key] = value == null ? undefined : { value, order };
+  }
+  return details ?? current;
+}
+
+function applyAccountDisplayDetails(
+  row: JsonObject | undefined,
+  details: AccountDisplayDetails | undefined,
+) {
   let summary: JsonObject | undefined;
   for (const key of SPARSE_ACCOUNT_METADATA_KEYS) {
-    if (details[key] != null) {
-      (summary ??= { ...row })[key] = details[key];
+    const detail = details?.[key];
+    if (detail && detail.value !== row?.[key]) {
+      (summary ??= { ...row })[key] = detail.value;
     }
   }
   return summary;

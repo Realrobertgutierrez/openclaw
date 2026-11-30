@@ -4,6 +4,7 @@ import type { JsonObject } from "./protocol.js";
 import {
   captureCodexRateLimitCheckpoint,
   mergeCodexRateLimitsUpdate,
+  readRecentCodexRateLimits,
   readRecentCodexRateLimitState,
   rememberCodexRateLimitsRead,
 } from "./rate-limit-cache.js";
@@ -142,12 +143,13 @@ it("keeps a measured quota notice across a different turn's billing-only read", 
 });
 
 it.each([
-  { source: "notice", olderMeasured: false },
-  { source: "meterless read", olderMeasured: false },
-  { source: "meterless read", olderMeasured: true },
+  { source: "notice", olderMeasured: false, planOnly: false },
+  { source: "meterless read", olderMeasured: false, planOnly: false },
+  { source: "meterless read", olderMeasured: true, planOnly: false },
+  { source: "meterless read", olderMeasured: true, planOnly: true },
 ] as const)(
-  "keeps newer credit and plan details from a $source after an older reply (measured: $olderMeasured)",
-  ({ source, olderMeasured }) => {
+  "orders details from a $source ahead of an older reply (measured: $olderMeasured, plan only: $planOnly)",
+  ({ source, olderMeasured, planOnly }) => {
     const now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const client = {} as CodexAppServerClient;
@@ -156,11 +158,17 @@ it.each([
       primary: { usedPercent: 20 },
       secondary: { usedPercent: 35 },
     };
-    rememberCodexRateLimitsRead(client, { rateLimits: meters });
+    rememberCodexRateLimitsRead(client, {
+      rateLimits: { ...meters, planType: "plus", credits: { balance: "1" } },
+    });
     const older = captureCodexRateLimitCheckpoint();
     const newer = captureCodexRateLimitCheckpoint();
     clock.mockReturnValue(now + 100);
-    const current = { limitId: "codex", planType: "pro", credits: { balance: "8" } };
+    const current = {
+      limitId: "codex",
+      planType: "pro",
+      ...(planOnly ? {} : { credits: { balance: "8" } }),
+    };
     if (source === "notice") {
       mergeCodexRateLimitsUpdate(client, { rateLimits: { ...meters, ...current } });
     } else {
@@ -194,7 +202,7 @@ it.each([
     ).toMatchObject({
       windows: [{ usedPercent: olderMeasured ? 25 : 20 }, { usedPercent: olderMeasured ? 40 : 35 }],
       plan: "pro",
-      billing: [{ type: "balance", amount: 8, unit: "credits" }],
+      billing: [{ type: "balance", amount: planOnly ? 2 : 8, unit: "credits" }],
     });
   },
 );
@@ -237,9 +245,12 @@ it("keeps a name-only Reserve row when a meterless read adds ordinary credits", 
   });
 });
 
-it("keeps ordinary meters when a billing allowance also updates Reserve", () => {
+it("does not renew ordinary meters when a billing allowance also updates Reserve", () => {
+  const now = 1_900_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const client = {} as CodexAppServerClient;
   rememberCodexRateLimitsRead(client, { rateLimits: snapshot("codex", 20) });
+  clock.mockReturnValue(now + 40_000);
   const credits = { limitId: "codex", credits: { balance: "8" } };
   rememberCodexRateLimitsRead(client, {
     ordinaryUsageAllowed: true,
@@ -256,6 +267,11 @@ it("keeps ordinary meters when a billing allowance also updates Reserve", () => 
       { usedPercent: 35, groupLabel: expect.stringMatching(/Reserve/) },
     ],
     billing: [{ type: "balance", amount: 8, unit: "credits" }],
+  });
+  clock.mockReturnValue(now + 61_000);
+  expect(readRecentCodexRateLimits(client, 60_000, "saved-account")).toBeUndefined();
+  expect(readRecentCodexRateLimits(client, 60_000)).toMatchObject({
+    rateLimits: { limitId: "gpt-reserve", primary: { usedPercent: 35 } },
   });
 });
 
