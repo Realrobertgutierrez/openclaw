@@ -2,7 +2,11 @@ import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { JsonValue } from "./protocol.js";
 import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-checkpoint.js";
-import { collectCodexRateLimitRows, readOrdinaryUsageAllowed } from "./rate-limits.js";
+import {
+  collectCodexRateLimitRows,
+  isCodexLimitSnapshot,
+  readOrdinaryUsageAllowed,
+} from "./rate-limits.js";
 
 export type CodexAccountBillingObservation = {
   state: "allowed" | "depleted";
@@ -70,17 +74,20 @@ export function acceptCodexBillingEvidence(
   reply: JsonValue | undefined,
   checkpoint: CodexTurnRateLimitCheckpoint,
 ): CodexAccountBillingObservation | undefined {
-  const allowed = readOrdinaryUsageAllowed(reply) === true;
-  const depleted = collectCodexRateLimitRows(reply).some(({ rateLimitReachedType }) =>
-    isCodexCreditDepletion(rateLimitReachedType),
+  const ordinaryAllowed = readOrdinaryUsageAllowed(reply) === true;
+  // An explicit ordinary allowance supersedes only the ordinary bucket's refusal.
+  const depleted = collectCodexRateLimitRows(reply).some(
+    (row) =>
+      isCodexCreditDepletion(row.rateLimitReachedType) &&
+      (!ordinaryAllowed || !isCodexLimitSnapshot(row)),
   );
   const prior = latestBilling.get(client);
-  if ((!allowed && !depleted) || checkpoint.order <= (prior ?? 0)) {
+  if ((!ordinaryAllowed && !depleted) || checkpoint.order <= (prior ?? 0)) {
     return undefined;
   }
   latestBilling.set(client, checkpoint.order);
   return {
-    state: allowed ? "allowed" : "depleted",
+    state: depleted ? "depleted" : "allowed",
     observedAt: checkpoint.requestedAt,
     order: { epoch: performance.timeOrigin, sequence: checkpoint.order },
   };

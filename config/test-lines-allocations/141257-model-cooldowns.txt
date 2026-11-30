@@ -1,4 +1,4 @@
-# Issue #141257. Net +5832 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5856 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -59,4 +59,5 @@
 # Clearing an independent named or ordinary bucket must not mask a live billing code.
 # Cover direct named credit, stale positive reports, and account-wide subscription selection.
 # Verify the saved native retry cap and account quota guidance for both billing writers.
-5432
+# Verify ordinary allowance cannot clear a named credit refusal in the same reply.
+5456

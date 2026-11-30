@@ -52,6 +52,30 @@ it("keeps the captured streamed billing cause when refreshing ordinary quota", a
   expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
 });
 
+it("does not clear named credit depletion with ordinary account allowance", async () => {
+  const client = {
+    request: vi.fn().mockResolvedValue({
+      ordinaryUsageAllowed: true,
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 20 },
+        secondary: { usedPercent: 25 },
+      },
+      rateLimitsByLimitId: {
+        premium: { limitId: "premium", rateLimitReachedType: "workspace_owner_credits_depleted" },
+      },
+    }),
+  } as unknown as CodexAppServerClient;
+  const promptError = resolveCodexPromptError(
+    { message: "Usage limit reached.", codexErrorInfo: "usageLimitExceeded" },
+    { model: "chat" },
+  );
+  const refreshed = await refreshCodexUsageLimitPromptError({ client, promptError });
+  expect(refreshed?.accountBilling?.state).toBe("depleted");
+  expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
+  expect(refreshed?.promptError.code).toBeUndefined();
+});
+
 it("finishes an exact ordinary quota refusal while the billing probe is still unanswered", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_900_000_000_000);
