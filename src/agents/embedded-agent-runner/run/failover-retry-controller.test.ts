@@ -268,6 +268,14 @@ it.each([
     retry: true,
   },
   { source: "explicit short hint", retryAt: undefined, floor: 1_000, retry: true },
+  {
+    source: "recovered route with a 100 ms saved cap below host backoff",
+    retryAt: 0,
+    floor: 0,
+    cap: 100,
+    delay: 100,
+    retry: true,
+  },
   { source: "long measured reset", retryAt: 21_600_000, floor: 21_600_000, retry: false },
   {
     source: "long effective floor despite a short reset",
@@ -312,7 +320,7 @@ it.each([
   if (!timing.retry) {
     expectNoRetry();
   } else {
-    expect(sleep).toHaveBeenCalledExactlyOnceWith(timing.floor, undefined);
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(timing.delay ?? timing.floor, undefined);
   }
 });
 

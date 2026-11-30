@@ -46,6 +46,7 @@ function resolveTransientRetryDelayMs(params: {
   retryAfterMs?: number;
   elapsedMs?: number;
   maxElapsedMs?: number;
+  backoffCapMs?: number;
   rateLimit: boolean;
 }): number | undefined {
   const remainingMs =
@@ -63,7 +64,11 @@ function resolveTransientRetryDelayMs(params: {
     maxDelayMs,
     TRANSIENT_RETRY_BASE_DELAY_MS * 2 ** Math.max(0, params.retryNumber - 1),
   );
-  const jitteredMs = Math.min(maxDelayMs, Math.round(exponentialMs * (0.5 + Math.random())));
+  const jitteredMs = Math.min(
+    maxDelayMs,
+    params.backoffCapMs ?? maxDelayMs,
+    Math.round(exponentialMs * (0.5 + Math.random())),
+  );
   const providerTiming = Number.isFinite(params.retryAfterMs);
   const retryAfterMs = providerTiming ? Math.max(0, Math.ceil(params.retryAfterMs ?? 0)) : 0;
   // Provider timing is a floor for jittered backoff: short rate-limit hints under
@@ -409,7 +414,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         recordDecision("rejected", "non_transient");
         return false;
       }
-      // Bound every rate-limit wait; replay safety still controls whether the
+      // Do not shorten the provider's floor; replay safety still controls whether the
       // caller may rotate credentials or models instead of surfacing the error.
       if (
         rateLimit &&
@@ -456,6 +461,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retryNumber: retryCount + 1,
         retryAfterMs: retry.retryAfterMs,
         rateLimit,
+        backoffCapMs: nativeRateLimit?.kind === "route" ? retryDelayCapMs : undefined,
         maxElapsedMs: sharedTpmFallback ? SHARED_TPM_FALLBACK_RETRY_TIME_MS : undefined,
         // Reaching an output ceiling can take minutes of useful generation.
         // Keep its count budget and timeout controls without the outage time window.
