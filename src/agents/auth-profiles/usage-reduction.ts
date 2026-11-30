@@ -429,16 +429,13 @@ export function reduceAuthProfileFailure(
   const { expectedProfile, reason, modelId, retryAfterMs, whamResult } = input;
   const refusal = input.nativeBillingRefusal;
   if (reason === "billing" && refusal) {
-    const settled = previousStats?.accountBillingConditions?.[refusal.scope];
-    if (
-      settled &&
-      (settled.observedAt > refusal.observedAt ||
-        (settled.observedAt === refusal.observedAt &&
-          settled.order?.epoch === refusal.order.epoch &&
-          settled.order.sequence > refusal.order.sequence))
-    ) {
-      return undefined;
-    }
+    // A trusted typed refusal and its later recovery must update the same bucket.
+    return reduceNativeAccountBilling(
+      previousStats ?? {},
+      { state: "depleted", depletedScopes: [refusal.scope], order: refusal.order },
+      refusal.observedAt,
+      now,
+    );
   }
   const whamObservedAt = input.whamObservedAt ?? input.observedAt;
   let currentWhamResult =

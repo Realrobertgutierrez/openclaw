@@ -1,6 +1,6 @@
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
-import type { JsonValue } from "./protocol.js";
+import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-checkpoint.js";
 import {
   collectCodexRateLimitRows,
@@ -44,18 +44,29 @@ type BillingRefusal = { order: number; code: string; scope: string };
 export type CodexNamedBillingRefusals = ReadonlyMap<string, BillingRefusal>;
 const MAX_NAMED_BILLING_REFUSALS = 16;
 
+function hasNamedBillingRecovery(row: JsonObject): boolean {
+  // Stock Codex emits a null reason and null credits on additional meter rows.
+  // Only an explicit credit decision on this bucket can retire its refusal.
+  return (
+    row.rateLimitReachedType === null &&
+    isJsonObject(row.credits) &&
+    row.credits.hasCredits === true
+  );
+}
+
 /** Named notices carry credit refusal codes, never ordinary quota measurements. */
 export function updateCodexNamedBillingRefusals(
   current: CodexNamedBillingRefusals | undefined,
   limitId: string,
-  code: JsonValue | undefined,
+  row: JsonObject,
   order: number,
 ): CodexNamedBillingRefusals | undefined {
   if (limitId === "codex") {
     return current;
   }
+  const code = row.rateLimitReachedType;
   const depleted = isCodexCreditDepletion(code);
-  if (!depleted && (!current?.has(limitId) || (code !== null && typeof code !== "string"))) {
+  if (!depleted && (!current?.has(limitId) || !hasNamedBillingRecovery(row))) {
     return current;
   }
   const next = new Map(current);
@@ -96,7 +107,7 @@ export function acceptCodexBillingEvidence(
   }
   for (const row of collectCodexRateLimitRows(reply)) {
     const id = resolveCodexRateLimitId(row);
-    if (id !== "codex" && row.rateLimitReachedType === null) {
+    if (id !== "codex" && hasNamedBillingRecovery(row)) {
       cleared.add(id);
     } else if (
       isCodexCreditDepletion(row.rateLimitReachedType) &&

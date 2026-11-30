@@ -69,14 +69,16 @@ it.each([
   ["no peer", { ...billing, limitId: "premium" }, "starter", true],
   ["no peer", { ...billing, limitId: "premium" }, "starter", true, "starter"],
   ["no peer", { ...billing, limitId: "premium" }, "codex", true, "codex"],
+  ["no peer", { ...billing, limitId: "premium" }, "premium", true, undefined, true],
 ] as const)(
-  "scopes anonymous refusal evidence: %s, %j, cleared=%s, retained=%s, second refusal=%s",
+  "scopes anonymous refusal evidence: %s, %j, update=%s, retained=%s, second refusal=%s, meter only=%s",
   async (
     peerState,
     rateLimits,
     clearedBucket?: "premium" | "starter" | "codex",
     retained = true,
     secondBucket?: "starter" | "codex",
+    meterOnly?: true,
   ) => {
     const harness = createHarness();
     const onNotification = vi.fn();
@@ -102,7 +104,11 @@ it.each([
     }
     if (clearedBucket) {
       mergeCodexRateLimitsUpdate(harness.client, {
-        rateLimits: { limitId: clearedBucket, rateLimitReachedType: null },
+        rateLimits: {
+          limitId: clearedBucket,
+          rateLimitReachedType: null,
+          credits: meterOnly ? null : { hasCredits: true },
+        },
       });
     }
     if (peerState === "peer already released") {
@@ -142,7 +148,9 @@ it("keeps streamed billing refusal order when recovery precedes the old turn's r
   clock.mockReturnValue(now + 1);
   vi.spyOn(harness.client, "request")
     .mockResolvedValueOnce({
-      rateLimitsByLimitId: { premium: { ...premium, rateLimitReachedType: null } },
+      rateLimitsByLimitId: {
+        premium: { ...premium, rateLimitReachedType: null, credits: { hasCredits: true } },
+      },
     })
     .mockResolvedValueOnce({ ordinaryUsageAllowed: true });
   const recovery = await refreshCodexUsageLimitPromptError({

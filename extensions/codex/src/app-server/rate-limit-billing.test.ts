@@ -60,7 +60,7 @@ it.each(["codex", "premium"])(
   },
 );
 
-it("does not clear named credit depletion with ordinary account allowance", async () => {
+it("clears only the bucket with affirmative billing evidence, not a stock meter", async () => {
   const ordinary = {
     ordinaryUsageAllowed: true,
     rateLimits: {
@@ -81,11 +81,24 @@ it("does not clear named credit depletion with ordinary account allowance", asyn
       .mockResolvedValueOnce(ordinary)
       .mockResolvedValueOnce({
         ...ordinary,
-        rateLimitsByLimitId: { extra: { limitId: "extra", rateLimitReachedType: null } },
+        rateLimitsByLimitId: {
+          premium: {
+            limitId: "premium",
+            rateLimitReachedType: null,
+            credits: null,
+            primary: { usedPercent: 24 },
+          },
+        },
       })
       .mockResolvedValueOnce({
         ...ordinary,
-        rateLimitsByLimitId: { premium: { limitId: "premium", rateLimitReachedType: null } },
+        rateLimitsByLimitId: {
+          extra: {
+            limitId: "extra",
+            rateLimitReachedType: null,
+            credits: { hasCredits: true, unlimited: false, balance: "8" },
+          },
+        },
       }),
   } as unknown as CodexAppServerClient;
   const promptError = resolveCodexPromptError(
@@ -102,8 +115,8 @@ it("does not clear named credit depletion with ordinary account allowance", asyn
   expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
   expect(refreshed?.promptError.code).toBeUndefined();
   expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex"]);
+  expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex"]);
   expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex", "extra"]);
-  expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex", "premium"]);
 });
 
 it("accepts a delayed premium clear after newer ordinary allowance", async () => {
@@ -121,7 +134,9 @@ it("accepts a delayed premium clear after newer ordinary allowance", async () =>
   const earlier = refresh();
   expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex"]);
   pending.resolve({
-    rateLimitsByLimitId: { premium: { limitId: "premium", rateLimitReachedType: null } },
+    rateLimitsByLimitId: {
+      premium: { limitId: "premium", rateLimitReachedType: null, credits: { hasCredits: true } },
+    },
   });
   expect((await earlier)?.accountBilling?.clearedScopes).toEqual(["premium"]);
 });
@@ -132,7 +147,7 @@ it("retains the scope of superseded depletion without presenting it as current",
     .fn()
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce({
-      rateLimits: { limitId: "premium", rateLimitReachedType: null },
+      rateLimits: { limitId: "premium", rateLimitReachedType: null, credits: { hasCredits: true } },
     });
   const client = { request } as unknown as CodexAppServerClient;
   const promptError = resolveCodexPromptError(

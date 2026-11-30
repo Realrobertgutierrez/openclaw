@@ -504,7 +504,7 @@ it.each([
   { scope: "extra", sequence: 3, fallback: true },
   { scope: "premium", sequence: 1, fallback: true },
 ])(
-  "fences fallback against only newer same-bucket evidence: $scope/$sequence",
+  "records scoped fallback unless newer same-bucket evidence already settled it: $scope/$sequence",
   async ({ scope, sequence, fallback }) => {
     const auth = fixture();
     const profile = { ...auth, profileId };
@@ -544,11 +544,37 @@ it.each([
     } finally {
       host.close();
     }
+    const beforeWrite = Date.now();
     await markFailure({ ...profile, reason: "billing", promptError });
+    const afterWrite = Date.now();
+    clearRuntimeAuthProfileStoreSnapshots();
     const persisted = loadStore(auth.agentDir).usageStats?.[profileId];
-    expect(persisted?.disabledReason).toBe(fallback ? "billing" : undefined);
-    expect(persisted?.disabledUntil !== undefined).toBe(fallback);
-    expect(persisted?.accountBillingUntil).toBeUndefined();
+    const premium = persisted?.accountBillingConditions?.premium;
+    expect(persisted?.disabledUntil).toBeUndefined();
+    expect(persisted?.failureCounts?.billing).toBeUndefined();
+    expect(persisted?.accountBillingUntil).toBe(premium?.until);
+    if (fallback) {
+      expect(premium).toMatchObject({ observedAt: now, order: { epoch: now, sequence: 2 } });
+      assert(premium?.until !== undefined);
+      // The SQLite worker owns the clock used to start the billing backoff.
+      expect(premium.until).toBeGreaterThanOrEqual(beforeWrite + 600_000);
+      expect(premium.until).toBeLessThanOrEqual(afterWrite + 600_000);
+      await settleBilling({
+        ...profile,
+        store: loadStore(auth.agentDir),
+        state: "allowed",
+        observedAt: now,
+        order: { epoch: now, sequence: 4 },
+        clearedScopes: ["premium"],
+      });
+      const recovered = loadStore(auth.agentDir);
+      expect(
+        recovered.usageStats?.[profileId]?.accountBillingConditions?.premium?.until,
+      ).toBeUndefined();
+      expect(isProfileInCooldown(recovered, profileId, now + 1, "sibling")).toBe(false);
+    } else {
+      expect(premium?.until).toBeUndefined();
+    }
   },
 );
 

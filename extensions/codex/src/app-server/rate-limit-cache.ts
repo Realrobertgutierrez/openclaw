@@ -546,7 +546,6 @@ export function mergeCodexRateLimitsUpdate(
     limitId === "codex"
       ? recordAccountMeters(currentState?.accountMeters, observation)
       : currentState?.accountMeters;
-  const refusalCode = update.rateLimitReachedType;
   let reserveEvidence: CodexRateLimitCacheState["reserveEvidence"];
   let reserveRecoveryOrder = currentState?.reserveRecoveryOrder;
   if (limitId === "gpt-reserve") {
@@ -593,7 +592,7 @@ export function mergeCodexRateLimitsUpdate(
     namedBillingRefusals: updateCodexNamedBillingRefusals(
       currentState?.namedBillingRefusals,
       limitId,
-      refusalCode,
+      update,
       order,
     ),
   });
