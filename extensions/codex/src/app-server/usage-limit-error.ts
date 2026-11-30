@@ -15,10 +15,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import { readCodexUsageLimitAccountEvidence } from "./rate-limit-account-read.js";
-import {
-  isCodexCreditDepletion,
-  type CodexAccountBillingObservation,
-} from "./rate-limit-billing.js";
+import type { CodexAccountBillingObservation } from "./rate-limit-billing.js";
 import {
   confirmsMeasuredCodexAccountCapacity,
   isUntimedCodexAccountRead,
@@ -288,16 +285,13 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
             !hasCompleteAccountCoverage(observation),
         }
       : undefined;
-  const settlement = { billingHandled: false };
   if (params.settle && (quota || accountBilling)) {
     try {
       await params.settle({
         quota,
         billing: accountBilling,
+        promptError,
         authHandoff: params.failure.authHandoff,
-        onBillingHandled: () => {
-          settlement.billingHandled = true;
-        },
       });
     } catch (error) {
       embeddedAgentLog.debug("failed to record Codex app-server quota for auth profile", {
@@ -305,26 +299,17 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       });
     }
   }
-  // An accepted allowance settles billing without changing the failed turn's code.
-  const billingFailure =
-    confirmedCreditDepletion ||
-    (settlement.billingHandled && isCodexCreditDepletion(promptError.code));
   // An ordinary billing observation must not classify or time a Reserve retry.
   if (reserveRetry) {
     recordNativeRateLimitFailure(promptError, {
       kind: "route",
       ...reserveRetry,
-      ...(confirmedCreditDepletion && !settlement.billingHandled
-        ? { billingFallbackObservedAt: accountBilling.observedAt }
-        : {}),
+      billingFallbackObservedAt: confirmedCreditDepletion ? accountBilling.observedAt : undefined,
     });
-  } else if (typeof blockedUntil === "number" || billingFailure) {
+  } else if (typeof blockedUntil === "number" || confirmedCreditDepletion) {
     recordNativeRateLimitFailure(promptError, {
       kind: "account",
-      ...(billingFailure && {
-        reason: "billing",
-        ...(settlement.billingHandled && { billingHandled: true }),
-      }),
+      reason: confirmedCreditDepletion ? "billing" : undefined,
     });
   }
 }

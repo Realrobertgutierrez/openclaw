@@ -91,7 +91,7 @@ afterEach(() => {
 
 it.each([
   "no private writer",
-  "handled by private writer",
+  "classification metadata with no host receipt",
   "replaced credential",
   "typed refusal with no native observation after replacement",
 ] as const)(
@@ -107,11 +107,14 @@ it.each([
           code: "workspace_owner_credits_depleted",
         });
         if (!typedOnly) {
-          recordNativeRateLimitFailure(promptError, {
+          const metadata = {
             kind: "account",
             reason: "billing",
-            ...(scenario === "handled by private writer" && { billingHandled: true }),
-          });
+            ...(scenario === "classification metadata with no host receipt" && {
+              billingHandled: true,
+            }),
+          } as const;
+          recordNativeRateLimitFailure(promptError, metadata);
         }
         if (typedOnly || scenario === "replaced credential") {
           const replacement = createStore();
@@ -130,7 +133,10 @@ it.each([
           promptError,
         });
         const stats = loadPersistedAuthProfileStore(agentDir)?.usageStats?.[profileId];
-        if (scenario === "no private writer") {
+        if (
+          scenario === "no private writer" ||
+          scenario === "classification metadata with no host receipt"
+        ) {
           expect(stats?.disabledReason).toBe("billing");
           expect(stats?.disabledUntil).toBeGreaterThan(Date.now());
         } else {

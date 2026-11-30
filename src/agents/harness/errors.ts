@@ -58,7 +58,7 @@ export class AgentHarnessSessionCleanupError extends Error {
 }
 
 type NativeRateLimitFailure =
-  | { kind: "account"; reason?: "billing"; billingHandled?: true }
+  | { kind: "account"; reason?: "billing" }
   | {
       kind: "route";
       retryAt?: number;
@@ -75,6 +75,16 @@ export function recordNativeRateLimitFailure(error: Error, failure: NativeRateLi
 
 export function readNativeRateLimitFailure(error: unknown): NativeRateLimitFailure | undefined {
   return error instanceof Error ? nativeRateLimitFailures.get(error) : undefined;
+}
+
+const nativeBillingSettlements = new WeakMap<Error, string>();
+
+export function recordNativeBillingSettlement(error: Error, profileId: string): void {
+  nativeBillingSettlements.set(error, profileId);
+}
+
+export function hasNativeBillingSettlement(error: unknown, profileId: string): boolean {
+  return error instanceof Error && nativeBillingSettlements.get(error) === profileId;
 }
 
 /** A model-independent harness preflight failed before an attempt could start. */

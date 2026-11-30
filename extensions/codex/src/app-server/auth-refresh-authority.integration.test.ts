@@ -389,6 +389,7 @@ it.each(["rotated", "peer-rotated", "replaced", "replaced-before-refresh"] as co
           reset = now + 120_000;
         await settle?.({
           authHandoff,
+          promptError: new Error("Synthetic account quota refusal"),
           quota: { observedAt: now, blockedUntil: reset, partialAccountQuota: false },
         });
         clearRuntimeAuthProfileStoreSnapshots();

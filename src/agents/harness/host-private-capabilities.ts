@@ -23,6 +23,7 @@ import type { NativeAccountBillingEvidence } from "../auth-profiles/usage-reduct
 import type { CronScheduledToolProjectionRequest } from "../exec-tool-target-pinning.js";
 import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import { recordNativeBillingSettlement } from "./errors.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
@@ -619,7 +620,7 @@ export function registerAgentHarnessBeforeToolCallRetention(
 export type CodexAccountSettlement = (evidence: {
   authHandoff?: CodexAuthHandoff;
   billing?: NativeAccountBillingEvidence & { observedAt: number };
-  onBillingHandled?: () => void;
+  promptError: Error;
   quota?: { blockedUntil: number | null; observedAt: number; partialAccountQuota: boolean };
 }) => Promise<void>;
 
@@ -645,10 +646,10 @@ export function registerCodexAccountSettlement(
   const target = { store, profileId, agentDir };
   codexAccountSettlements.set(host, {
     profileId,
-    settle: async ({ billing, onBillingHandled, quota, authHandoff }) => {
+    settle: async ({ billing, promptError, quota, authHandoff }) => {
       if (billing) {
         // Do not fall back to a different writer if this one rejects or has an uncertain outcome.
-        onBillingHandled?.();
+        recordNativeBillingSettlement(promptError, profileId);
       }
       // The SDK facade is also loaded by read-only usage consumers during bootstrap.
       const { settleNativeAuthProfileBilling, settleObservedAuthProfileQuota } =

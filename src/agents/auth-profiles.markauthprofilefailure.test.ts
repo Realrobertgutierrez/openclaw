@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterAll, assert, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createAgentHarnessHostCapabilitiesForTest } from "../plugin-sdk/plugin-test-runtime.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -30,6 +31,7 @@ import {
 } from "./auth-profiles/usage.js";
 import { createRetryController } from "./embedded-agent-runner/run/failover-retry-controller.test-support.js";
 import { recordNativeRateLimitFailure } from "./harness/errors.js";
+import { resolveCodexAccountSettlement } from "./harness/host-private-capabilities.js";
 
 vi.mock("./cli-credentials.js", () => ({
   readCodexCliCredentialsCached: () => null,
@@ -319,18 +321,27 @@ it("orders native billing independently of meter commits and successful turns", 
     blockedUntil: meterDeadline,
     observedAt: observedAt + 2,
   });
-  await settleBilling({
-    ...profile,
-    state: "depleted",
-    observedAt,
-    order: { epoch: observedAt - 100, sequence: 1 },
-  });
   const promptError = new Error("Native account quota refusal");
-  recordNativeRateLimitFailure(promptError, {
-    kind: "account",
-    reason: "billing",
-    billingHandled: true,
+  const host = await createAgentHarnessHostCapabilitiesForTest({
+    attempt: {
+      runId: "fixture-native-billing",
+      agentDir: auth.agentDir,
+      authProfileId: profileId,
+      authProfileStore: auth.store,
+    },
+    pluginId: "codex",
+    codexAccountSettlement: true,
   });
+  try {
+    const settle = resolveCodexAccountSettlement(host.capabilities, profileId);
+    assert(settle);
+    await settle({
+      promptError,
+      billing: { state: "depleted", observedAt, order: { epoch: observedAt - 100, sequence: 1 } },
+    });
+  } finally {
+    host.close();
+  }
   await markFailure({ ...profile, reason: "billing", promptError });
   clearRuntimeAuthProfileStoreSnapshots();
   const store = loadStore(auth.agentDir);

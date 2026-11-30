@@ -379,6 +379,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const rateLimit = retry.reason === "rate_limit";
+      const retryDelayCapMs =
+        retry.maxRetryDelayMs !== undefined &&
+        Number.isFinite(retry.maxRetryDelayMs) &&
+        retry.maxRetryDelayMs > 0
+          ? retry.maxRetryDelayMs
+          : undefined;
       const nativeRateLimit = rateLimit ? readNativeRateLimitFailure(retry.promptError) : undefined;
       if (nativeRateLimit?.kind === "account") {
         recordDecision("rejected", "non_transient");
@@ -393,7 +399,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       if (
         rateLimit &&
         (nativeRateLimit?.kind === "route" && retry.retryAfterMs !== undefined
-          ? retry.retryAfterMs > RATE_LIMIT_RETRY_MAX_DELAY_MS
+          ? retryDelayCapMs === undefined && retry.retryAfterMs > RATE_LIMIT_RETRY_MAX_DELAY_MS
           : hasLongWindowRateLimitEvidence(retry.message))
       ) {
         recordDecision("rejected", "long_window_rate_limit");
@@ -405,12 +411,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
       }
       // Bound every rate-limit wait; replay safety still controls whether the
       // caller may rotate credentials or models instead of surfacing the error.
-      const retryDelayCapMs =
-        retry.maxRetryDelayMs !== undefined &&
-        Number.isFinite(retry.maxRetryDelayMs) &&
-        retry.maxRetryDelayMs > 0
-          ? retry.maxRetryDelayMs
-          : undefined;
       if (
         rateLimit &&
         retryDelayCapMs !== undefined &&

@@ -15,7 +15,7 @@ const latestBilling = defineCodexBuildState(
   () => new WeakMap<CodexAppServerClient, number>(),
 )();
 
-export function isCodexCreditDepletion(code: string | undefined): boolean {
+function isCodexCreditDepletion(code: string | undefined): boolean {
   return (
     code === "workspace_owner_credits_depleted" || code === "workspace_member_credits_depleted"
   );

@@ -276,7 +276,21 @@ it.each([
     retry: false,
   },
   { source: "no timing", retryAt: undefined, floor: undefined, retry: false },
-])("retries a typed native route only for a short effective floor: $source", async (timing) => {
+  {
+    source: "61-second floor inside the saved 120-second cap",
+    retryAt: 61_000,
+    floor: 61_000,
+    cap: 120_000,
+    retry: true,
+  },
+  {
+    source: "61-second floor above the saved 60-second cap",
+    retryAt: 61_000,
+    floor: 61_000,
+    cap: 60_000,
+    retry: false,
+  },
+])("honors the effective native retry floor and cap: $source", async (timing) => {
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   const message = "You've hit your usage limit for this route.";
   const promptError = new Error(message);
@@ -290,6 +304,7 @@ it.each([
       promptError,
       message,
       retryAfterMs: timing.floor,
+      maxRetryDelayMs: timing.cap,
       onRetry,
     },
     timing.retry,
