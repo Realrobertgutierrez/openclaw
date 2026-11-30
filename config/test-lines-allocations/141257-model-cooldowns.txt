@@ -1,4 +1,4 @@
-# Issue #141257. Net +7119 test lines against b2299562e07; 400 are covered by
+# Issue #141257. Net +7125 test lines against b2299562e07; 400 are covered by
 # the standard budget. Keep distinct coverage for durable per-model and account
 # holds, legacy-row lifting, SQLite writer ordering, and CLI/Gateway projection.
 # Real runner and fallback tests cover retired transient failures, genuine quota,
@@ -7,4 +7,4 @@
 # and private settlement, OAuth/SecretRef custody, and independently ordered
 # credit, billing, and quota evidence. Display tests cover complete omissions,
 # sparse replies and notices, expiry, and retry evidence that outlives the saved row.
-6719
+6725

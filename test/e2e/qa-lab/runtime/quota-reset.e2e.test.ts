@@ -41,6 +41,9 @@ describe.each([
           turns,
         } = await createQuotaResetFixture(context, {
           source,
+          // A native Codex refusal reads its own complete account meters first.
+          // Exercise the host WHAM-only path with the ordinary runtime instead.
+          runtime: source === "wham" ? "openclaw" : "codex",
           expiresDuringBlock,
           scopedCooldown,
         });
@@ -146,6 +149,7 @@ describe.each([
               reason: "rate_limit",
               until: expect.any(Number),
               observedAt: expect.any(Number),
+              providerReported: true,
             });
             if (!window) {
               throw new Error("Companion failure did not persist its retry deadline");
@@ -202,6 +206,7 @@ describe.each([
             reason: "rate_limit",
             until: expect.any(Number),
             observedAt: expect.any(Number),
+            providerReported: true,
           });
           expect(
             (ordinaryCooldown?.until ?? 0) - (ordinaryCooldown?.observedAt ?? 0),
@@ -248,6 +253,7 @@ describe.each([
             reason: "rate_limit",
             until: utilityUntil,
             observedAt: utilityObservedAt,
+            providerReported: true,
           });
           provider.setPhase("restored");
           await advanceClock(ORDINARY_RATE_LIMIT_RETRY_AFTER_MS + 1);
