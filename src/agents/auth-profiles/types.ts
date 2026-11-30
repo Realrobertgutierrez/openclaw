@@ -109,7 +109,11 @@ export type AuthProfileBlockedSource = "codex_rate_limits" | "wham";
 
 /** A deadline and the newest evidence that confirms this kind of model wait. */
 type ModelCooldownWindow = { until: number; observedAt?: number };
-export type ModelThrottle = ModelCooldownWindow & { reason: "rate_limit" };
+export type ModelThrottle = ModelCooldownWindow & {
+  reason: "rate_limit";
+  /** The effective deadline came from an explicit provider reset, not a legacy cooldown. */
+  providerReported?: true;
+};
 export type ModelCooldown =
   | ModelThrottle
   | (ModelCooldownWindow & {
@@ -155,6 +159,8 @@ export type ProfileUsageStats = {
   cooldownModel?: string;
   /** Expired entries leave only a recovery hint until this model succeeds or the bounded map evicts them. */
   modelCooldowns?: Record<string, ModelCooldown>;
+  /** Account-wide provider reset; legacy rows may retain the originating model. */
+  rateLimitReset?: { at: number; model?: string };
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
   /** Counts only locally timed failures; provider timing alone bounds rate limits. */

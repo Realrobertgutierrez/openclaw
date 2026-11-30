@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   createApiKeyCredential,
@@ -198,8 +198,13 @@ const restoreMocks = Object.values(mocks).flatMap((mock) => {
     },
   ];
 });
+beforeEach(() => {
+  vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue(undefined);
+  vi.spyOn(gateway, "callGateway").mockRejectedValue(new Error("No fixture Gateway"));
+});
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const restore of restoreMocks) {
     restore();
   }
@@ -351,6 +356,8 @@ describe("modelsStatusCommand auth overview", () => {
   ] as const)(
     "reports cooldown diagnostics and recovery for %s",
     async (profileId, reason, classification) => {
+      vi.stubEnv("OPENCLAW_PROFILE", undefined);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       const until = Date.now() + 60_000;
       mocks.store.usageStats = {
         [profileId]: {

@@ -8,7 +8,7 @@ export function createApiKeyCredential(provider: string, key: string) {
 export function oauthCred(
   params: Pick<
     OAuthCredential,
-    "provider" | "access" | "refresh" | "expires" | "accountId" | "email"
+    "provider" | "access" | "refresh" | "expires" | "accountId" | "idToken" | "email"
   >,
 ): OAuthCredential {
   return { type: "oauth", ...params };
@@ -31,7 +31,7 @@ export function createAuthProfileUsageStore(
         access: "codex-access-token",
         refresh: "codex-refresh-token",
         expires: 4_102_444_800_000,
-        accountId: "acct_test_123",
+        ...whamTestCredentialIdentity(),
       }),
       "openrouter:default": createApiKeyCredential("openrouter", "sk-or-test"),
       "kilocode:default": createApiKeyCredential("kilocode", "sk-kc-test"),
@@ -50,6 +50,17 @@ export function oidcIdentity(claims: Record<string, unknown> = {}) {
     .update(`${identity.iss}\0${identity.aud}\0${identity.sub}`)
     .digest("hex");
   return { issuer, clientId, accountId, idToken: `e30.${payload}.verified-by-provider` };
+}
+
+export const whamTestIdentity = { account_id: "acct_test_123", user_id: "user-a" };
+
+export function whamTestCredentialIdentity() {
+  return {
+    accountId: whamTestIdentity.account_id,
+    idToken: oidcIdentity({
+      "https://api.openai.com/auth": { chatgpt_user_id: whamTestIdentity.user_id },
+    }).idToken,
+  };
 }
 
 export function createOAuthRefreshCredential(

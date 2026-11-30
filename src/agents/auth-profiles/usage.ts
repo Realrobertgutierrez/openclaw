@@ -4,18 +4,18 @@
  * subscription OAuth profiles, and exposes display helpers for unavailable profiles.
  */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import {
-  isFutureDateTimestampMs,
-  positiveSecondsToSafeMilliseconds,
-  resolveExpiresAtMsFromEpochSeconds,
-} from "@openclaw/normalization-core/number-coercion";
-import { z } from "zod";
+import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
 import { sqlitePrimaryResultCode } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  decodeOpenAICodexJwtPayload,
+  resolveOpenAICodexAuthIdentity,
+} from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { hasNativeBillingSettlement, readNativeRateLimitFailure } from "../harness/errors.js";
@@ -42,7 +42,6 @@ import type {
   OAuthCredential,
   ProfileUsageStats,
 } from "./types.js";
-import { resolveUsageWindowUntil } from "./usage-failure-state.js";
 import { runAuthProfileUsage } from "./usage-lifecycle.js";
 import { updateOwnedAuthProfileUsage } from "./usage-quota.js";
 import {
@@ -57,6 +56,11 @@ import {
   isRetiredLocalCooldownReason,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
+import {
+  classifyWhamUsage,
+  WHAM_PROBE_FAILURE_COOLDOWN_MS,
+  whamUsageSchema,
+} from "./usage-wham.js";
 import { withAuthProfileUsage } from "./usage-write.js";
 
 const authProfileUsageLog = createSubsystemLogger("agent/embedded");
@@ -88,45 +92,12 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 
 const WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const WHAM_TIMEOUT_MS = 3_000;
-const WHAM_BURST_COOLDOWN_MS = 15_000;
-const WHAM_PROBE_FAILURE_COOLDOWN_MS = 30_000;
 const WHAM_HTTP_ERROR_COOLDOWN_MS = 5 * 60 * 1000;
 const WHAM_TOKEN_EXPIRED_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 const WHAM_DEAD_ACCOUNT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 type WhamReprobeResult = { requiresAuthPreparation: true } | undefined;
 
 const whamReprobesInFlight = new Map<string, Promise<WhamReprobeResult>>();
-
-const whamUsageWindowSchema = z.object({
-  used_percent: z.number().optional(),
-  reset_at: z.number().optional(),
-  reset_after_seconds: z.number().optional(),
-});
-type WhamUsageWindow = z.infer<typeof whamUsageWindowSchema>;
-const whamRateLimitSchema = z.object({
-  limit_reached: z.boolean().optional(),
-  primary_window: whamUsageWindowSchema.nullish(),
-  secondary_window: whamUsageWindowSchema.nullish(),
-});
-const whamUsageSchema = z.object({
-  rate_limit: whamRateLimitSchema,
-  additional_rate_limits: z
-    .array(z.object({ rate_limit: whamRateLimitSchema.nullish() }))
-    .nullish(),
-  spend_control: z.object({ reached: z.boolean() }).nullish(),
-  rate_limit_reached_type: z
-    .object({
-      type: z.enum([
-        "rate_limit_reached",
-        "workspace_owner_credits_depleted",
-        "workspace_member_credits_depleted",
-        "workspace_owner_usage_limit_reached",
-        "workspace_member_usage_limit_reached",
-        "unknown",
-      ]),
-    })
-    .nullish(),
-});
 
 function isWhamOAuthProfile(
   profile: AuthProfileCredential | undefined,
@@ -158,23 +129,6 @@ function shouldProbeWhamForFailure(
       reason === "unclassified" ||
       reason === "unknown")
   );
-}
-
-function resolveWhamResetMs(window: WhamUsageWindow, now: number): number | null {
-  if (window.reset_after_seconds !== undefined && window.reset_after_seconds > 0) {
-    return positiveSecondsToSafeMilliseconds(window.reset_after_seconds) ?? null;
-  }
-  if (window.reset_at !== undefined && window.reset_at > 0) {
-    const resetAtMs = resolveExpiresAtMsFromEpochSeconds(window.reset_at);
-    return resetAtMs === undefined ? null : Math.max(0, resetAtMs - now);
-  }
-  return null;
-}
-
-function isWhamWindowExhausted(
-  window: WhamUsageWindow | null | undefined,
-): window is WhamUsageWindow {
-  return window?.used_percent !== undefined && window.used_percent >= 100;
 }
 
 async function probeWhamForCooldown(
@@ -232,58 +186,30 @@ async function probeWhamForCooldown(
     const parsed = whamUsageSchema.safeParse(
       await readProviderJsonResponse<unknown>(res, "WHAM usage check"),
     );
-    const failedProbe = { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
-    if (!parsed.success || parsed.data.spend_control?.reached) {
-      return failedProbe;
+    if (!parsed.success) {
+      return { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
     }
-    const limits = [
-      parsed.data.rate_limit,
-      ...(parsed.data.additional_rate_limits ?? []).flatMap(({ rate_limit }) =>
-        rate_limit ? [rate_limit] : [],
-      ),
-    ];
-    const now = Date.now();
-    let supplementalResetMs = 0;
-    for (const [index, limit] of limits.entries()) {
-      const windows = [limit.primary_window, limit.secondary_window].filter(isWhamWindowExhausted);
-      if (limit.limit_reached === false && windows.length === 0) {
-        continue;
+    const usage = parsed.data;
+    if (usage.account_id != null || usage.user_id != null) {
+      // Codex's external-token login uses the bearer as its ID token when none is saved.
+      const identity = asNonArrayRecord(
+        decodeOpenAICodexJwtPayload(profile.idToken ?? profile.access)?.[
+          "https://api.openai.com/auth"
+        ],
+      );
+      const accountId = profile.accountId ?? resolveOpenAICodexAuthIdentity(profile).accountId;
+      if (
+        (usage.account_id != null && usage.account_id !== accountId) ||
+        (usage.user_id != null && usage.user_id !== (identity.chatgpt_user_id ?? identity.user_id))
+      ) {
+        return { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
       }
-      // Older personal usage responses identify the reached limit without a percentage.
-      if (windows.length === 0 && limit.primary_window && !limit.secondary_window) {
-        windows.push(limit.primary_window);
-      }
-      if (windows.length === 0) {
-        return failedProbe;
-      }
-      let resetMs = 0;
-      for (const window of windows) {
-        const remainingMs = resolveWhamResetMs(window, now);
-        if (remainingMs === null || remainingMs <= 0) {
-          return failedProbe;
-        }
-        resetMs = Math.max(resetMs, remainingMs);
-      }
-      // An ordinary reset is authoritative; a feature meter cannot lengthen it.
-      if (index === 0) {
-        return {
-          cooldownMs: WHAM_BURST_COOLDOWN_MS,
-          blockedUntil: resolveUsageWindowUntil(now, resetMs),
-        };
-      }
-      supplementalResetMs = Math.max(supplementalResetMs, resetMs);
     }
-    if (supplementalResetMs > 0) {
-      return {
-        cooldownMs: WHAM_BURST_COOLDOWN_MS,
-        blockedUntil: resolveUsageWindowUntil(now, supplementalResetMs),
-        additionalOnly: true,
-      };
-    }
-    const reachedType = parsed.data.rate_limit_reached_type?.type;
-    return reachedType && reachedType !== "unknown"
-      ? failedProbe
-      : { available: true, cooldownMs: WHAM_BURST_COOLDOWN_MS };
+    const result = classifyWhamUsage(usage, Date.now());
+    // An unscoped usage snapshot can describe exhaustion, but cannot release a saved block.
+    return result.available && (!usage.account_id || !usage.user_id)
+      ? { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS }
+      : result;
   } catch {
     return { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
   }

@@ -51,7 +51,7 @@ import {
 } from "./oauth-native-provider.test-support.js";
 import { isOAuthRefreshFence, isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { resolveApiKeyForProfile } from "./oauth.js";
-import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.js";
+import { inspectSharedAuthStoreOwnership } from "./path-resolve.native.js";
 import { withPersonalAuthProfileStore } from "./personal-store.js";
 import { writeAuthProfileJsonCell } from "./sqlite-json-write.js";
 import { inspectAuthProfileJsonCell } from "./sqlite-json.js";
@@ -199,9 +199,7 @@ it("settles verified Codex rotation in personal SQLite despite legacy shared aut
   owner,
   credential,
 }) => {
-  expect(
-    (await resolveSharedAuthStoreOwnershipAsync(captureOpenClawStateWorkerContext())).location,
-  ).toBe("legacy-main");
+  expect(inspectSharedAuthStoreOwnership().location).toBe("legacy-main");
   const original = { ...credential, provider: "openai" };
   const rotated = {
     ...original,

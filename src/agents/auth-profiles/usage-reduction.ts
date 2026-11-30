@@ -29,6 +29,10 @@ import {
 
 export type WhamCooldownProbeResult = {
   available?: true;
+  /** Ordinary capacity can recover other model-scoped blocks while this model is restricted. */
+  exceptModel?: string;
+  /** Purchased capacity is not a new measurement of the native account window. */
+  creditsCovered?: true;
   cooldownMs: number;
   cooldownClassification?: AuthProfileCooldownClassification;
   blockedUntil?: number;
@@ -105,6 +109,8 @@ export function reduceWhamReprobe(
   const window = readWhamModelBlock(stats, target, startedAt);
   if (
     result.additionalOnly ||
+    result.exceptModel === target ||
+    (!result.available && !result.blockedUntil) ||
     !window ||
     Math.max(window.observedAt ?? 0, readModelSuccessAt(stats, target)) > observedAt
   ) {
@@ -131,8 +137,13 @@ function isWhamAccountResultApplicable(
 ): boolean {
   // Supplemental-only results can renew an existing account hold, not create one.
   return (
-    !result.additionalOnly ||
-    (stats !== undefined && isBlockedWindowActiveForModel(stats, now, null))
+    !result.exceptModel &&
+    (!result.additionalOnly ||
+      (stats !== undefined && isBlockedWindowActiveForModel(stats, now, null))) &&
+    (!result.creditsCovered ||
+      (stats?.blockedSource !== "codex_rate_limits" &&
+        stats !== undefined &&
+        hasWhamAccountBlock(stats, now)))
   );
 }
 
@@ -233,6 +244,7 @@ export function isSameWhamCredential(
     current?.type === "oauth" &&
     normalizeProviderId(expected.provider) === normalizeProviderId(current.provider) &&
     expected.access === current.access &&
+    expected.idToken === current.idToken &&
     expected.accountId === current.accountId
   );
 }
@@ -288,7 +300,12 @@ function applyWhamCooldownResult(params: {
       ...params.computed,
       lastProbeAt,
       ...(params.computed.cooldownReason === "rate_limit"
-        ? { cooldownUntil: undefined, cooldownReason: undefined, cooldownModel: undefined }
+        ? {
+            cooldownUntil: undefined,
+            cooldownReason: undefined,
+            cooldownModel: undefined,
+            rateLimitReset: undefined,
+          }
         : {}),
     };
   }
@@ -321,6 +338,7 @@ function applyWhamCooldownResult(params: {
       : params.computed.cooldownReason,
     cooldownClassification,
     cooldownModel: cooldownClassification ? undefined : params.computed.cooldownModel,
+    rateLimitReset: undefined,
   };
 }
 
@@ -365,6 +383,7 @@ function reconcileAccountQuota(
           cooldownReason: undefined,
           cooldownClassification: undefined,
           cooldownModel: undefined,
+          rateLimitReset: undefined,
         }
       : {}),
   };
@@ -479,7 +498,12 @@ export function reduceAuthProfileQuota(params: {
     blockedModel: undefined,
     blockedScope: undefined,
     ...(existing.cooldownReason === "rate_limit"
-      ? { cooldownUntil: undefined, cooldownReason: undefined, cooldownModel: undefined }
+      ? {
+          cooldownUntil: undefined,
+          cooldownReason: undefined,
+          cooldownModel: undefined,
+          rateLimitReset: undefined,
+        }
       : {}),
     lastFailureAt: now,
   };

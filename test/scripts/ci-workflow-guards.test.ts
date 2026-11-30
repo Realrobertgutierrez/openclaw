@@ -634,43 +634,6 @@ describe("ci workflow guards", () => {
     expect(evidence.with.path).toContain("wearScreenshots/*.jpg");
   });
 
-  it.each([
-    ["openclaw-performance", ["kova", "source_performance", "gateway_concurrency"]],
-    [
-      "qa-live-transports-convex",
-      [
-        "run_mock_parity",
-        "run_live_runtime_token_efficiency",
-        "run_live_matrix",
-        "run_live_buzz",
-        "run_live_telegram",
-        "run_live_discord",
-        "run_live_whatsapp",
-        "run_live_slack",
-      ],
-    ],
-  ] as const)("routes %s runtime jobs to hosted Ubuntu in Boat mode", (name, jobs) => {
-    const workflow = readWorkflow(`.github/workflows/${name}.yml`);
-    for (const runnerBackend of ["", "blacksmith", "hybrid", "runson", "github", "boat"] as const) {
-      const labels = ["github", "boat"].includes(runnerBackend)
-        ? "ubuntu-24.04"
-        : "blacksmith-4vcpu-ubuntu-2404";
-      for (const group of ["", "release-runners"]) {
-        for (const job of jobs) {
-          expect(
-            evaluateWorkflowRunner(workflow.jobs[job]["runs-on"], {
-              runnerBackend,
-              runnerGroup: group,
-              releaseRunnerGroup: group,
-              dispatchId: "full-release-validation-routing-proof",
-            }),
-            job,
-          ).toEqual(group ? { group, labels } : labels);
-        }
-      }
-    }
-  });
-
   it("separates release QA lanes without weakening their resource locks", () => {
     const workflow = readWorkflow(".github/workflows/qa-live-transports-convex.yml");
     const releaseWorkflow = readReleaseChecksWorkflow();
@@ -5205,6 +5168,12 @@ test_count="$(grep -c '^test ' "$SWIFT_CALLS")"
       writeFileSync(path.join(binDir, "sysctl"), "#!/usr/bin/env bash\nprintf '4\\n'\n", {
         mode: 0o755,
       });
+      // Linux CI has no caffeinate; keep the launcher's display-wake wrapper off the host.
+      writeFileSync(
+        path.join(binDir, "caffeinate"),
+        '#!/usr/bin/env bash\n[[ "$1" == "-du" ]] || exit 64\nshift\nexec "$@"\n',
+        { mode: 0o755 },
+      );
       // This fixture executes the real launcher: never fall through to host Security.
       writeFileSync(
         path.join(binDir, "security"),

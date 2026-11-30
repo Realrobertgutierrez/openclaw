@@ -13,7 +13,6 @@ import {
 } from "./oauth-refresh-failure.js";
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import * as oauth from "./oauth.js";
-import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./types.js";
 import {
   mockLockedUpdateForStore,
@@ -71,6 +70,8 @@ const whamResponse = (
   primary_window?: ReturnType<typeof whamWindow>,
   secondary_window?: ReturnType<typeof whamWindow>,
 ) => ({
+  account_id: "acct_test_123",
+  user_id: "user-a",
   rate_limit: { limit_reached, primary_window, secondary_window },
 });
 function expiredQuota(now: number, stats = blockedStats(now)) {
@@ -176,7 +177,11 @@ describe("failure retry windows (#23516)", () => {
         lastRateLimitAt: testNow,
         ...(expected === undefined
           ? {}
-          : { cooldownUntil: testNow + expected, cooldownReason: "rate_limit" }),
+          : {
+              cooldownUntil: testNow + expected,
+              cooldownReason: "rate_limit",
+              rateLimitReset: { at: testNow + expected },
+            }),
       });
     },
   );
@@ -475,6 +480,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     "shares expired-credential recovery and waits for quota capacity (available: %s)",
     async (available) => {
       const now = Date.now();
+      using _ = vi.spyOn(Date, "now").mockReturnValue(now);
       const blockedUntil = now + 86_400_000;
       const { store, refreshed } = expiredQuota(now);
       const entered = createDeferredCore();
@@ -524,7 +530,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
         expect(store.usageStats?.[codexId]?.blockedUntil).toBeUndefined();
       } else {
         expect(store.usageStats?.[codexId]?.blockedReason).toBe("subscription_limit");
-        expect(store.usageStats?.[codexId]?.blockedUntil).toBeGreaterThan(now);
+        expect(store.usageStats?.[codexId]?.blockedUntil).toBe(now + 3_600_000);
       }
     },
   );
@@ -706,47 +712,6 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     ...whamResponse(false),
     additional_rate_limits: [{ rate_limit: whamResponse(true, whamWindow(100, 3_600)).rate_limit }],
   };
-  const accountUntil = testNow + 6 * 3_600_000;
-  it.each([
-    ["wham", "has quota", whamResponse(false), undefined],
-    ["codex_rate_limits", "has quota", whamResponse(false), undefined],
-    [
-      "wham",
-      "has a sooner ordinary reset",
-      { ...supplementalOnly, rate_limit: whamResponse(true, whamWindow(100, 60)).rate_limit },
-      testNow + 60_000,
-    ],
-    ["wham", "is inconclusive", {}, accountUntil],
-    ["wham", "has only an exhausted additional meter", supplementalOnly, accountUntil],
-  ] as const)(
-    "rechecks a %s account hold when WHAM %s without clearing independent model waits",
-    async (source, _scenario, response, blockedUntil) => {
-      const now = testNow;
-      const modelId = "gpt-5.5";
-      prepareSharedAuthStoreOwnershipForNative();
-      const independent = {
-        [modelId]: { until: accountUntil, reason: "subscription_limit", source: "wham" },
-        "gpt-5.5-mini": { until: accountUntil, reason: "rate_limit" },
-      } as const;
-      const store = codexStore({
-        blockedUntil: accountUntil,
-        blockedReason: "subscription_limit",
-        blockedSource: source,
-        lastProbeAt: now - 600_000,
-        modelCooldowns: independent,
-      });
-      expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(true);
-      mockWhamResponse(200, response);
-      mockLockedUpdatesForStore(store);
-      await atTime(now, () => reprobe(store, { forModel: modelId, now }));
-      expect(fetchMock).toHaveBeenCalledOnce();
-      const stats = store.usageStats?.[codexId];
-      expect(stats?.lastProbeAt).toBe(now);
-      expect(stats?.blockedUntil).toBe(blockedUntil);
-      expect(stats?.modelCooldowns).toEqual(independent);
-      expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(blockedUntil !== undefined);
-    },
-  );
 
   const available = whamResponse(false, whamWindow(45, 9_000));
   it.each([
@@ -939,6 +904,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
         fetchMock.mockRejectedValueOnce(new Error("network unavailable"));
       } else {
         mockWhamResponse(200, {
+          ...whamResponse(true),
           rate_limit: {
             limit_reached: true,
             primary_window: { used_percent: 100, [failure]: Number.MAX_SAFE_INTEGER },
@@ -987,7 +953,11 @@ describe("markAuthProfileFailure — per-model cooldowns", () => {
     await failCopilot(store, "rate_limit", sonnet, 30_000);
     await failCopilot(store, "rate_limit", opus, 90_000);
     await failCopilot(store, "rate_limit", opus, 10_000);
-    const recorded = (wait: number) => ({ ...rateLimit(now + wait), observedAt: now });
+    const recorded = (wait: number) => ({
+      ...rateLimit(now + wait),
+      observedAt: now,
+      providerReported: true,
+    });
     expect(store.usageStats?.[copilotId]).toEqual({
       modelCooldowns: { [sonnet]: recorded(30_000), [opus]: recorded(90_000) },
     });

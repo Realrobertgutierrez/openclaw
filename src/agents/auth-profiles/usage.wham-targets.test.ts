@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createAuthProfileUsageStore } from "./credential-fixtures.test-support.js";
+import {
+  createAuthProfileUsageStore,
+  whamTestIdentity,
+} from "./credential-fixtures.test-support.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import { coerceProfileUsageStats } from "./profile-usage-stats.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./types.js";
@@ -28,6 +31,7 @@ const whamWindow = (used_percent: number, reset_after_seconds: number) => ({
   reset_after_seconds,
 });
 const whamResponse = (limit_reached: boolean, primary_window?: ReturnType<typeof whamWindow>) => ({
+  ...whamTestIdentity,
   rate_limit: { limit_reached, primary_window },
 });
 function mockWhamResponse(status: number, body: unknown) {
@@ -41,7 +45,7 @@ async function atTime(time: number, run: () => Promise<void>) {
     clock.mockRestore();
   }
 }
-async function reprobe(store: AuthProfileStore, options: { forModel: string; now: number }) {
+async function reprobe(store: AuthProfileStore, options: { forModel?: string; now?: number } = {}) {
   await maybeReprobeWhamBlockedProfiles({
     store,
     profileIds: [codexId],
@@ -64,6 +68,7 @@ function mockCommittedStore(initial: AuthProfileStore) {
   return () => structuredClone(committed);
 }
 beforeEach(() => {
+  prepareSharedAuthStoreOwnershipForNative();
   fetchMock.mockReset();
   storeMocks.resolvePersistedAuthProfileOwnerAgentDirAsync.mockImplementation(
     async ({ agentDir }) => agentDir,
@@ -74,6 +79,120 @@ afterEach(() => {
   testing.resetWhamReprobeStateForTest();
   vi.unstubAllGlobals();
 });
+
+it.each([
+  ["acct_test_123", "user-a", true],
+  ["other-account", "user-a", false],
+  ["acct_test_123", "other-user", false],
+  [undefined, "user-a", false],
+  ["acct_test_123", undefined, false],
+  [undefined, undefined, false],
+] as const)(
+  "reconciles credits for account %s and user %s",
+  async (account_id, user_id, clears) => {
+    const now = Date.now();
+    const store = codexStore(blockedStats(now));
+    mockCommittedStore(store);
+    mockWhamResponse(200, {
+      ...whamResponse(true, whamWindow(100, 3_600)),
+      credits: { has_credits: true },
+      account_id,
+      user_id,
+    });
+
+    await reprobe(store);
+    expect(store.usageStats?.[codexId]?.blockedUntil).toBe(clears ? undefined : now + 86_400_000);
+  },
+);
+
+it.each(["model-a", "model-b"])(
+  "respects a model-a upsell on the probed %s without clearing a sibling",
+  async (model) => {
+    const now = testNow;
+    const scoped = {
+      until: now + 86_400_000,
+      reason: "subscription_limit",
+      source: "wham",
+    } as const;
+    const store = codexStore({ modelCooldowns: { [model]: scoped, "model-c": scoped } });
+    mockCommittedStore(store);
+    mockWhamResponse(200, {
+      ...whamResponse(true, whamWindow(100, 3_600)),
+      credits: { has_credits: true },
+      rate_limit_upsell: { blocked_model_slug: "model-a" },
+    });
+    await atTime(now, () => reprobe(store, { forModel: model, now }));
+    expect(isProfileInCooldown(store, codexId, now, model)).toBe(model === "model-a");
+    expect(isProfileInCooldown(store, codexId, now, "model-c")).toBe(true);
+  },
+);
+
+it("re-arms only the stale model quota from the latest WHAM snapshot", async () => {
+  const now = testNow;
+  prepareSharedAuthStoreOwnershipForNative();
+  const scoped = {
+    until: now + 6 * 86_400_000,
+    reason: "subscription_limit",
+    source: "wham",
+  } as const;
+  const store = codexStore({ modelCooldowns: { "gpt-5.5": scoped, sibling: scoped } });
+  mockWhamResponse(200, whamResponse(true, whamWindow(100, 3_600)));
+  mockCommittedStore(store);
+  await atTime(now, () => reprobe(store, { forModel: "gpt-5.5", now }));
+  expect(store.usageStats?.[codexId]?.modelCooldowns?.["gpt-5.5"]?.until).toBe(now + 3_600_000);
+  expect(store.usageStats?.[codexId]?.modelCooldowns?.sibling).toEqual(scoped);
+});
+
+const supplementalOnly = {
+  ...whamResponse(false),
+  additional_rate_limits: [{ rate_limit: whamResponse(true, whamWindow(100, 3_600)).rate_limit }],
+};
+it.each([
+  ["wham", "has quota", whamResponse(false), undefined],
+  ["codex_rate_limits", "has quota", whamResponse(false), undefined],
+  [
+    "codex_rate_limits",
+    "has credits but no measured recovery",
+    { ...whamResponse(true, whamWindow(100, 3_600)), credits: { has_credits: true } },
+    accountUntil,
+  ],
+  [
+    "wham",
+    "has a sooner ordinary reset",
+    { ...supplementalOnly, rate_limit: whamResponse(true, whamWindow(100, 60)).rate_limit },
+    testNow + 60_000,
+  ],
+  ["wham", "is inconclusive", {}, accountUntil],
+  ["wham", "has only an exhausted additional meter", supplementalOnly, accountUntil],
+] as const)(
+  "rechecks a %s account hold when WHAM %s without clearing independent model waits",
+  async (source, _scenario, response, blockedUntil) => {
+    const now = testNow;
+    const modelId = "gpt-5.5";
+    prepareSharedAuthStoreOwnershipForNative();
+    const independent = {
+      [modelId]: { until: accountUntil, reason: "subscription_limit", source: "wham" },
+      "gpt-5.5-mini": { until: accountUntil, reason: "rate_limit" },
+    } as const;
+    const store = codexStore({
+      blockedUntil: accountUntil,
+      blockedReason: "subscription_limit",
+      blockedSource: source,
+      lastProbeAt: now - 600_000,
+      modelCooldowns: independent,
+    });
+    expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(true);
+    mockWhamResponse(200, response);
+    mockCommittedStore(store);
+    await atTime(now, () => reprobe(store, { forModel: modelId, now }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const stats = store.usageStats?.[codexId];
+    expect(stats?.lastProbeAt).toBe(now);
+    expect(stats?.blockedUntil).toBe(blockedUntil);
+    expect(stats?.modelCooldowns).toEqual(independent);
+    expect(isProfileInCooldown(store, codexId, now, "healthy")).toBe(blockedUntil !== undefined);
+  },
+);
 
 it.each([true, false])(
   "rechecks legacy model quota without clearing its throttle (WHAM: %s)",

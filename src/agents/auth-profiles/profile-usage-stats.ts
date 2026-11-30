@@ -94,6 +94,18 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       ? cooldownClassification
       : undefined,
   );
+  if (cooldownReason === "rate_limit" && isRecord(raw.rateLimitReset)) {
+    const at = asDateTimestampMs(raw.rateLimitReset.at);
+    const model = normalizeOptionalString(raw.rateLimitReset.model);
+    if (
+      at !== undefined &&
+      at > 0 &&
+      at === stats.cooldownUntil &&
+      (raw.rateLimitReset.model === undefined || model)
+    ) {
+      setStat("rateLimitReset", { at, model });
+    }
+  }
   setStat("disabledUntil", asFiniteNumber(raw.disabledUntil));
   setStat("disabledReason", normalizeEnumValue(raw.disabledReason, AUTH_PROFILE_FAILURE_REASONS));
   setStat("errorCount", asFiniteNumber(raw.errorCount));
@@ -149,7 +161,11 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
     const observedAt = asDateTimestampMs(value.observedAt);
     const window = { until, ...(observedAt === undefined ? {} : { observedAt }) };
     if (value.reason === "rate_limit") {
-      entries.set(id, { ...window, reason: value.reason });
+      entries.set(id, {
+        ...window,
+        reason: value.reason,
+        ...(value.providerReported === true ? { providerReported: true } : {}),
+      });
     } else if (value.reason === "subscription_limit") {
       const source = normalizeEnumValue(value.source, AUTH_BLOCKED_SOURCES);
       const lastProbeAt = asDateTimestampMs(value.lastProbeAt);
@@ -167,6 +183,7 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
                 reason: "rate_limit",
                 until: throttleUntil,
                 observedAt: throttleObservedAt,
+                ...(throttle.providerReported === true ? { providerReported: true } : {}),
               },
             }
           : {}),
@@ -178,10 +195,19 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
   if (stats.cooldownReason === "rate_limit" && cooldownModel) {
     const until = asDateTimestampMs(stats.cooldownUntil);
     if (until !== undefined && until > 0 && !entries.has(cooldownModel)) {
-      entries.set(cooldownModel, { until, reason: "rate_limit" });
+      const providerReported =
+        stats.rateLimitReset?.at === until &&
+        (!stats.rateLimitReset.model ||
+          modelCooldownKey(stats.rateLimitReset.model) === cooldownModel);
+      entries.set(cooldownModel, {
+        until,
+        reason: "rate_limit",
+        ...(providerReported ? { providerReported: true } : {}),
+      });
     }
     delete stats.cooldownUntil;
     delete stats.cooldownReason;
+    delete stats.rateLimitReset;
   }
   const blockedModel =
     stats.blockedScope === "model" && stats.blockedModel && modelCooldownKey(stats.blockedModel);
@@ -215,10 +241,9 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
 }
 
 /**
- * Releases state written by the retired local rate-limit backoff. Only that writer
- * persisted `failureCounts.rate_limit`, so its rate-limit window has no provider
- * basis; the next provider-timed failure records a fresh one. The count survives
- * only as the session-recovery fact it also served.
+ * Releases unproven windows written by the retired local rate-limit backoff.
+ * A later provider response may have superseded that backoff without removing
+ * its old counter. Otherwise only the session-recovery timestamp survives.
  */
 function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unknown): void {
   const legacyCount = isRecord(rawCounts) ? asFiniteNumber(rawCounts.rate_limit) : undefined;
@@ -226,10 +251,11 @@ function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unk
     return;
   }
   stats.lastRateLimitAt ??= stats.lastFailureAt ?? 0;
-  if (stats.cooldownReason === "rate_limit") {
+  if (stats.cooldownReason === "rate_limit" && !stats.rateLimitReset) {
     delete stats.cooldownUntil;
     delete stats.cooldownReason;
     delete stats.cooldownClassification;
+    delete stats.cooldownModel;
     delete stats.errorCount;
   }
 }

@@ -73,6 +73,8 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "SessionEntryChangedDuringReadError",
   "SessionTranscriptReadFenceError",
   "SqliteWorkerError",
+  "SqliteSessionMutationConflictError",
+  "SessionEntryLifecycleUpsertConflictError",
   "SessionCapabilityMetadataChangedError",
   "SessionDeliveryGenerationUnavailableError",
   "SessionDeliveryGenerationRevokedError",
@@ -485,13 +487,7 @@ function resolveFailoverClassificationFromErrorInternal(
     return classification;
   }
 
-  if (isTimeoutError(err)) {
-    return {
-      kind: "reason",
-      reason: "timeout",
-    };
-  }
-  return null;
+  return isTimeoutError(err) ? { kind: "reason", reason: "timeout" } : null;
 }
 
 export function resolveFailoverClassificationFromError(
@@ -657,6 +653,7 @@ export function coerceToFailoverError(
           status,
           code: err.code,
           userMessage: err.userMessage,
+          providerAuthoredUserMessage: err.providerAuthoredUserMessage,
           rawError:
             err.rawError ??
             (context?.rateLimitRetriesExhausted !== undefined ? message : undefined),

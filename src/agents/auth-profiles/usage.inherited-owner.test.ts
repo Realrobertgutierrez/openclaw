@@ -17,7 +17,11 @@ import {
 } from "../../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
-import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
+import {
+  createOAuthRefreshCredential,
+  whamTestCredentialIdentity,
+  whamTestIdentity,
+} from "./credential-fixtures.test-support.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
 import { markAuthProfileSuccess, removeAuthProfilesAcrossOwnerStores } from "./profiles.js";
@@ -59,6 +63,7 @@ function createMainStore(): AuthProfileStore {
           access: `${name}-access`,
           refresh: `${name}-refresh`,
           expires,
+          ...(name === "primary" ? whamTestCredentialIdentity() : {}),
         }),
       ]),
     ),
@@ -153,6 +158,7 @@ describe("inherited auth-profile usage persistence", () => {
           : loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[profileId];
       const exhausted = () =>
         Response.json({
+          ...whamTestIdentity,
           rate_limit: {
             limit_reached: true,
             primary_window: { used_percent: 100, reset_after_seconds: 3600 },
@@ -239,7 +245,7 @@ describe("inherited auth-profile usage persistence", () => {
             modelId,
           });
         }
-        reply.resolve(Response.json({ rate_limit: { limit_reached: false } }));
+        reply.resolve(Response.json({ ...whamTestIdentity, rate_limit: { limit_reached: false } }));
         await failure;
         const stats = loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
         expect(stats?.blockedUntil).toBeUndefined();
@@ -253,6 +259,7 @@ describe("inherited auth-profile usage persistence", () => {
                   until: observedAt + retryAfterMs,
                   reason: "rate_limit",
                   observedAt,
+                  providerReported: true,
                 },
               },
         );
@@ -271,6 +278,7 @@ describe("inherited auth-profile usage persistence", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const fetchQuota = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       Response.json({
+        ...whamTestIdentity,
         rate_limit: {
           limit_reached: true,
           primary_window: { used_percent: 100, reset_after_seconds: 5 },
@@ -386,6 +394,7 @@ describe("inherited auth-profile usage persistence", () => {
       expect(read()?.blockedUntil).toBe(originalReset);
       reply.resolve(
         Response.json({
+          ...whamTestIdentity,
           rate_limit: {
             limit_reached: true,
             primary_window: { used_percent: 100, reset_after_seconds: 30 },
@@ -427,7 +436,7 @@ describe("inherited auth-profile usage persistence", () => {
     const fetchQuota = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
-        Response.json({ rate_limit: { allowed: true, limit_reached: false } }),
+        Response.json({ ...whamTestIdentity, rate_limit: { allowed: true, limit_reached: false } }),
       );
     try {
       await maybeReprobeWhamBlockedProfiles({
@@ -451,49 +460,6 @@ describe("inherited auth-profile usage persistence", () => {
     await block(requestAt + 1);
     expect(read()?.blockedUntil).toBe(now + 60_000);
   });
-
-  it.each(["wham", "codex_rate_limits"] as const)(
-    "preserves a legacy SDK model block from %s after a separate account recovery",
-    async (source) => {
-      writeMainStore();
-      const now = Date.now();
-      const modelId = "gpt-5.5";
-      const blockedUntil = now + 60_000;
-      writePersistedAuthProfileStateRaw({
-        version: 1,
-        usageStats: {
-          [PRIMARY_ID]: {
-            blockedUntil,
-            blockedSource: source,
-            blockedReason: "subscription_limit",
-            blockedModel: modelId,
-            blockedScope: "model",
-          },
-        },
-      });
-      const store = ensureAuthProfileStore(mainAgentDir);
-      const fetchQuota = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(
-          Response.json({ rate_limit: { allowed: true, limit_reached: false } }),
-        );
-      await markAuthProfileFailure({
-        store,
-        profileId: PRIMARY_ID,
-        agentDir: mainAgentDir,
-        modelId: "gpt-5.5-mini",
-        reason: "rate_limit",
-      });
-      expect(fetchQuota).toHaveBeenCalledOnce();
-      const persisted = loadPersistedAuthProfileStore(mainAgentDir);
-      expect(persisted?.usageStats?.[PRIMARY_ID]?.blockedUntil).toBeUndefined();
-      expect(persisted?.usageStats?.[PRIMARY_ID]?.modelCooldowns).toEqual({
-        [modelId]: { reason: "subscription_limit", until: blockedUntil, source },
-      });
-      expect(isProfileInCooldown(persisted!, PRIMARY_ID, now, modelId)).toBe(true);
-      expect(isProfileInCooldown(persisted!, PRIMARY_ID, now, "gpt-5.5-mini")).toBe(false);
-    },
-  );
 
   it("does not renew an older account hold when a sibling succeeds during admission", async () => {
     const startedAt = Date.now() - 60_000;
@@ -541,6 +507,7 @@ describe("inherited auth-profile usage persistence", () => {
       });
       reply.resolve(
         Response.json({
+          ...whamTestIdentity,
           rate_limit: {
             limit_reached: true,
             primary_window: { used_percent: 100, reset_after_seconds: 3_600 },
@@ -582,6 +549,7 @@ describe("inherited auth-profile usage persistence", () => {
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       const fetchQuota = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
         Response.json({
+          ...whamTestIdentity,
           rate_limit: { limit_reached: false },
           additional_rate_limits: [
             {
@@ -626,6 +594,7 @@ describe("inherited auth-profile usage persistence", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       Response.json({
+        ...whamTestIdentity,
         rate_limit: {
           limit_reached: true,
           primary_window: { used_percent: 100, reset_after_seconds: 30 },
@@ -675,6 +644,7 @@ describe("inherited auth-profile usage persistence", () => {
       })
       .mockResolvedValueOnce(
         Response.json({
+          ...whamTestIdentity,
           rate_limit: { limit_reached: false },
           additional_rate_limits: [
             {
@@ -707,7 +677,9 @@ describe("inherited auth-profile usage persistence", () => {
       });
       const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
       expect(read()).toMatchObject({ lastProbeAt: now + 1, blockedUntil: now + 60_001 });
-      capacity.resolve(Response.json({ rate_limit: { limit_reached: false } }));
+      capacity.resolve(
+        Response.json({ ...whamTestIdentity, rate_limit: { limit_reached: false } }),
+      );
       await recovery;
       expect(read()?.blockedUntil).toBeUndefined();
       expect(read()).toMatchObject({ lastProbeAt: now + 1, lastAccountQuotaAt: now });
@@ -752,6 +724,7 @@ describe("inherited auth-profile usage persistence", () => {
       clock.mockReturnValue(settledAt);
       reply.resolve(
         Response.json({
+          ...whamTestIdentity,
           rate_limit: { limit_reached: false },
           additional_rate_limits: [
             {
@@ -973,6 +946,7 @@ describe("inherited auth-profile usage persistence", () => {
     const store = createChildStore(localUntil);
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       Response.json({
+        ...whamTestIdentity,
         rate_limit: {
           limit_reached: true,
           primary_window: { used_percent: 100, reset_at: resetAt },

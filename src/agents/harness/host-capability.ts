@@ -71,7 +71,10 @@ import {
   resolveAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
 } from "./host-private-capabilities.js";
-import { buildHarnessHostRequester } from "./host-requester.js";
+import {
+  buildHarnessHostRequester,
+  captureHarnessToolConstructionFacts,
+} from "./host-requester.js";
 import { bindBoundedSeed } from "./host-seed.js";
 import { bindHostSkillCatalog, prepareHostSkillLibraryResources } from "./host-skills.js";
 import { cloneHostSnapshot as cloneSnapshot } from "./host-snapshot.js";
@@ -101,7 +104,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         toolNames: Object.freeze([...attempt.runtimePluginToolGrant.toolNames]),
       })
     : undefined;
-  const githubPublicationAvailable = attempt.githubPublicationAvailable;
+  const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -402,8 +405,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ...effectiveOptions,
         readDelegationConfig,
         // Availability belongs to this prepared host, not mutable plugin inputs.
-        githubPublicationAvailable,
-        sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
+        ...toolConstructionFacts,
         // Native harnesses own creation-time listings and have no embedded prompt pin.
         githubPublicationConfigurationAware: undefined,
         // One host owns selection and launch. A plugin's mutable config or exec
@@ -636,10 +638,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       if (result?.id !== request.approvalId) {
         return undefined;
       }
-      return {
-        decision: result.decision,
-        terminalReason: result.terminalReason,
-      };
+      return { decision: result.decision, terminalReason: result.terminalReason };
     },
   });
   if (params.codexAccountSettlement) {

@@ -77,7 +77,7 @@ function computeRateLimitUsageStats(params: {
       modelCooldowns: writeModelCooldown(
         existing,
         modelId,
-        { until: providerUntil, reason: "rate_limit", observedAt },
+        { until: providerUntil, reason: "rate_limit", observedAt, providerReported: true },
         now,
       ),
     };
@@ -95,10 +95,13 @@ function computeRateLimitUsageStats(params: {
   if (active && existing.cooldownReason !== "rate_limit") {
     return next;
   }
+  const activeUntil = active ? (existing.cooldownUntil ?? 0) : 0;
   return {
     ...next,
-    cooldownUntil: Math.max(active ? (existing.cooldownUntil ?? 0) : 0, providerUntil),
+    cooldownUntil: Math.max(activeUntil, providerUntil),
     cooldownReason: "rate_limit",
+    // An existing backoff can outlast this response, and the enforced scope can span models.
+    rateLimitReset: activeUntil > providerUntil ? existing.rateLimitReset : { at: providerUntil },
     cooldownClassification: undefined,
     cooldownModel: undefined,
   };
@@ -170,6 +173,9 @@ export function computeNextProfileUsageStats(params: {
   if (disabledFailureReason) {
     updatedStats.disabledReason = disabledFailureReason;
   } else {
+    if (updatedStats.cooldownUntil !== existingUntil) {
+      updatedStats.rateLimitReset = undefined;
+    }
     updatedStats.cooldownReason = params.reason;
     updatedStats.cooldownClassification = undefined;
     updatedStats.cooldownModel = undefined;
