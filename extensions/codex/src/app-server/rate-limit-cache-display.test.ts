@@ -481,6 +481,29 @@ it("does not insert an empty Reserve display row from a superseded read", () => 
   expect(saved).toEqual({ rateLimits: codex });
 });
 
+it("keeps fresh Reserve retry guidance when a complete read omits the entire row", () => {
+  const client = clientIdentity();
+  const start = Date.UTC(2026, 10, 29);
+  using now = vi.spyOn(Date, "now").mockReturnValue(start);
+  mergeCodexRateLimitsUpdate(client, {
+    rateLimits: {
+      limitId: "gpt-reserve",
+      primary: { usedPercent: 25, resetsAt: start / 1_000 + 181 },
+      secondary: { usedPercent: 100, resetsAt: start / 1_000 + 241 },
+    },
+  });
+  now.mockReturnValue(start + 1_000);
+  const codex = { limitId: "codex", primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } };
+  rememberCodexRateLimitsRead(client, { rateLimits: codex });
+  expect(readRecentCodexRateLimits(client, 60_000, "saved-account")).toEqual({ rateLimits: codex });
+  expect(
+    formatCodexUsageLimitErrorMessage({
+      codexErrorInfo: "usageLimitExceeded",
+      rateLimits: readRecentCodexRateLimits(client),
+    }),
+  ).toContain("Next reset in 4 minutes");
+});
+
 it("does not advise another Reserve reset after a complete healthy notice omits the cause", () => {
   const client = clientIdentity();
   const start = Date.UTC(2026, 10, 29);

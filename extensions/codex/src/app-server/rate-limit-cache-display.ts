@@ -250,11 +250,9 @@ export function projectCodexAccountReadDisplay(
       }
     }
   }
+  const priorReserve = priorRows?.get("gpt-reserve");
   const reserve = independentRows.get("gpt-reserve");
-  if (
-    replaceReserveDisplay ||
-    (reserve && (!keepPriorRows || reserve !== priorRows?.get("gpt-reserve")))
-  ) {
+  if (replaceReserveDisplay || (reserve && (!keepPriorRows || reserve !== priorReserve))) {
     const row =
       reserve && projectIndependentRow(reserve, reserveDisplayOrder, reserveDisplayClears);
     const next =
@@ -263,6 +261,10 @@ export function projectCodexAccountReadDisplay(
         : withoutReserveDisplay(measured);
     updatedIndependent ||= next !== measured;
     measured = next;
+  }
+  if (!reserve && priorReserve) {
+    // The saved view can omit the whole row without retiring fresh retry evidence.
+    independentRows.set("gpt-reserve", priorReserve);
   }
   const meterUpdatedAt =
     accountDisplayWindows &&
