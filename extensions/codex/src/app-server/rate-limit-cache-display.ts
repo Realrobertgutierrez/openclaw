@@ -30,6 +30,7 @@ export type CodexUsageDisplay = {
   accountAllowanceOrder?: number;
   accountDisplayDetails?: AccountDisplayDetails;
   reserveDisplayOrder?: number;
+  reserveDisplayClears?: ReadonlyMap<string, number>;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
 };
 
@@ -140,6 +141,7 @@ export function projectCodexAccountReadDisplay(
       accountDisplayDetails: previousDetails,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
       reserveDisplayOrder: current?.reserveDisplayOrder,
+      reserveDisplayClears: current?.reserveDisplayClears,
       independentDisplayRows: current?.independentDisplayRows,
     };
   }
@@ -212,9 +214,12 @@ export function projectCodexAccountReadDisplay(
   }
   const priorRows = current?.independentDisplayRows;
   const independentRows = new Map(keepPriorRows ? priorRows : undefined);
-  // Keep drop decisions across sparse reads; the independent records still
-  // feed retry guidance with its own freshness rules.
-  const reserveDisplayOrder = completeRead && !keepPriorRows ? order : current?.reserveDisplayOrder;
+  // Order Reserve omissions independently of ordinary access. Neither display
+  // omissions nor notice clears erase the retained retry measurements.
+  const priorReserveDisplayOrder = current?.reserveDisplayOrder ?? 0;
+  const replaceReserveDisplay = completeRead && order > priorReserveDisplayOrder;
+  const reserveDisplayOrder = replaceReserveDisplay ? order : priorReserveDisplayOrder;
+  const reserveDisplayClears = current?.reserveDisplayClears;
   let updatedIndependent = false;
   for (const row of replyRows) {
     const id = resolveCodexRateLimitId(row);
@@ -224,14 +229,11 @@ export function projectCodexAccountReadDisplay(
     const prior = priorRows?.get(id);
     const fields = rememberIndependentDisplayFields(prior, row, order, receivedAt);
     independentRows.set(id, fields);
+    if (id === "gpt-reserve") {
+      continue;
+    }
     if (keepPriorRows ? fields !== prior : prior !== undefined) {
-      const minimumOrder = id === "gpt-reserve" ? reserveDisplayOrder : undefined;
-      measured = mergeRateLimitUpdate(
-        measured,
-        projectIndependentRow(fields, minimumOrder),
-        id,
-        false,
-      );
+      measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
       updatedIndependent = true;
     }
   }
@@ -241,16 +243,26 @@ export function projectCodexAccountReadDisplay(
         !independentRows.has(id) &&
         Array.from(fields.values()).some((field) => field.order > order)
       ) {
-        const minimumOrder = id === "gpt-reserve" ? reserveDisplayOrder : undefined;
-        measured = mergeRateLimitUpdate(
-          measured,
-          projectIndependentRow(fields, minimumOrder),
-          id,
-          false,
-        );
+        if (id !== "gpt-reserve") {
+          measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
+        }
         independentRows.set(id, fields);
       }
     }
+  }
+  const reserve = independentRows.get("gpt-reserve");
+  if (
+    replaceReserveDisplay ||
+    (reserve && (!keepPriorRows || reserve !== priorRows?.get("gpt-reserve")))
+  ) {
+    const row =
+      reserve && projectIndependentRow(reserve, reserveDisplayOrder, reserveDisplayClears);
+    const next =
+      row && Object.keys(row).some((key) => key !== "limitId" && key !== "limitName")
+        ? mergeRateLimitUpdate(measured, row, "gpt-reserve", false)
+        : withoutReserveDisplay(measured);
+    updatedIndependent ||= next !== measured;
+    measured = next;
   }
   const meterUpdatedAt =
     accountDisplayWindows &&
@@ -275,6 +287,7 @@ export function projectCodexAccountReadDisplay(
     accountDisplayDetails,
     accountDisplayWindows,
     reserveDisplayOrder,
+    reserveDisplayClears,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
   };
 }
@@ -314,6 +327,7 @@ export function projectCodexInlineAccountDisplay(
     accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
     reserveDisplayOrder: current?.reserveDisplayOrder,
+    reserveDisplayClears: current?.reserveDisplayClears,
     independentDisplayRows: current?.independentDisplayRows,
   };
 }
@@ -330,6 +344,14 @@ export function projectNoticeDisplay(
   const independent = isAccount
     ? undefined
     : rememberIndependentDisplayFields(priorRows?.get(limitId), update, order, observedAt, true);
+  let reserveDisplayClears = current?.reserveDisplayClears;
+  if (limitId === "gpt-reserve") {
+    for (const key of LIMIT_WINDOW_KEYS) {
+      if (update[key] === null) {
+        reserveDisplayClears = new Map(reserveDisplayClears).set(key, order);
+      }
+    }
+  }
   const accountDisplayDetails = isAccount
     ? rememberAccountDisplayDetails(current?.accountDisplayDetails, update, order)
     : current?.accountDisplayDetails;
@@ -350,6 +372,7 @@ export function projectNoticeDisplay(
     accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
     reserveDisplayOrder: current?.reserveDisplayOrder,
+    reserveDisplayClears,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
   };
 }
@@ -379,12 +402,47 @@ function rememberIndependentDisplayFields(
   return next ?? current ?? new Map();
 }
 
-function projectIndependentRow(fields: IndependentDisplayFields, minimumOrder = 0): JsonObject {
+function projectIndependentRow(
+  fields: IndependentDisplayFields,
+  minimumOrder = 0,
+  clearedAt?: ReadonlyMap<string, number>,
+): JsonObject {
   return Object.fromEntries(
     Array.from(fields).flatMap(([key, field]) =>
-      field.order < minimumOrder ? [] : [[key, field.value]],
+      field.order < Math.max(minimumOrder, clearedAt?.get(key) ?? 0) ? [] : [[key, field.value]],
     ),
   );
+}
+
+function withoutReserveDisplay(value: JsonValue | undefined): JsonValue | undefined {
+  const envelope = asCodexRateLimitEnvelope(value);
+  if (!envelope) {
+    return value;
+  }
+  const primary = readObjectField(envelope, "rateLimits");
+  const keyed = readObjectField(envelope, "rateLimitsByLimitId");
+  const reserveKeys = keyed
+    ? Object.keys(keyed).filter((key) => {
+        const row = readObjectField(keyed, key);
+        return row && resolveCodexRateLimitId(row, key) === "gpt-reserve";
+      })
+    : [];
+  const reservePrimary = primary && resolveCodexRateLimitId(primary) === "gpt-reserve";
+  if (!reservePrimary && reserveKeys.length === 0) {
+    return value;
+  }
+  const display = { ...envelope };
+  if (reservePrimary) {
+    delete display.rateLimits;
+  }
+  if (reserveKeys.length > 0) {
+    const remaining = { ...keyed };
+    for (const key of reserveKeys) {
+      delete remaining[key];
+    }
+    display.rateLimitsByLimitId = remaining;
+  }
+  return display;
 }
 
 function mergeRateLimitUpdate(

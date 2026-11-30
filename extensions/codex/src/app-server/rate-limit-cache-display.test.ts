@@ -364,9 +364,13 @@ it("omits a stale exhausted Reserve meter from side-question retry guidance", ()
   });
 });
 
-it.each([false, true])(
-  "a complete account read omits older Reserve fields but keeps newer ones: %s",
-  (newerReserve) => {
+it.each([
+  { newerReserve: false, newerAllowance: false },
+  { newerReserve: true, newerAllowance: false },
+  { newerReserve: false, newerAllowance: true },
+])(
+  "orders complete Reserve omissions with newer Reserve=$newerReserve and allowance=$newerAllowance",
+  ({ newerReserve, newerAllowance }) => {
     const client = clientIdentity();
     const start = Date.UTC(2026, 10, 29);
     using now = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -385,6 +389,12 @@ it.each([false, true])(
     if (newerReserve) {
       mergeCodexRateLimitsUpdate(client, reserve(25));
     }
+    if (newerAllowance) {
+      rememberCodexRateLimitsRead(client, {
+        ordinaryUsageAllowed: true,
+        rateLimits: { limitId: "codex" },
+      });
+    }
     rememberCodexRateLimitsRead(
       client,
       {
@@ -399,6 +409,9 @@ it.each([false, true])(
     const expectViews = (primary: number) => {
       const saved = readRecentCodexRateLimits(client, 60_000, "saved-account");
       expect(saved).toHaveProperty("rateLimitsByLimitId.gpt-reserve.primary.usedPercent", primary);
+      if (newerAllowance) {
+        expect(saved).toHaveProperty("ordinaryUsageAllowed", true);
+      }
       if (newerReserve) {
         expect(saved).toHaveProperty("rateLimitsByLimitId.gpt-reserve.secondary.usedPercent", 25);
       } else {
@@ -441,6 +454,31 @@ it("keeps saved-account updates separate from retained Reserve retry evidence", 
   expect(readRecentCodexRateLimits(client, 60_000)).toMatchObject({
     rateLimits: { primary: { usedPercent: 100 } },
   });
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: { limitId: "gpt-reserve", secondary: { usedPercent: 46 } },
+  });
+  const afterRead = buildCodexAppServerUsageSnapshot(
+    readRecentCodexRateLimits(client, 60_000, "saved-account"),
+    { accountDetails: true },
+  );
+  expect(afterRead.windows.map((window) => window.usedPercent)).toEqual([46]);
+  expect(readRecentCodexRateLimits(client, 60_000)).toMatchObject({
+    rateLimits: { primary: { usedPercent: 100 }, secondary: { usedPercent: 46 } },
+  });
+});
+
+it("does not insert an empty Reserve display row from a superseded read", () => {
+  const client = clientIdentity();
+  const olderRead = captureCodexRateLimitCheckpoint();
+  const codex = { limitId: "codex", primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } };
+  rememberCodexRateLimitsRead(client, { rateLimits: codex });
+  rememberCodexRateLimitsRead(
+    client,
+    { rateLimits: { limitId: "gpt-reserve", secondary: { usedPercent: 100 } } },
+    olderRead,
+  );
+  const saved = readRecentCodexRateLimits(client, 60_000, "saved-account");
+  expect(saved).toEqual({ rateLimits: codex });
 });
 
 it("does not advise another Reserve reset after a complete healthy notice omits the cause", () => {
