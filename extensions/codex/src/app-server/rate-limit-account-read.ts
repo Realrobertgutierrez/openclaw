@@ -24,6 +24,7 @@ export async function readCodexUsageLimitAccountEvidence(
       observation?: CodexRateLimitObservation;
       billing?: CodexAccountBillingObservation;
       supersededBillingScopes?: readonly string[];
+      billingRefusalObservation: Pick<CodexAccountBillingObservation, "observedAt" | "order">;
       reserveRead?: {
         checkpoint: CodexTurnRateLimitCheckpoint;
         value: JsonValue;
@@ -38,6 +39,10 @@ export async function readCodexUsageLimitAccountEvidence(
   }
   // The backend can sample quota before the app-server's reply arrives.
   const checkpoint = captureCodexRateLimitCheckpoint();
+  const billingRefusalObservation = {
+    observedAt: checkpoint.requestedAt,
+    order: { epoch: performance.timeOrigin, sequence: checkpoint.order },
+  };
   try {
     const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
       timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs, ceilingMs),
@@ -54,6 +59,7 @@ export async function readCodexUsageLimitAccountEvidence(
     const refused = typedRefusal || (primary ?? 0) >= 100 || (secondary ?? 0) >= 100;
     return {
       observation,
+      billingRefusalObservation,
       ...acceptCodexBillingEvidence(params.client, rateLimits, checkpoint),
       reserveRead:
         recovered || refused
@@ -66,7 +72,10 @@ export async function readCodexUsageLimitAccountEvidence(
     });
     return params.signal?.aborted
       ? undefined
-      : { observation: rememberCodexRateLimitsRead(params.client, undefined, checkpoint) };
+      : {
+          observation: rememberCodexRateLimitsRead(params.client, undefined, checkpoint),
+          billingRefusalObservation,
+        };
   }
 }
 

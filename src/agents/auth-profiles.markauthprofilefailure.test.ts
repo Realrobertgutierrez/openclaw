@@ -499,6 +499,59 @@ it.each([
   },
 );
 
+it.each([
+  { scope: "premium", sequence: 3, fallback: false },
+  { scope: "extra", sequence: 3, fallback: true },
+  { scope: "premium", sequence: 1, fallback: true },
+])(
+  "fences fallback against only newer same-bucket evidence: $scope/$sequence",
+  async ({ scope, sequence, fallback }) => {
+    const auth = fixture();
+    const profile = { ...auth, profileId };
+    const now = Date.now();
+    const host = await createAgentHarnessHostCapabilitiesForTest({
+      attempt: {
+        runId: "fixture-stale-named-billing",
+        agentDir: auth.agentDir,
+        authProfileId: profileId,
+        authProfileStore: auth.store,
+      },
+      pluginId: "codex",
+      codexAccountSettlement: true,
+    });
+    const promptError = new Error("Workspace credits are depleted");
+    try {
+      const settle = resolveCodexAccountSettlement(host.capabilities, profileId);
+      assert(settle);
+      await settleBilling({
+        ...profile,
+        state: "allowed",
+        observedAt: now,
+        order: { epoch: now, sequence },
+        clearedScopes: [scope],
+      });
+      await settle({
+        promptError,
+        billingRefusalScope: "premium",
+        billingRefusalObservation: { observedAt: now, order: { epoch: now, sequence: 2 } },
+        billing: {
+          state: "allowed",
+          observedAt: now,
+          order: { epoch: now, sequence: 2 },
+          clearedScopes: ["codex"],
+        },
+      });
+    } finally {
+      host.close();
+    }
+    await markFailure({ ...profile, reason: "billing", promptError });
+    const persisted = loadStore(auth.agentDir).usageStats?.[profileId];
+    expect(persisted?.disabledReason).toBe(fallback ? "billing" : undefined);
+    expect(persisted?.disabledUntil !== undefined).toBe(fallback);
+    expect(persisted?.accountBillingUntil).toBeUndefined();
+  },
+);
+
 it.each(["allowed", "depleted"] as const)(
   "keeps later same-tick billing evidence (%s) when it commits first",
   async (state) => {

@@ -125,6 +125,7 @@ type CodexUsageLimitErrorResult = {
   promptError: Error & { readonly code?: string };
   rateLimitsForProfile?: CodexRateLimitObservation;
   accountBilling?: CodexAccountBillingObservation;
+  billingRefusalObservation?: Pick<CodexAccountBillingObservation, "observedAt" | "order">;
   supersededBillingScopes?: readonly string[];
   billingRefusalScope?: string;
   authHandoff?: CodexAppServerAuthHandoff;
@@ -287,6 +288,8 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
   const {
     rateLimitsForProfile: observation,
     accountBilling,
+    billingRefusalScope,
+    billingRefusalObservation,
     supersededBillingScopes,
     promptError,
     reserveRetry,
@@ -307,13 +310,20 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
             !hasCompleteAccountCoverage(observation),
         }
       : undefined;
-  if (params.settle && (quota || accountBilling || supersededBillingScopes)) {
+  if (
+    params.settle &&
+    (quota ||
+      accountBilling ||
+      supersededBillingScopes ||
+      (billingRefusalScope && billingRefusalObservation))
+  ) {
     try {
       await params.settle({
         quota,
         billing: accountBilling,
         supersededBillingScopes,
-        billingRefusalScope: params.failure.billingRefusalScope,
+        billingRefusalScope,
+        billingRefusalObservation,
         promptError,
         authHandoff: params.failure.authHandoff,
       });
@@ -596,6 +606,7 @@ async function refreshCodexUsageLimitError(params: {
       : undefined,
     promptError,
     accountBilling: accountRead?.billing,
+    billingRefusalObservation: accountRead?.billingRefusalObservation,
     supersededBillingScopes: accountRead?.supersededBillingScopes,
     billingRefusalScope: params.source.billingRefusalScope,
     authHandoff,

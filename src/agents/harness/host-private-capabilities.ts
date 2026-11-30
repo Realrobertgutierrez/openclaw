@@ -23,7 +23,11 @@ import type { CodexAuthHandoff } from "../auth-profiles/codex-auth-handoff.js";
 import type { CronScheduledToolProjectionRequest } from "../exec-tool-target-pinning.js";
 import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import type { AnyAgentTool } from "../tools/common.js";
-import { recordNativeBillingSettlement } from "./errors.js";
+import {
+  recordNativeBillingRefusal,
+  recordNativeBillingSettlement,
+  type NativeBillingRefusal,
+} from "./errors.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
@@ -621,6 +625,7 @@ export type CodexAccountSettlement = (evidence: {
   authHandoff?: CodexAuthHandoff;
   billing?: NativeAccountBillingEvidence & { observedAt: number };
   billingRefusalScope?: string;
+  billingRefusalObservation?: Omit<NativeBillingRefusal, "scope">;
   supersededBillingScopes?: readonly string[];
   promptError: Error;
   quota?: { blockedUntil: number | null; observedAt: number; partialAccountQuota: boolean };
@@ -651,6 +656,7 @@ export function registerCodexAccountSettlement(
     settle: async ({
       billing,
       billingRefusalScope,
+      billingRefusalObservation,
       supersededBillingScopes,
       promptError,
       quota,
@@ -669,6 +675,12 @@ export function registerCodexAccountSettlement(
       ) {
         // Do not fall back to a different writer if this one rejects or has an uncertain outcome.
         recordNativeBillingSettlement(promptError, profileId);
+      } else if (billingRefusalScope && billingRefusalObservation) {
+        recordNativeBillingRefusal(promptError, profileId, {
+          scope: billingRefusalScope,
+          observedAt: billingRefusalObservation.observedAt,
+          order: billingRefusalObservation.order,
+        });
       }
       if (!billing && !quota) {
         return;

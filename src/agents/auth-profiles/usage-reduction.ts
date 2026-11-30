@@ -4,6 +4,7 @@ import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import type { NativeBillingRefusal } from "../harness/errors.js";
 import {
   reduceNativeAccountBilling,
   type NativeAccountBillingEvidence,
@@ -388,6 +389,7 @@ export type AuthProfileFailureReduction = {
   expectedProfile: AuthProfileCredential;
   /** Billing applies to the credential used for the refusal, not its replacement. */
   requireMatchingCredential?: boolean;
+  nativeBillingRefusal?: NativeBillingRefusal;
   observedAt: number;
   reason: AuthProfileFailureReason;
   modelId?: string;
@@ -425,6 +427,19 @@ export function reduceAuthProfileFailure(
     return undefined;
   }
   const { expectedProfile, reason, modelId, retryAfterMs, whamResult } = input;
+  const refusal = input.nativeBillingRefusal;
+  if (reason === "billing" && refusal) {
+    const settled = previousStats?.accountBillingConditions?.[refusal.scope];
+    if (
+      settled &&
+      (settled.observedAt > refusal.observedAt ||
+        (settled.observedAt === refusal.observedAt &&
+          settled.order?.epoch === refusal.order.epoch &&
+          settled.order.sequence > refusal.order.sequence))
+    ) {
+      return undefined;
+    }
+  }
   const whamObservedAt = input.whamObservedAt ?? input.observedAt;
   let currentWhamResult =
     whamResult &&
