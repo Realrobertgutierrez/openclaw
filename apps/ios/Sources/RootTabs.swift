@@ -400,6 +400,7 @@ struct RootTabs: View {
                 path: path,
                 title: self.selectedSidebarDestination.title,
                 headerSidebarAction: self.sidebarHeaderAction,
+                onOpenConnection: { self.selectSettingsRoute(.gateway) },
                 onApprovalNotificationsRoute: self.openNotificationSettings)
                 .id(path)
         case .usage:
