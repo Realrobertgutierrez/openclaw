@@ -210,6 +210,35 @@ describe("provider-driven rate-limit cooldowns", () => {
     );
   });
 
+  it("enforces a partial account floor without advertising it as an exact reset", async () => {
+    const auth = fixture();
+    const observedAt = Date.now();
+    const floor = observedAt + 2 * hour;
+    const report = (blockedUntil: number, offset: number, partialAccountQuota = false) =>
+      blockUntil({
+        ...auth,
+        profileId,
+        source: "codex_rate_limits",
+        blockedUntil,
+        observedAt: observedAt + offset,
+        partialAccountQuota,
+      });
+    await report(observedAt + hour, 0);
+    await report(observedAt + hour / 2, 1, true);
+    expect(getStoredRateLimitResetAt(reload(auth.agentDir), [profileId], model)).toBe(
+      observedAt + hour,
+    );
+    await report(floor, 2, true);
+    const partial = reload(auth.agentDir);
+    expect(isProfileInCooldown(partial, profileId, floor - 1, model)).toBe(true);
+    expect(isProfileInCooldown(partial, profileId, floor, model)).toBe(false);
+    expect(getStoredRateLimitResetAt(partial, [profileId], model)).toBeUndefined();
+
+    const exact = observedAt + 90 * 60_000;
+    await report(exact, 3);
+    expect(getStoredRateLimitResetAt(reload(auth.agentDir), [profileId], model)).toBe(exact);
+  });
+
   it("retains an authoritative model quota alongside a later Retry-After", async () => {
     const auth = fixture();
     const observedAt = Date.now();

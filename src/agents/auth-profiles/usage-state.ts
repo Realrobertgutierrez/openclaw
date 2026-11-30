@@ -424,7 +424,7 @@ export function getSoonestCooldownExpiry(
   return Math.min(soonest, latestMatchingModelCooldown);
 }
 
-/** Returns the next usable deadline only when its account recorded a rate limit for this model. */
+/** Returns a provider-measured reset matching the next usable deadline, not a quota floor. */
 export function getStoredRateLimitResetAt(
   store: AuthProfileStore,
   profileIds: string[],
@@ -438,6 +438,13 @@ export function getStoredRateLimitResetAt(
   for (const id of profileIds) {
     const stats = readAuthProfileUsageStats(store, id);
     if (!stats || resolveProfileUnusableUntil(stats, model, now) !== resetAt) {
+      continue;
+    }
+    // A tied model deadline cannot establish when the account also becomes usable.
+    if (
+      stats.blockedUntil === resetAt &&
+      stats.partialAccountQuota?.floors.some((floor) => floor.until === resetAt)
+    ) {
       continue;
     }
     const scoped = readModelCooldown(stats, model);
