@@ -64,7 +64,13 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   setStat("lastUsed", asFiniteNumber(raw.lastUsed));
   setStat("blockedUntil", asFiniteNumber(raw.blockedUntil));
   setStat("lastAccountQuotaAt", asDateTimestampMs(raw.lastAccountQuotaAt));
-  setStat("lastCompleteAccountQuotaAt", asDateTimestampMs(raw.lastCompleteAccountQuotaAt));
+  if (isRecord(raw.partialAccountQuota)) {
+    const until = asDateTimestampMs(raw.partialAccountQuota.until);
+    const completeAt = asDateTimestampMs(raw.partialAccountQuota.completeAt);
+    if (until !== undefined && completeAt !== undefined) {
+      setStat("partialAccountQuota", { until, completeAt });
+    }
+  }
   const billing = coerceAccountBilling(raw);
   setStat("accountBillingUntil", billing.accountBillingUntil);
   setStat("accountBillingConditions", billing.accountBillingConditions);
@@ -192,7 +198,7 @@ function coerceModelCooldowns(raw: Record<string, unknown>, stats: ProfileUsageS
     }
     delete stats.blockedUntil;
     delete stats.lastAccountQuotaAt;
-    delete stats.lastCompleteAccountQuotaAt;
+    delete stats.partialAccountQuota;
     delete stats.blockedReason;
     delete stats.blockedSource;
     delete stats.blockedModel;

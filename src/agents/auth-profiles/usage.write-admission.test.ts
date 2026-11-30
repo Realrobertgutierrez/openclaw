@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import * as configEnvVars from "../../config/config-env-vars.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
@@ -52,6 +52,7 @@ import { saveAuthProfileStore, updateAuthProfileStoreWithLock } from "./store-ru
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 import { withAuthProfileUsage } from "./usage-write.js";
 import {
+  isProfileInCooldown,
   markAuthProfileBlockedUntil,
   settleObservedAuthProfileQuota,
   markAuthProfileFailure,
@@ -195,6 +196,105 @@ it("rejects stale public quota reports without letting JavaScript callers clear 
         expect(read()?.blockedUntil).toBe(acceptedUntil);
         expect(read()?.lastAccountQuotaAt).toBe(now + 2);
       }
+    },
+  );
+});
+
+it.each([
+  ["clear", true],
+  ["clear", false],
+  ["shorter reset", true],
+  ["shorter reset", false],
+] as const)(
+  "keeps both %s and a newer partial floor (partial settled first: %s)",
+  async (kind, partialFirst) => {
+    await withOpenClawTestState(
+      { label: "auth-quota-order", scenario: "minimal" },
+      async (state) => {
+        const agentDir = state.agentDir("main");
+        const store = createPersistedSnapshot(agentDir);
+        const now = Date.now();
+        using _ = vi.spyOn(Date, "now").mockReturnValue(now);
+        const write = (
+          blockedUntil: number | null,
+          observedAt: number,
+          partialAccountQuota = false,
+        ) =>
+          settleObservedAuthProfileQuota({
+            store: { ...store },
+            agentDir,
+            profileId,
+            source: "codex_rate_limits",
+            blockedUntil,
+            observedAt,
+            partialAccountQuota,
+          });
+        const old = now + 6 * 3_600_000;
+        const floor = now + 40_000;
+        const shorter = now + 60_000;
+        const complete = () => write(kind === "clear" ? null : shorter, now - 200);
+        const partial = () => write(floor, now - 100, true);
+        await write(old, now - 300);
+        for (const settle of partialFirst ? [partial, complete] : [complete, partial]) {
+          await settle();
+        }
+        await write(old, now - 300); // Replay of the superseded complete decision.
+        const deadline = kind === "clear" ? floor : shorter;
+        const current = loadPersistedAuthProfileStore(agentDir);
+        expect(current?.usageStats?.[profileId]).toMatchObject({
+          blockedUntil: deadline,
+          lastAccountQuotaAt: now - 100,
+        });
+        assert(current);
+        expect(isProfileInCooldown(current, profileId, deadline - 1, "sibling")).toBe(true);
+        expect(isProfileInCooldown(current, profileId, deadline, "sibling")).toBe(false);
+      },
+    );
+  },
+);
+
+it("commits a delayed WHAM clear without dropping the newer Codex lower bound", async () => {
+  await withOpenClawTestState(
+    { label: "auth-wham-quota-order", scenario: "minimal" },
+    async (state) => {
+      const agentDir = state.agentDir("main");
+      const now = Date.now();
+      using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const codexId = "openai:wham-order";
+      const original = now + 6 * 3_600_000;
+      const floor = now + 40_000;
+      const store: AuthProfileStore = {
+        version: 1,
+        profiles: { [codexId]: createOAuthRefreshCredential({ expires: now + 3_600_000 }) },
+      };
+      saveAuthProfileStore(store, agentDir, saveOptions);
+      const target = { store, agentDir, profileId: codexId };
+      await settleObservedAuthProfileQuota({
+        ...target,
+        blockedUntil: original,
+        source: "wham",
+        observedAt: now - 200,
+      });
+      using fetch = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+        clock.mockReturnValue(now + 1);
+        await settleObservedAuthProfileQuota({
+          ...target,
+          store: { ...store },
+          blockedUntil: floor,
+          source: "codex_rate_limits",
+          observedAt: now + 1,
+          partialAccountQuota: true,
+        });
+        return Response.json({ rate_limit: { limit_reached: false } });
+      });
+      await maybeReprobeWhamBlockedProfiles({ store, agentDir, profileIds: [codexId], now });
+      expect(fetch).toHaveBeenCalledOnce();
+      const saved = loadPersistedAuthProfileStore(agentDir);
+      expect(saved?.usageStats?.[codexId]).toMatchObject({
+        blockedUntil: floor,
+        blockedSource: "codex_rate_limits",
+        lastProbeAt: now,
+      });
     },
   );
 });

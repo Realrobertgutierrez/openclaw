@@ -91,8 +91,7 @@ export function resetAuthProfileFailureState(
     errorCount: 0,
     ...clearedWindows,
     lastAccountQuotaAt: successfulModel === undefined ? undefined : existing.lastAccountQuotaAt,
-    lastCompleteAccountQuotaAt:
-      successfulModel === undefined ? undefined : existing.lastCompleteAccountQuotaAt,
+    partialAccountQuota: successfulModel === undefined ? undefined : existing.partialAccountQuota,
     accountBillingUntil: succeededAt === undefined ? undefined : existing.accountBillingUntil,
     accountBillingConditions:
       succeededAt === undefined ? undefined : existing.accountBillingConditions,

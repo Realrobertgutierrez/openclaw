@@ -155,37 +155,48 @@ function isWhamObservationSuperseded(
   now: number,
 ): boolean {
   // Ordinary observations outrank supplemental renewals and probe scheduling.
-  const exactReset = result.blockedUntil && !result.additionalOnly;
+  const complete = result.available || (result.blockedUntil && !result.additionalOnly);
   return (
     Math.max(
       stats?.lastSuccessAt ?? 0,
-      (exactReset ? stats?.lastCompleteAccountQuotaAt : undefined) ??
+      (complete ? stats?.partialAccountQuota?.completeAt : undefined) ??
         stats?.lastAccountQuotaAt ??
         0,
-      result.available || exactReset ? 0 : (stats?.lastProbeAt ?? 0),
+      complete ? 0 : (stats?.lastProbeAt ?? 0),
     ) > observedAt ||
     (result.available === true && hasTiedAccountHold(stats, observedAt, now))
   );
 }
 
-function extendWithDelayedExactReset(
+function reconcileDelayedCompleteQuota(
   existing: ProfileUsageStats,
-  deadline: number,
+  deadline: number | null,
   source: AuthProfileBlockedSource,
   observedAt: number,
   now: number,
 ): ProfileUsageStats | undefined {
-  // A later partial meter establishes only a lower bound. An exact observation
-  // since the last complete read can extend it, but cannot relax newer evidence.
-  if (observedAt < (existing.lastCompleteAccountQuotaAt ?? Infinity)) {
+  const partial = existing.partialAccountQuota;
+  if (!partial || observedAt < partial.completeAt) {
     return undefined;
   }
+  // Replace the superseded complete decision, not the newer partial floor.
+  // In an unordered tie keep the same conservative hold as the in-order path.
+  const tied = observedAt === partial.completeAt ? (existing.blockedUntil ?? 0) : 0;
+  const until = Math.max(deadline ?? 0, partial.until, tied);
+  const blockedSource =
+    until <= now
+      ? undefined
+      : until === tied
+        ? existing.blockedSource
+        : until === deadline
+          ? source
+          : "codex_rate_limits";
   return {
     ...existing,
-    lastCompleteAccountQuotaAt: observedAt,
-    ...(deadline > Math.max(now, existing.blockedUntil ?? 0)
-      ? { blockedUntil: deadline, blockedSource: source, blockedReason: "subscription_limit" }
-      : {}),
+    partialAccountQuota: { ...partial, completeAt: observedAt },
+    blockedUntil: until > now ? until : undefined,
+    blockedReason: until > now ? "subscription_limit" : undefined,
+    blockedSource,
   };
 }
 
@@ -291,12 +302,12 @@ function reconcileAccountQuota(
   observedAt = now,
 ): ProfileUsageStats {
   if (
-    result.blockedUntil &&
-    !result.additionalOnly &&
+    (result.available || (result.blockedUntil && !result.additionalOnly)) &&
     (stats.lastAccountQuotaAt ?? 0) > observedAt
   ) {
     return (
-      extendWithDelayedExactReset(stats, result.blockedUntil, "wham", observedAt, now) ?? stats
+      reconcileDelayedCompleteQuota(stats, result.blockedUntil ?? null, "wham", observedAt, now) ??
+      stats
     );
   }
   // WHAM reports on the account. An explicitly scoped wait remains independent.
@@ -307,9 +318,7 @@ function reconcileAccountQuota(
     blockedSource: result.available ? undefined : "wham",
     // A supplemental renewal is not an observation of ordinary account quota.
     lastAccountQuotaAt: result.additionalOnly ? stats.lastAccountQuotaAt : observedAt,
-    lastCompleteAccountQuotaAt: result.additionalOnly
-      ? stats.lastCompleteAccountQuotaAt
-      : undefined,
+    partialAccountQuota: result.additionalOnly ? stats.partialAccountQuota : undefined,
     ...(result.blockedUntil && !result.additionalOnly
       ? { lastRateLimitAt: Math.max(stats.lastRateLimitAt ?? 0, observedAt) }
       : {}),
@@ -359,18 +368,21 @@ export function reduceAuthProfileQuota(params: {
     return !key &&
       reportedAt !== undefined &&
       !params.partialAccountQuota &&
-      blockedUntil !== null &&
       (source === "codex_rate_limits" || (existing.lastSuccessAt ?? 0) <= observedAt)
-      ? extendWithDelayedExactReset(existing, blockedUntil, source, observedAt, now)
+      ? reconcileDelayedCompleteQuota(existing, blockedUntil, source, observedAt, now)
       : undefined;
   }
   const quotaWatermark = {
     lastAccountQuotaAt: reportedAt ?? existing.lastAccountQuotaAt,
-    lastCompleteAccountQuotaAt:
+    partialAccountQuota:
       reportedAt === undefined
-        ? existing.lastCompleteAccountQuotaAt
-        : params.partialAccountQuota
-          ? (existing.lastCompleteAccountQuotaAt ?? existing.lastAccountQuotaAt ?? 0)
+        ? existing.partialAccountQuota
+        : params.partialAccountQuota && blockedUntil !== null
+          ? {
+              until: Math.max(existing.partialAccountQuota?.until ?? 0, blockedUntil),
+              completeAt:
+                existing.partialAccountQuota?.completeAt ?? existing.lastAccountQuotaAt ?? 0,
+            }
           : undefined,
   };
   if (
