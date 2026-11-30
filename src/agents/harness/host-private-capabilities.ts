@@ -23,11 +23,7 @@ import type { CodexAuthHandoff } from "../auth-profiles/codex-auth-handoff.js";
 import type { CronScheduledToolProjectionRequest } from "../exec-tool-target-pinning.js";
 import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import type { AnyAgentTool } from "../tools/common.js";
-import {
-  recordNativeBillingRefusal,
-  recordNativeBillingSettlement,
-  type NativeBillingRefusal,
-} from "./errors.js";
+import { recordNativeBillingSettlement } from "./errors.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
@@ -625,7 +621,10 @@ export type CodexAccountSettlement = (evidence: {
   authHandoff?: CodexAuthHandoff;
   billing?: NativeAccountBillingEvidence & { observedAt: number };
   billingRefusalScope?: string;
-  billingRefusalObservation?: Omit<NativeBillingRefusal, "scope">;
+  billingRefusalObservation?: {
+    observedAt: number;
+    order: NonNullable<NativeAccountBillingEvidence["order"]>;
+  };
   supersededBillingScopes?: readonly string[];
   promptError: Error;
   quota?: { blockedUntil: number | null; observedAt: number; partialAccountQuota: boolean };
@@ -663,26 +662,21 @@ export function registerCodexAccountSettlement(
       authHandoff,
     }) => {
       // A newer same-bucket read owns settlement; omitting the bucket proves nothing.
-      const superseded =
-        billingRefusalScope && supersededBillingScopes?.includes(billingRefusalScope);
-      if (
-        superseded ||
-        (billing &&
-          (billingRefusalScope
-            ? billing.clearedScopes?.includes(billingRefusalScope) ||
-              billing.depletedScopes?.includes(billingRefusalScope)
-            : billing.state === "depleted" || (billing.clearedScopes?.includes("codex") ?? true)))
-      ) {
+      const covered = billingRefusalScope
+        ? supersededBillingScopes?.includes(billingRefusalScope) ||
+          billing?.clearedScopes?.includes(billingRefusalScope) ||
+          billing?.depletedScopes?.includes(billingRefusalScope)
+        : billing &&
+          (billing.state === "depleted" || (billing.clearedScopes?.includes("codex") ?? true));
+      const omittedRefusal =
+        !covered && billingRefusalScope && billingRefusalObservation
+          ? { ...billingRefusalObservation, depletedScopes: [billingRefusalScope] }
+          : undefined;
+      if (covered || omittedRefusal) {
         // Do not fall back to a different writer if this one rejects or has an uncertain outcome.
         recordNativeBillingSettlement(promptError, profileId);
-      } else if (billingRefusalScope && billingRefusalObservation) {
-        recordNativeBillingRefusal(promptError, profileId, {
-          scope: billingRefusalScope,
-          observedAt: billingRefusalObservation.observedAt,
-          order: billingRefusalObservation.order,
-        });
       }
-      if (!billing && !quota) {
+      if (!billing && !quota && !omittedRefusal) {
         return;
       }
       // The SDK facade is also loaded by read-only usage consumers during bootstrap.
@@ -693,6 +687,13 @@ export function registerCodexAccountSettlement(
         const { state, order, observedAt, clearedScopes, depletedScopes } = billing;
         await settleNativeAuthProfileBilling(
           { ...target, state, order, observedAt, clearedScopes, depletedScopes },
+          admittedCredential,
+        );
+      }
+      if (omittedRefusal && !signal.aborted) {
+        // Preserve the refusal's order relative to later reads of this bucket.
+        await settleNativeAuthProfileBilling(
+          { ...target, ...omittedRefusal, state: "depleted" },
           admittedCredential,
         );
       }

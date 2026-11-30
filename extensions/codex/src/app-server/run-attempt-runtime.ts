@@ -402,17 +402,17 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       startupClientAuthProfileId,
     );
     const profileId = startupClientAuthProfileId;
-    const profile = profileId && attemptAuthProfileStore.profiles[profileId];
+    const profile = profileId && params.authProfileStore.profiles[profileId];
     if (
       !settleAccountQuota &&
       profileId &&
       profile &&
       params.authProfileStateMode !== "read-only"
     ) {
-      // Configured-path Codex can report an exact deadline for its original credential.
+      // Compare against the admitted saved credential, not the wire copy with refs resolved.
       // Only the loader-admitted writer can settle recovery or billing.
       const store = {
-        ...attemptAuthProfileStore,
+        ...params.authProfileStore,
         profiles: { [profileId]: structuredClone(profile) },
       };
       settleAccountQuota = async ({ quota }) => {

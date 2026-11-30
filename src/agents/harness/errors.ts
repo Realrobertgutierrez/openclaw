@@ -77,40 +77,14 @@ export function readNativeRateLimitFailure(error: unknown): NativeRateLimitFailu
   return error instanceof Error ? nativeRateLimitFailures.get(error) : undefined;
 }
 
-export type NativeBillingRefusal = {
-  scope: string;
-  observedAt: number;
-  order: { epoch: number; sequence: number };
-};
-
-const nativeBillingSettlements = new WeakMap<
-  Error,
-  { profileId: string; refusal?: NativeBillingRefusal }
->();
+const nativeBillingSettlements = new WeakMap<Error, string>();
 
 export function recordNativeBillingSettlement(error: Error, profileId: string): void {
-  nativeBillingSettlements.set(error, { profileId });
+  nativeBillingSettlements.set(error, profileId);
 }
 
 export function hasNativeBillingSettlement(error: unknown, profileId: string): boolean {
-  const settlement = error instanceof Error ? nativeBillingSettlements.get(error) : undefined;
-  return settlement?.profileId === profileId && settlement.refusal === undefined;
-}
-
-export function recordNativeBillingRefusal(
-  error: Error,
-  profileId: string,
-  refusal: NativeBillingRefusal,
-): void {
-  nativeBillingSettlements.set(error, { profileId, refusal });
-}
-
-export function readNativeBillingRefusal(
-  error: unknown,
-  profileId: string,
-): NativeBillingRefusal | undefined {
-  const settlement = error instanceof Error ? nativeBillingSettlements.get(error) : undefined;
-  return settlement?.profileId === profileId ? settlement.refusal : undefined;
+  return error instanceof Error && nativeBillingSettlements.get(error) === profileId;
 }
 
 /** A model-independent harness preflight failed before an attempt could start. */

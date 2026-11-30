@@ -543,12 +543,12 @@ it.each([
 );
 
 it.each([
-  { scope: "premium", sequence: 3, fallback: false },
-  { scope: "extra", sequence: 3, fallback: true },
-  { scope: "premium", sequence: 1, fallback: true },
+  { scope: "premium", sequence: 3, held: false },
+  { scope: "extra", sequence: 3, held: true },
+  { scope: "premium", sequence: 1, held: true },
 ])(
-  "records scoped fallback unless newer same-bucket evidence already settled it: $scope/$sequence",
-  async ({ scope, sequence, fallback }) => {
+  "settles the named refusal unless newer same-bucket evidence already settled it: $scope/$sequence",
+  async ({ scope, sequence, held }) => {
     const auth = fixture();
     const profile = { ...auth, profileId };
     const now = Date.now();
@@ -563,6 +563,7 @@ it.each([
       codexAccountSettlement: true,
     });
     const promptError = new Error("Workspace credits are depleted");
+    const beforeWrite = Date.now();
     try {
       const settle = resolveCodexAccountSettlement(host.capabilities, profileId);
       assert(settle);
@@ -587,16 +588,17 @@ it.each([
     } finally {
       host.close();
     }
-    const beforeWrite = Date.now();
-    await markFailure({ ...profile, reason: "billing", promptError });
     const afterWrite = Date.now();
     clearRuntimeAuthProfileStoreSnapshots();
     const persisted = loadStore(auth.agentDir).usageStats?.[profileId];
+    await markFailure({ ...profile, reason: "billing", promptError });
+    clearRuntimeAuthProfileStoreSnapshots();
+    expect(loadStore(auth.agentDir).usageStats?.[profileId]).toEqual(persisted);
     const premium = persisted?.accountBillingConditions?.premium;
     expect(persisted?.disabledUntil).toBeUndefined();
     expect(persisted?.failureCounts?.billing).toBeUndefined();
     expect(persisted?.accountBillingUntil).toBe(premium?.until);
-    if (fallback) {
+    if (held) {
       expect(premium).toMatchObject({ observedAt: now, order: { epoch: now, sequence: 2 } });
       assert(premium?.until !== undefined);
       // The SQLite worker owns the clock used to start the billing backoff.

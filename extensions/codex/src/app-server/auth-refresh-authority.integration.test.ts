@@ -325,17 +325,25 @@ it("returns and persists a retained stdio refresh after its first-turn scope clo
   );
 });
 
-it.each(["rotated", "peer-rotated", "replaced", "replaced-before-refresh"] as const)(
-  "settles only the OAuth generation handed to Codex: %s",
+it.each([
+  "rotated",
+  "peer-rotated",
+  "rotated-superseded",
+  "replaced",
+  "replaced-before-refresh",
+] as const)(
+  "settles quota and omitted-bucket billing only for the admitted OAuth generation: %s",
   (mode) =>
     withAuthRefreshHarness(async ({ agentDir, harness, retainedStore, refreshOAuth }) => {
       const peer = mode === "peer-rotated" ? createStdioAuthRefreshHarness() : undefined;
+      // A reused native client can rotate its retained snapshot while the next
+      // attempt still holds the credential admitted before that rotation.
       const host = await createAgentHarnessHostCapabilitiesForTest({
         attempt: {
           runId: "fixture-rotation-settlement",
           agentDir,
           authProfileId: PROFILE_ID,
-          authProfileStore: retainedStore,
+          authProfileStore: structuredClone(retainedStore),
         },
         pluginId: "codex",
         codexAccountSettlement: true,
@@ -389,14 +397,28 @@ it.each(["rotated", "peer-rotated", "replaced", "replaced-before-refresh"] as co
           reset = now + 120_000;
         await settle?.({
           authHandoff,
-          promptError: new Error("Synthetic account quota refusal"),
+          promptError: new Error("Synthetic premium credit refusal"),
+          billingRefusalScope: "premium",
+          billingRefusalObservation: { observedAt: now, order: { epoch: now, sequence: 1 } },
+          billing: { state: "allowed", clearedScopes: ["codex"], observedAt: now },
+          supersededBillingScopes: mode === "rotated-superseded" ? ["premium"] : undefined,
           quota: { observedAt: now, blockedUntil: reset, partialAccountQuota: false },
         });
         clearRuntimeAuthProfileStoreSnapshots();
         const persisted = loadAuthProfileStoreForSecretsRuntime(agentDir);
-        const rotated = mode === "rotated" || mode === "peer-rotated";
+        const rotated = !mode.startsWith("replaced");
         expectStoredRotation(persisted, rotated ? "rotated" : "replacement");
-        expect(persisted.usageStats?.[PROFILE_ID]?.blockedUntil).toBe(rotated ? reset : undefined);
+        const usage = persisted.usageStats?.[PROFILE_ID];
+        expect(usage?.blockedUntil).toBe(rotated ? reset : undefined);
+        expect(usage?.disabledUntil).toBeUndefined();
+        const premium = usage?.accountBillingConditions?.premium;
+        if (rotated && mode !== "rotated-superseded") {
+          expect(premium).toMatchObject({ observedAt: now, order: { epoch: now, sequence: 1 } });
+          expect(premium?.until).toBeGreaterThan(now);
+          expect(usage?.accountBillingUntil).toBe(premium?.until);
+        } else {
+          expect(premium?.until).toBeUndefined();
+        }
       } finally {
         host.close();
         await peer?.client.closeAndWait();
