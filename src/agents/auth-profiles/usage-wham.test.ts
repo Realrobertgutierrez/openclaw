@@ -115,6 +115,32 @@ describe("classifyWhamUsage", () => {
     ).toMatchObject({ blockedUntil: now + 60_000, additionalOnly: true });
   });
 
+  it.each([40, 7 * 3_600])(
+    "keeps the longer uncovered ordinary or supplemental reset (%d)",
+    (ordinary) => {
+      const supplemental = 6 * 3_600;
+      expect(
+        classifyWhamUsage(
+          {
+            rate_limit: { primary_window: { used_percent: 100, reset_after_seconds: ordinary } },
+            additional_rate_limits: [
+              {
+                rate_limit: {
+                  primary_window: { used_percent: 100, reset_after_seconds: supplemental },
+                },
+              },
+            ],
+          },
+          now,
+        ),
+      ).toEqual({
+        cooldownMs: 15_000,
+        blockedUntil: now + Math.max(ordinary, supplemental) * 1_000,
+        ...(supplemental > ordinary ? { supplementalDeadline: true } : {}),
+      });
+    },
+  );
+
   it("does not let credits override a reached spend control", () => {
     expect(
       classifyWhamUsage(

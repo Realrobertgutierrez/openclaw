@@ -104,6 +104,7 @@ export function classifyWhamUsage(usage: WhamUsage, now: number): WhamCooldownPr
       entry.rate_limit ? [entry.rate_limit] : [],
     ),
   ];
+  let ordinaryResetMs = 0;
   let supplementalResetMs = 0;
   let creditsCovered = false;
   for (const [index, limit] of limits.entries()) {
@@ -127,27 +128,27 @@ export function classifyWhamUsage(usage: WhamUsage, now: number): WhamCooldownPr
       resetMs = Math.max(resetMs, remainingMs);
     }
     if (index === 0) {
-      if (!whamCreditsCoverExhaustedWindows(usage)) {
-        return {
-          cooldownMs: WHAM_BURST_COOLDOWN_MS,
-          blockedUntil: resolveUsageWindowUntil(now, resetMs),
-        };
-      }
-      creditsCovered = true;
+      creditsCovered = whamCreditsCoverExhaustedWindows(usage);
+      ordinaryResetMs = creditsCovered ? 0 : resetMs;
     } else {
       supplementalResetMs = Math.max(supplementalResetMs, resetMs);
     }
   }
-  const reachedType = usage.rate_limit_reached_type?.type;
-  if (!creditsCovered && !supplementalResetMs && reachedType && reachedType !== "unknown") {
-    return failedProbe;
-  }
-  if (supplementalResetMs) {
+  const resetMs = Math.max(ordinaryResetMs, supplementalResetMs);
+  if (resetMs) {
     return {
       cooldownMs: WHAM_BURST_COOLDOWN_MS,
-      blockedUntil: resolveUsageWindowUntil(now, supplementalResetMs),
-      additionalOnly: true,
+      blockedUntil: resolveUsageWindowUntil(now, resetMs),
+      ...(ordinaryResetMs === 0
+        ? { additionalOnly: true }
+        : supplementalResetMs > ordinaryResetMs
+          ? { supplementalDeadline: true }
+          : {}),
     };
+  }
+  const reachedType = usage.rate_limit_reached_type?.type;
+  if (!creditsCovered && reachedType && reachedType !== "unknown") {
+    return failedProbe;
   }
   if (usage.rate_limit_upsell) {
     const exceptModel = usage.rate_limit_upsell.blocked_model_slug?.trim();

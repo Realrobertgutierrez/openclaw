@@ -159,8 +159,14 @@ it.each([
   [
     "wham",
     "has a sooner ordinary reset",
-    { ...supplementalOnly, rate_limit: whamResponse(true, whamWindow(100, 60)).rate_limit },
+    whamResponse(true, whamWindow(100, 60)),
     testNow + 60_000,
+  ],
+  [
+    "wham",
+    "has both a sooner ordinary reset and a longer supplemental reset",
+    { ...supplementalOnly, rate_limit: whamResponse(true, whamWindow(100, 60)).rate_limit },
+    testNow + 3_600_000,
   ],
   ["wham", "is inconclusive", {}, accountUntil],
   ["wham", "has only an exhausted additional meter", supplementalOnly, accountUntil],

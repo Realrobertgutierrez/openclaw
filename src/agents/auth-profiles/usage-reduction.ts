@@ -36,6 +36,8 @@ export type WhamCooldownProbeResult = {
   cooldownMs: number;
   cooldownClassification?: AuthProfileCooldownClassification;
   blockedUntil?: number;
+  /** The ordinary window is exhausted, but the supplemental window lasts longer. */
+  supplementalDeadline?: true;
   additionalOnly?: true;
 };
 
@@ -184,6 +186,7 @@ function reconcileDelayedCompleteQuota(
   source: AuthProfileBlockedSource,
   observedAt: number,
   now: number,
+  supplementalDeadline?: true,
 ): ProfileUsageStats | undefined {
   const partial = existing.partialAccountQuota;
   if (!partial || observedAt < partial.completeAt) {
@@ -207,7 +210,14 @@ function reconcileDelayedCompleteQuota(
           : "codex_rate_limits";
   return {
     ...existing,
-    partialAccountQuota: { floors, completeAt: observedAt },
+    partialAccountQuota: {
+      floors,
+      completeAt: observedAt,
+      ...((until === deadline && supplementalDeadline) ||
+      (until === tied && partial.supplementalOnly)
+        ? { supplementalOnly: true }
+        : {}),
+    },
     blockedUntil: until > now ? until : undefined,
     blockedReason: until > now ? "subscription_limit" : undefined,
     blockedSource,
@@ -344,7 +354,10 @@ function applyWhamCooldownResult(params: {
 
 function reconcileAccountQuota(
   stats: ProfileUsageStats,
-  result: Pick<WhamCooldownProbeResult, "available" | "blockedUntil" | "additionalOnly">,
+  result: Pick<
+    WhamCooldownProbeResult,
+    "available" | "blockedUntil" | "additionalOnly" | "supplementalDeadline"
+  >,
   now: number,
   observedAt = now,
 ): ProfileUsageStats {
@@ -358,8 +371,14 @@ function reconcileAccountQuota(
     (stats.lastAccountQuotaAt ?? 0) > observedAt
   ) {
     return (
-      reconcileDelayedCompleteQuota(stats, result.blockedUntil ?? null, "wham", observedAt, now) ??
-      stats
+      reconcileDelayedCompleteQuota(
+        stats,
+        result.blockedUntil ?? null,
+        "wham",
+        observedAt,
+        now,
+        result.supplementalDeadline,
+      ) ?? stats
     );
   }
   // WHAM reports on the account. An explicitly scoped wait remains independent.
@@ -370,13 +389,16 @@ function reconcileAccountQuota(
     blockedSource: result.available ? undefined : "wham",
     // A supplemental renewal is not an observation of ordinary account quota.
     lastAccountQuotaAt: result.additionalOnly ? stats.lastAccountQuotaAt : observedAt,
-    partialAccountQuota: result.additionalOnly
-      ? {
-          floors: stats.partialAccountQuota?.floors ?? [],
-          completeAt: stats.partialAccountQuota?.completeAt ?? stats.lastAccountQuotaAt ?? 0,
-          supplementalOnly: true,
-        }
-      : undefined,
+    partialAccountQuota:
+      result.additionalOnly || result.supplementalDeadline
+        ? {
+            floors: (result.additionalOnly ? stats.partialAccountQuota?.floors : undefined) ?? [],
+            completeAt: result.additionalOnly
+              ? (stats.partialAccountQuota?.completeAt ?? stats.lastAccountQuotaAt ?? 0)
+              : observedAt,
+            supplementalOnly: true,
+          }
+        : undefined,
     ...(result.blockedUntil && !result.additionalOnly
       ? { lastRateLimitAt: Math.max(stats.lastRateLimitAt ?? 0, observedAt) }
       : {}),
