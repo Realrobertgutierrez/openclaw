@@ -2,7 +2,10 @@ import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
   collectCodexRateLimitRows,
   isCodexLimitSnapshot,
+  isDisplayableRateLimitWindow,
   isRateLimitSnapshot,
+  LIMIT_WINDOW_KEYS,
+  type LimitWindowKey,
   readCodexAccountSnapshot,
   readOrdinaryUsageAllowed,
   resolveCodexRateLimitId,
@@ -23,6 +26,8 @@ export type CodexUsageDisplay = {
   updatedAtMs: number;
   ordinaryUpdatedAtMs?: number;
   accountDisplayOrder?: number;
+  // Only windows filled by a late reply differ from accountDisplayOrder.
+  mixedAccountWindowOrders?: Partial<Record<LimitWindowKey, number>>;
   accountAllowanceOrder?: number;
   accountDisplayDetails?: AccountDisplayDetails;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
@@ -97,6 +102,7 @@ export function projectCodexAccountReadDisplay(
       value,
       updatedAtMs,
       accountDisplayOrder,
+      mixedAccountWindowOrders: current?.mixedAccountWindowOrders,
       accountAllowanceOrder: current?.accountAllowanceOrder,
       accountDisplayDetails: previousDetails,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
@@ -109,15 +115,15 @@ export function projectCodexAccountReadDisplay(
   const allowance = readOrdinaryUsageAllowed(reply);
   const meterlessUpdate = !snapshotHasDisplayableMeters(ordinary);
   const keepOrdinary = discardMeters || (meterlessUpdate && value !== undefined);
-  // If a delayed reply fills a gap in a newer sample, expire the combined
-  // view with the already-cached sample instead of redating its meters.
+  // Turn coverage can reject a partial observation for quota settlement. The
+  // display still keeps its newer windows and can fill the gaps independently.
+  const mergeOlderWindows = !keepOrdinary && order < accountDisplayOrder;
+  const priorOrdinary = mergeOlderWindows ? readCodexAccountSnapshot(value) : undefined;
   const retainMeterAge =
-    keepOrdinary ||
-    (current?.ordinaryUpdatedAtMs !== undefined &&
-      newer !== undefined &&
-      newer.order > order &&
-      snapshotHasDisplayableMeters(readCodexAccountSnapshot(newer.value)));
-  let measured = keepOrdinary
+    keepOrdinary || (mergeOlderWindows && snapshotHasDisplayableMeters(priorOrdinary));
+  const keepPriorRows = keepOrdinary || mergeOlderWindows;
+  let mixedAccountWindowOrders = keepPriorRows ? current?.mixedAccountWindowOrders : undefined;
+  let measured = keepPriorRows
     ? value
     : newer === undefined
       ? reply
@@ -145,6 +151,24 @@ export function projectCodexAccountReadDisplay(
     if (retainedRefusal && retainedRefusal !== row?.rateLimitReachedType) {
       summary = { ...(summary ?? row), rateLimitReachedType: retainedRefusal };
     }
+    if (mergeOlderWindows) {
+      let acceptedOrders: typeof mixedAccountWindowOrders;
+      for (const key of LIMIT_WINDOW_KEYS) {
+        const previousOrder =
+          mixedAccountWindowOrders?.[key] ??
+          (isDisplayableRateLimitWindow(priorOrdinary?.[key]) ? accountDisplayOrder : 0);
+        const window = account[key];
+        if (
+          window !== undefined &&
+          order > previousOrder &&
+          isDisplayableRateLimitWindow(ordinary?.[key])
+        ) {
+          (summary ??= { ...row })[key] = window;
+          (acceptedOrders ??= { ...mixedAccountWindowOrders })[key] = order;
+        }
+      }
+      mixedAccountWindowOrders = acceptedOrders ?? mixedAccountWindowOrders;
+    }
     if (summary) {
       measured = mergeRateLimitUpdate(measured, summary, "codex", false, accountDisplayDetails);
     }
@@ -167,7 +191,7 @@ export function projectCodexAccountReadDisplay(
     measured = envelope;
   }
   const priorRows = current?.independentDisplayRows;
-  const independentRows = new Map(keepOrdinary ? priorRows : undefined);
+  const independentRows = new Map(keepPriorRows ? priorRows : undefined);
   let updatedIndependent = false;
   for (const row of replyRows) {
     const id = resolveCodexRateLimitId(row);
@@ -177,12 +201,12 @@ export function projectCodexAccountReadDisplay(
     const prior = priorRows?.get(id);
     const fields = rememberIndependentDisplayFields(prior, row, order, receivedAt);
     independentRows.set(id, fields);
-    if (keepOrdinary ? fields !== prior : prior !== undefined) {
+    if (keepPriorRows ? fields !== prior : prior !== undefined) {
       measured = mergeRateLimitUpdate(measured, projectIndependentRow(fields), id, false);
       updatedIndependent = true;
     }
   }
-  if (!keepOrdinary && priorRows) {
+  if (!keepPriorRows && priorRows) {
     for (const [id, fields] of priorRows) {
       if (
         !independentRows.has(id) &&
@@ -195,13 +219,10 @@ export function projectCodexAccountReadDisplay(
   }
   return {
     value: measured,
-    // Independent meters on a meterless account update do not redate retained
-    // ordinary meters for saved-account lookup. Notices keep their own policy.
+    // Independent meters never redate retained ordinary meters on account
+    // reads. Notices keep their own policy.
     updatedAtMs:
-      !retainMeterAge ||
-      (keepOrdinary &&
-        updatedIndependent &&
-        (!meterlessUpdate || current?.ordinaryUpdatedAtMs === undefined))
+      !retainMeterAge || (updatedIndependent && current?.ordinaryUpdatedAtMs === undefined)
         ? receivedAt
         : updatedAtMs,
     ordinaryUpdatedAtMs: retainMeterAge ? current?.ordinaryUpdatedAtMs : receivedAt,
@@ -211,6 +232,7 @@ export function projectCodexAccountReadDisplay(
         ? Math.max(accountDisplayOrder, order)
         : accountDisplayOrder,
     accountDisplayDetails,
+    mixedAccountWindowOrders,
     independentDisplayRows: independentRows.size ? independentRows : undefined,
   };
 }
@@ -242,6 +264,7 @@ export function projectCodexInlineAccountDisplay(
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
+    mixedAccountWindowOrders: undefined,
     accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
     independentDisplayRows: current?.independentDisplayRows,
@@ -274,6 +297,7 @@ export function projectNoticeDisplay(
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
+    mixedAccountWindowOrders: isAccount ? undefined : current?.mixedAccountWindowOrders,
     accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,

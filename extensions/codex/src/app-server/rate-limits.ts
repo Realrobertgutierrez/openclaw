@@ -27,7 +27,7 @@ const CODEX_LIMIT_ID = "codex";
 const CODEX_RESERVE_ROUTE = "gpt-reserve";
 const CODEX_RESERVE_USAGE_NOTICE =
   "Luna Reserve is a separate, backend-authorized route. Ordinary Luna does not use this reserve, even with Fast off. An unused reserve does not establish eligibility or per-request billing. Ordinary usage may consume credits after included limits are reached.";
-const LIMIT_WINDOW_KEYS = ["primary", "secondary"] as const;
+export const LIMIT_WINDOW_KEYS = ["primary", "secondary"] as const;
 const DAY_WINDOW_MINUTES = 24 * 60;
 const WEEKLY_WINDOW_MINUTES = 7 * DAY_WINDOW_MINUTES;
 // Native usageLimitExceeded also covers API quota and plans without Codex access.
@@ -523,10 +523,11 @@ export function snapshotHasDisplayableData(snapshot: RateLimitSnapshot): boolean
 }
 
 export function snapshotHasDisplayableMeters(snapshot: RateLimitSnapshot | undefined): boolean {
-  return LIMIT_WINDOW_KEYS.some((key) => {
-    const window = snapshot?.[key];
-    return window !== undefined && (window.usedPercent !== undefined || window.resetsAtMs > 0);
-  });
+  return LIMIT_WINDOW_KEYS.some((key) => isDisplayableRateLimitWindow(snapshot?.[key]));
+}
+
+export function isDisplayableRateLimitWindow(window: RateLimitReset | undefined): boolean {
+  return window !== undefined && (window.usedPercent !== undefined || window.resetsAtMs > 0);
 }
 
 function formatRateLimitWindowDetails(window: RateLimitReset, nowMs: number): string {

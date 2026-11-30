@@ -189,6 +189,45 @@ it("does not revive credits or renew the selected sample after an older measured
   expect(readRecentCodexRateLimits(client, 60_000)).toBeUndefined();
 });
 
+it("orders windows independently when the newest measured read has only one window", () => {
+  const client = clientIdentity();
+  const start = Date.UTC(2026, 10, 29);
+  using now = vi.spyOn(Date, "now").mockReturnValue(start);
+  const [earliest, middle, latest] = Array.from({ length: 3 }, () =>
+    captureCodexRateLimitCheckpoint(),
+  );
+  const remember = (
+    checkpoint: typeof latest,
+    primary: number | undefined,
+    secondary: number | undefined,
+  ) => {
+    rememberCodexRateLimitsRead(
+      client,
+      {
+        rateLimits: {
+          limitId: "codex",
+          primary: primary === undefined ? null : { usedPercent: primary },
+          secondary: secondary === undefined ? null : { usedPercent: secondary },
+        },
+      },
+      checkpoint,
+    );
+  };
+  const meters = () =>
+    buildCodexAppServerUsageSnapshot(
+      readRecentCodexRateLimits(client, 60_000, "saved-account"),
+    ).windows.map((window) => window.usedPercent);
+  remember(latest, 22, undefined);
+  expect(meters()).toEqual([22]);
+  now.mockReturnValue(start + 4_000);
+  remember(earliest, 25, 40);
+  expect(meters()).toEqual([22, 40]);
+  remember(middle, undefined, 38);
+  expect(meters()).toEqual([22, 38]);
+  now.mockReturnValue(start + 61_000);
+  expect(meters()).toEqual([]);
+});
+
 it("reports fresh Reserve retry guidance without reviving expired ordinary meters", () => {
   const client = clientIdentity();
   const startedAt = Date.UTC(2026, 10, 29);
