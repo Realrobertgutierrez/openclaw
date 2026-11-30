@@ -1,4 +1,4 @@
-# Issue #141257. Net +5981 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +6022 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -61,4 +61,5 @@
 # Verify the saved native retry cap and account quota guidance for both billing writers.
 # Verify ordinary and unrelated bucket replies cannot clear an active named credit hold,
 # while delayed matching recovery can. A separate depletion gets its own deadline.
-5581
+# A superseded matching reply cannot spawn a fallback hold; omission still may.
+5622

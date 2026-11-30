@@ -126,6 +126,33 @@ it("accepts a delayed premium clear after newer ordinary allowance", async () =>
   expect((await earlier)?.accountBilling?.clearedScopes).toEqual(["premium"]);
 });
 
+it("retains the scope of superseded depletion without presenting it as current", async () => {
+  const pending = Promise.withResolvers<JsonValue>();
+  const request = vi
+    .fn()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({
+      rateLimits: { limitId: "premium", rateLimitReachedType: null },
+    });
+  const client = { request } as unknown as CodexAppServerClient;
+  const promptError = resolveCodexPromptError(
+    {
+      message: "Usage limit reached.",
+      codexErrorInfo: "usageLimitExceeded",
+      rateLimits: { rateLimits: { ...allowances.depleted.rateLimits, limitId: "premium" } },
+    },
+    { model: "chat" },
+  );
+  const refresh = () => refreshCodexUsageLimitPromptError({ client, promptError });
+  const delayed = refresh();
+  expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["premium"]);
+  pending.resolve({ rateLimits: { ...allowances.depleted.rateLimits, limitId: "premium" } });
+  const stale = await delayed;
+  expect(stale?.promptError.code).toBe("workspace_owner_credits_depleted");
+  expect(stale?.accountBilling).toBeUndefined();
+  expect(stale?.supersededBillingScopes).toEqual(["premium"]);
+});
+
 it("finishes an exact ordinary quota refusal while the billing probe is still unanswered", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_900_000_000_000);

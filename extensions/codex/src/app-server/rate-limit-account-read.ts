@@ -23,6 +23,7 @@ export async function readCodexUsageLimitAccountEvidence(
   | {
       observation?: CodexRateLimitObservation;
       billing?: CodexAccountBillingObservation;
+      supersededBillingScopes?: readonly string[];
       reserveRead?: {
         checkpoint: CodexTurnRateLimitCheckpoint;
         value: JsonValue;
@@ -53,7 +54,7 @@ export async function readCodexUsageLimitAccountEvidence(
     const refused = typedRefusal || (primary ?? 0) >= 100 || (secondary ?? 0) >= 100;
     return {
       observation,
-      billing: acceptCodexBillingEvidence(params.client, rateLimits, checkpoint),
+      ...acceptCodexBillingEvidence(params.client, rateLimits, checkpoint),
       reserveRead:
         recovered || refused
           ? { checkpoint, value: rateLimits, recovered, typedRefusal }

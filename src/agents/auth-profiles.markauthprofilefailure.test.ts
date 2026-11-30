@@ -453,37 +453,51 @@ it("clears only explicitly recovered native billing conditions across fresh owne
   expect(isProfileInCooldown(clearExtra, profileId, deadline, "sibling")).toBe(false);
 });
 
-it("does not mark a named refusal handled by an unrelated ordinary allowance", async () => {
-  const auth = fixture();
-  const profile = { ...auth, profileId };
-  const promptError = new Error("Workspace credits are depleted");
-  const host = await createAgentHarnessHostCapabilitiesForTest({
-    attempt: {
-      runId: "fixture-named-billing",
-      agentDir: auth.agentDir,
-      authProfileId: profileId,
-      authProfileStore: auth.store,
-    },
-    pluginId: "codex",
-    codexAccountSettlement: true,
-  });
-  try {
-    const settle = resolveCodexAccountSettlement(host.capabilities, profileId);
-    assert(settle);
-    await settle({
-      promptError,
-      billingRefusalScope: "premium",
-      billing: { state: "allowed", clearedScopes: ["codex"], observedAt: Date.now() },
+it.each([
+  { covered: undefined, fallback: true },
+  { covered: "extra", fallback: true },
+  { covered: "premium", fallback: false },
+])(
+  "uses the fallback writer only when the refusal was not covered: $covered",
+  async ({ covered, fallback }) => {
+    const auth = fixture();
+    const profile = { ...auth, profileId };
+    const promptError = new Error("Workspace credits are depleted");
+    const host = await createAgentHarnessHostCapabilitiesForTest({
+      attempt: {
+        runId: "fixture-named-billing",
+        agentDir: auth.agentDir,
+        authProfileId: profileId,
+        authProfileStore: auth.store,
+      },
+      pluginId: "codex",
+      codexAccountSettlement: true,
     });
-  } finally {
-    host.close();
-  }
-  await markFailure({ ...profile, reason: "billing", promptError });
-  const persisted = loadStore(auth.agentDir).usageStats?.[profileId];
-  expect(persisted?.disabledReason).toBe("billing");
-  expect(persisted?.disabledUntil).toBeGreaterThan(Date.now());
-  expect(persisted?.accountBillingUntil).toBeUndefined();
-});
+    try {
+      const settle = resolveCodexAccountSettlement(host.capabilities, profileId);
+      assert(settle);
+      await settle({
+        promptError,
+        billingRefusalScope: "premium",
+        ...(covered
+          ? { supersededBillingScopes: [covered] }
+          : { billing: { state: "allowed", clearedScopes: ["codex"], observedAt: Date.now() } }),
+      });
+    } finally {
+      host.close();
+    }
+    await markFailure({ ...profile, reason: "billing", promptError });
+    const persisted = loadStore(auth.agentDir).usageStats?.[profileId];
+    expect(persisted?.disabledReason).toBe(fallback ? "billing" : undefined);
+    if (fallback) {
+      expect(persisted?.disabledUntil).toBeGreaterThan(Date.now());
+    } else {
+      expect(persisted?.disabledUntil).toBeUndefined();
+      expect(persisted?.failureCounts?.billing).toBeUndefined();
+    }
+    expect(persisted?.accountBillingUntil).toBeUndefined();
+  },
+);
 
 it.each(["allowed", "depleted"] as const)(
   "keeps later same-tick billing evidence (%s) when it commits first",

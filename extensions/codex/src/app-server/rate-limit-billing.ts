@@ -86,7 +86,9 @@ export function acceptCodexBillingEvidence(
   client: CodexAppServerClient,
   reply: JsonValue | undefined,
   checkpoint: CodexTurnRateLimitCheckpoint,
-): CodexAccountBillingObservation | undefined {
+):
+  | { billing?: CodexAccountBillingObservation; supersededBillingScopes?: readonly string[] }
+  | undefined {
   const cleared = new Set<string>();
   const depleted = new Set<string>();
   if (readOrdinaryUsageAllowed(reply) === true) {
@@ -107,10 +109,12 @@ export function acceptCodexBillingEvidence(
   for (const scope of depleted) {
     cleared.delete(scope);
   }
+  const superseded: string[] = [];
   for (const scopes of [cleared, depleted]) {
     for (const scope of scopes) {
       if (checkpoint.order <= (prior.get(scope) ?? 0)) {
         scopes.delete(scope);
+        superseded.push(scope);
       } else {
         prior.delete(scope);
         prior.set(scope, checkpoint.order);
@@ -118,7 +122,7 @@ export function acceptCodexBillingEvidence(
     }
   }
   if (!cleared.size && !depleted.size) {
-    return undefined;
+    return superseded.length ? { supersededBillingScopes: superseded } : undefined;
   }
   while (prior.size > MAX_NAMED_BILLING_REFUSALS + 1) {
     const oldest = prior.keys().next();
@@ -129,10 +133,13 @@ export function acceptCodexBillingEvidence(
   }
   latestBilling.set(client, prior);
   return {
-    state: depleted.size ? "depleted" : "allowed",
-    depletedScopes: [...depleted],
-    clearedScopes: [...cleared],
-    observedAt: checkpoint.requestedAt,
-    order: { epoch: performance.timeOrigin, sequence: checkpoint.order },
+    billing: {
+      state: depleted.size ? "depleted" : "allowed",
+      depletedScopes: [...depleted],
+      clearedScopes: [...cleared],
+      observedAt: checkpoint.requestedAt,
+      order: { epoch: performance.timeOrigin, sequence: checkpoint.order },
+    },
+    supersededBillingScopes: superseded.length ? superseded : undefined,
   };
 }
