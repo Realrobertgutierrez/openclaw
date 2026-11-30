@@ -95,6 +95,7 @@ export function resetAuthProfileFailureState(
     lastAccountBillingOrder:
       succeededAt === undefined ? undefined : existing.lastAccountBillingOrder,
     accountBillingUntil: succeededAt === undefined ? undefined : existing.accountBillingUntil,
+    accountBillingScopes: succeededAt === undefined ? undefined : existing.accountBillingScopes,
     ...(keepAccountBlock
       ? {
           blockedUntil: existing.blockedUntil,

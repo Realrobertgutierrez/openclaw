@@ -23,6 +23,22 @@ const AUTH_COOLDOWN_CLASSIFICATIONS = new Set<AuthProfileCooldownClassification>
 const AUTH_BLOCKED_REASONS = new Set<AuthProfileBlockedReason>(["subscription_limit"]);
 const AUTH_BLOCKED_SOURCES = new Set<AuthProfileBlockedSource>(["codex_rate_limits", "wham"]);
 
+export function boundNativeBillingScopes(scopes: Iterable<unknown>): (string | null)[] {
+  const bounded = new Set<string | null>();
+  for (const scope of scopes) {
+    if (scope === null || (typeof scope === "string" && scope.length > 128)) {
+      bounded.add(null);
+    } else if (typeof scope === "string" && scope.length > 0) {
+      bounded.add(scope);
+    }
+    if (bounded.size > 16) {
+      // Unknown held conditions expire with the account deadline, not a named clear.
+      return [null];
+    }
+  }
+  return [...bounded];
+}
+
 function normalizeEnumValue<T extends string>(
   value: unknown,
   allowed: ReadonlySet<T>,
@@ -76,6 +92,12 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
     }
   }
   setStat("accountBillingUntil", asDateTimestampMs(raw.accountBillingUntil));
+  if (stats.accountBillingUntil !== undefined && Array.isArray(raw.accountBillingScopes)) {
+    const scopes = boundNativeBillingScopes(raw.accountBillingScopes);
+    if (scopes.length > 0) {
+      stats.accountBillingScopes = scopes;
+    }
+  }
   setStat("blockedReason", normalizeEnumValue(raw.blockedReason, AUTH_BLOCKED_REASONS));
   setStat("blockedSource", normalizeEnumValue(raw.blockedSource, AUTH_BLOCKED_SOURCES));
   setStat("blockedModel", normalizeOptionalString(raw.blockedModel));

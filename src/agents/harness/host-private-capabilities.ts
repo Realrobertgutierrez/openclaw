@@ -647,7 +647,10 @@ export function registerCodexAccountSettlement(
   codexAccountSettlements.set(host, {
     profileId,
     settle: async ({ billing, promptError, quota, authHandoff }) => {
-      if (billing) {
+      if (
+        billing &&
+        (billing.state === "depleted" || (billing.clearedScopes?.includes("codex") ?? true))
+      ) {
         // Do not fall back to a different writer if this one rejects or has an uncertain outcome.
         recordNativeBillingSettlement(promptError, profileId);
       }
@@ -656,9 +659,9 @@ export function registerCodexAccountSettlement(
         await import("../auth-profiles/usage-quota.js");
       const admittedCredential = { credential, authHandoff };
       if (billing && !signal.aborted) {
-        const { state, order, observedAt } = billing;
+        const { state, order, observedAt, clearedScopes, depletedScopes } = billing;
         await settleNativeAuthProfileBilling(
-          { ...target, state, order, observedAt },
+          { ...target, state, order, observedAt, clearedScopes, depletedScopes },
           admittedCredential,
         );
       }

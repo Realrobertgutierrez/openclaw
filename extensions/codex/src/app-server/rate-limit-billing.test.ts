@@ -53,27 +53,49 @@ it("keeps the captured streamed billing cause when refreshing ordinary quota", a
 });
 
 it("does not clear named credit depletion with ordinary account allowance", async () => {
+  const ordinary = {
+    ordinaryUsageAllowed: true,
+    rateLimits: {
+      limitId: "codex",
+      primary: { usedPercent: 20 },
+      secondary: { usedPercent: 25 },
+    },
+  };
   const client = {
-    request: vi.fn().mockResolvedValue({
-      ordinaryUsageAllowed: true,
-      rateLimits: {
-        limitId: "codex",
-        primary: { usedPercent: 20 },
-        secondary: { usedPercent: 25 },
-      },
-      rateLimitsByLimitId: {
-        premium: { limitId: "premium", rateLimitReachedType: "workspace_owner_credits_depleted" },
-      },
-    }),
+    request: vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...ordinary,
+        rateLimitsByLimitId: {
+          premium: { limitId: "premium", rateLimitReachedType: "workspace_owner_credits_depleted" },
+        },
+      })
+      .mockResolvedValueOnce(ordinary)
+      .mockResolvedValueOnce({
+        ...ordinary,
+        rateLimitsByLimitId: { extra: { limitId: "extra", rateLimitReachedType: null } },
+      })
+      .mockResolvedValueOnce({
+        ...ordinary,
+        rateLimitsByLimitId: { premium: { limitId: "premium", rateLimitReachedType: null } },
+      }),
   } as unknown as CodexAppServerClient;
   const promptError = resolveCodexPromptError(
     { message: "Usage limit reached.", codexErrorInfo: "usageLimitExceeded" },
     { model: "chat" },
   );
-  const refreshed = await refreshCodexUsageLimitPromptError({ client, promptError });
-  expect(refreshed?.accountBilling?.state).toBe("depleted");
+  const refresh = () => refreshCodexUsageLimitPromptError({ client, promptError });
+  const refreshed = await refresh();
+  expect(refreshed?.accountBilling).toMatchObject({
+    state: "depleted",
+    depletedScopes: ["premium"],
+    clearedScopes: ["codex"],
+  });
   expect(refreshed?.rateLimitsForProfile?.confirmedAccountCapacity).toBe(true);
   expect(refreshed?.promptError.code).toBeUndefined();
+  expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex"]);
+  expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex", "extra"]);
+  expect((await refresh())?.accountBilling?.clearedScopes).toEqual(["codex", "premium"]);
 });
 
 it("finishes an exact ordinary quota refusal while the billing probe is still unanswered", async () => {

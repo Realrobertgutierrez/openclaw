@@ -1,4 +1,4 @@
-# Issue #141257. Net +5856 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +5914 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -47,7 +47,7 @@
 # explicit Retry-After text is retired with the old refusal.
 # Check loader provenance and verify native billing fallback uses the admitted
 # credential without replaying private settlement or losing the typed refusal code.
-# Preserve warm saved-account reads while expiring sparse Reserve meters independently.
+# Keep sparse saved-account display separate from Reserve retry meter freshness.
 # Verify public configured-path settlement persists exact quota, not a lower bound.
 # Check same-ID billing writes, host-owned settlement receipts, and saved native retry caps.
 # Distinguish notice order before refresh from unchanged failure evidence.
@@ -59,5 +59,6 @@
 # Clearing an independent named or ordinary bucket must not mask a live billing code.
 # Cover direct named credit, stale positive reports, and account-wide subscription selection.
 # Verify the saved native retry cap and account quota guidance for both billing writers.
-# Verify ordinary allowance cannot clear a named credit refusal in the same reply.
-5456
+# Verify ordinary and unrelated bucket replies cannot clear an active named credit hold,
+# while a reply explicitly clearing that bucket can.
+5514

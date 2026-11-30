@@ -407,6 +407,42 @@ it("does not relabel an active permanent-auth disable as ordinary billing", asyn
   expect(loadStore(auth.agentDir).usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
 });
 
+it("clears only explicitly recovered native billing conditions across fresh owners", async () => {
+  const now = Date.now();
+  using _ = vi.spyOn(Date, "now").mockReturnValue(now);
+  const auth = fixture();
+  const settle = async (
+    sequence: number,
+    state: "depleted" | "allowed",
+    depletedScopes: string[],
+    clearedScopes: string[],
+  ) => {
+    clearRuntimeAuthProfileStoreSnapshots();
+    await settleBilling({
+      ...auth,
+      store: loadStore(auth.agentDir),
+      profileId,
+      state,
+      observedAt: now,
+      order: { epoch: now, sequence },
+      depletedScopes,
+      clearedScopes,
+    });
+    clearRuntimeAuthProfileStoreSnapshots();
+    return loadStore(auth.agentDir);
+  };
+  const deadline = now + 600_000;
+  const depleted = await settle(1, "depleted", ["premium", "codex"], []);
+  expect(depleted.usageStats?.[profileId]?.accountBillingUntil).toBe(deadline);
+  const ordinary = await settle(2, "allowed", [], ["codex"]);
+  expect(ordinary.usageStats?.[profileId]?.accountBillingUntil).toBe(deadline);
+  const unrelated = await settle(3, "allowed", [], ["extra"]);
+  expect(isProfileInCooldown(unrelated, profileId, deadline - 1, "sibling")).toBe(true);
+  const recovered = await settle(4, "allowed", [], ["premium"]);
+  expect(recovered.usageStats?.[profileId]?.accountBillingUntil).toBeUndefined();
+  expect(isProfileInCooldown(recovered, profileId, deadline - 1, "sibling")).toBe(false);
+});
+
 it.each(["allowed", "depleted"] as const)(
   "keeps later same-tick billing evidence (%s) when it commits first",
   async (state) => {

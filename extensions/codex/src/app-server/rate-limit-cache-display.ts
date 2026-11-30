@@ -43,32 +43,25 @@ export function readFreshCodexRateLimitDisplay(
   maxAgeMs: number,
   view: "retry-guidance" | "saved-account",
 ): JsonValue | undefined {
-  const fresh = readFreshCodexUsage(
-    state,
-    maxAgeMs,
-    view === "retry-guidance" ? "ordinary-meters" : undefined,
-  );
+  if (view === "saved-account") {
+    return readFreshCodexUsage(state, maxAgeMs)?.value;
+  }
+  const fresh = readFreshCodexUsage(state, maxAgeMs, "ordinary-meters");
   const reserve = state?.independentDisplayRows?.get("gpt-reserve");
-  if (!reserve || maxAgeMs <= 0 || (!fresh && view === "saved-account")) {
+  if (!reserve || maxAgeMs <= 0) {
     return fresh?.value;
   }
   const cutoff = Date.now() - maxAgeMs;
   const projected: JsonObject = {};
-  let stale = false;
   for (const key of RESERVE_GUIDANCE_FIELDS) {
     const field = reserve.get(key);
     if (field?.value != null) {
       if (field.observedAt > cutoff) {
         projected[key] = field.value;
-      } else {
-        stale = true;
       }
     }
   }
   if (fresh) {
-    if (!stale) {
-      return fresh.value;
-    }
     const reserveRow = projectIndependentRow(reserve);
     for (const key of RESERVE_GUIDANCE_FIELDS) {
       delete reserveRow[key];
@@ -197,12 +190,7 @@ export function projectNoticeDisplay(
     ? undefined
     : rememberIndependentDisplayFields(priorRows?.get(limitId), update, order, observedAt, true);
   return {
-    value: mergeRateLimitUpdate(
-      current?.value,
-      independent ? projectIndependentRow(independent) : update,
-      limitId,
-      ordinaryObservation,
-    ),
+    value: mergeRateLimitUpdate(current?.value, update, limitId, ordinaryObservation),
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,

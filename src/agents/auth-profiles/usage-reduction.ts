@@ -5,6 +5,7 @@ import {
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { modelCooldownKey, readModelCooldown, writeModelCooldown } from "./model-cooldowns.js";
+import { boundNativeBillingScopes } from "./profile-usage-stats.js";
 import type {
   AuthProfileBlockedSource,
   AuthProfileCooldownClassification,
@@ -294,6 +295,8 @@ function reconcileAccountQuota(
 export type NativeAccountBillingEvidence = {
   state: "depleted" | "allowed";
   order?: ProfileUsageStats["lastAccountBillingOrder"];
+  depletedScopes?: readonly string[];
+  clearedScopes?: readonly string[];
 };
 
 /** Apply native account or timed model quota evidence to the current usage row. */
@@ -310,7 +313,7 @@ export function reduceAuthProfileQuota(params: {
 }): ProfileUsageStats | undefined {
   const { existing, blockedUntil, source, modelId, observedAt, reportedAt, now } = params;
   if (params.accountBilling) {
-    const { state, order } = params.accountBilling;
+    const { state, order, clearedScopes, depletedScopes } = params.accountBilling;
     const clearsBilling = state === "allowed";
     const previousBillingAt = existing.lastAccountBillingAt ?? 0;
     const previousOrder = existing.lastAccountBillingOrder;
@@ -323,17 +326,30 @@ export function reduceAuthProfileQuota(params: {
     ) {
       return undefined;
     }
+    const active = isActiveUnusableWindow(existing.accountBillingUntil, now);
+    const scopes = new Set(active ? (existing.accountBillingScopes ?? ["codex"]) : []);
+    for (const scope of clearedScopes ?? (clearsBilling ? ["codex"] : [])) {
+      scopes.delete(scope);
+    }
+    for (const scope of depletedScopes ?? (clearsBilling ? [] : ["codex"])) {
+      scopes.add(scope);
+    }
     // An account read cannot update either generic billing or authentication.
     // Repeated depletion during the same backoff never pushes the retry out.
     return {
       ...existing,
       lastAccountBillingAt: observedAt,
       lastAccountBillingOrder: order,
-      accountBillingUntil: clearsBilling
-        ? undefined
-        : isActiveUnusableWindow(existing.accountBillingUntil, now)
-          ? existing.accountBillingUntil
-          : resolveUsageWindowUntil(now, AUTH_PROFILE_BILLING_BACKOFF_MS),
+      accountBillingUntil:
+        scopes.size === 0
+          ? undefined
+          : active
+            ? existing.accountBillingUntil
+            : resolveUsageWindowUntil(now, AUTH_PROFILE_BILLING_BACKOFF_MS),
+      accountBillingScopes:
+        scopes.size === 0 || (scopes.size === 1 && scopes.has("codex"))
+          ? undefined
+          : boundNativeBillingScopes(scopes),
     };
   }
   if (blockedUntil === undefined) {

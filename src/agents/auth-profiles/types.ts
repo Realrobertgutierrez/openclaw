@@ -133,6 +133,8 @@ export type ProfileUsageStats = {
   lastAccountBillingOrder?: { epoch: number; sequence: number };
   /** Billing backoff from a native account read, separate from generic disables. */
   accountBillingUntil?: number;
+  /** Native credit conditions behind the account billing deadline; omitted for ordinary only. */
+  accountBillingScopes?: readonly (string | null)[];
   blockedReason?: AuthProfileBlockedReason;
   blockedSource?: AuthProfileBlockedSource;
   /** @deprecated Legacy model scope; use modelCooldowns. */

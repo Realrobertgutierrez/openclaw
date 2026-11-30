@@ -127,17 +127,14 @@ it("omits a stale exhausted Reserve meter from side-question retry guidance", ()
   });
 });
 
-it.each([
-  { age: 59_000, meters: [100] },
-  { age: 61_000, meters: [] },
-])("does not renew the saved-account Reserve meter at age $age", ({ age, meters }) => {
+it("keeps saved-account updates separate from retained Reserve retry evidence", () => {
   const client = clientIdentity();
   const start = Date.UTC(2026, 10, 29);
   using now = vi.spyOn(Date, "now").mockReturnValue(start);
   mergeCodexRateLimitsUpdate(client, {
     rateLimits: { limitId: "gpt-reserve", planType: "team", primary: { usedPercent: 100 } },
   });
-  now.mockReturnValue(start + age);
+  now.mockReturnValue(start + 1_000);
   mergeCodexRateLimitsUpdate(client, {
     rateLimits: { limitId: "gpt-reserve", planType: "pro", primary: null },
   });
@@ -146,7 +143,10 @@ it.each([
     { accountDetails: true },
   );
   expect(usage.plan).toBe("pro");
-  expect(usage.windows.map(({ usedPercent }) => usedPercent)).toEqual(meters);
+  expect(usage.windows).toEqual([]);
+  expect(readRecentCodexRateLimits(client, 60_000)).toMatchObject({
+    rateLimits: { primary: { usedPercent: 100 } },
+  });
 });
 
 it("does not advise another Reserve reset after a complete healthy notice omits the cause", () => {

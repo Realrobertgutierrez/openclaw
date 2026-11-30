@@ -4,12 +4,14 @@ import type { JsonValue } from "./protocol.js";
 import type { CodexTurnRateLimitCheckpoint } from "./rate-limit-checkpoint.js";
 import {
   collectCodexRateLimitRows,
-  isCodexLimitSnapshot,
   readOrdinaryUsageAllowed,
+  resolveCodexRateLimitId,
 } from "./rate-limits.js";
 
 export type CodexAccountBillingObservation = {
   state: "allowed" | "depleted";
+  depletedScopes: readonly string[];
+  clearedScopes: readonly string[];
   observedAt: number;
   order: { epoch: number; sequence: number };
 };
@@ -74,20 +76,31 @@ export function acceptCodexBillingEvidence(
   reply: JsonValue | undefined,
   checkpoint: CodexTurnRateLimitCheckpoint,
 ): CodexAccountBillingObservation | undefined {
-  const ordinaryAllowed = readOrdinaryUsageAllowed(reply) === true;
-  // An explicit ordinary allowance supersedes only the ordinary bucket's refusal.
-  const depleted = collectCodexRateLimitRows(reply).some(
-    (row) =>
+  const cleared = new Set<string>();
+  const depleted = new Set<string>();
+  if (readOrdinaryUsageAllowed(reply) === true) {
+    cleared.add("codex");
+  }
+  for (const row of collectCodexRateLimitRows(reply)) {
+    const id = resolveCodexRateLimitId(row);
+    if (id !== "codex" && row.rateLimitReachedType === null) {
+      cleared.add(id);
+    } else if (
       isCodexCreditDepletion(row.rateLimitReachedType) &&
-      (!ordinaryAllowed || !isCodexLimitSnapshot(row)),
-  );
+      (id !== "codex" || !cleared.has(id))
+    ) {
+      depleted.add(id);
+    }
+  }
   const prior = latestBilling.get(client);
-  if ((!ordinaryAllowed && !depleted) || checkpoint.order <= (prior ?? 0)) {
+  if ((!cleared.size && !depleted.size) || checkpoint.order <= (prior ?? 0)) {
     return undefined;
   }
   latestBilling.set(client, checkpoint.order);
   return {
-    state: depleted ? "depleted" : "allowed",
+    state: depleted.size ? "depleted" : "allowed",
+    depletedScopes: [...depleted],
+    clearedScopes: [...cleared],
     observedAt: checkpoint.requestedAt,
     order: { epoch: performance.timeOrigin, sequence: checkpoint.order },
   };
