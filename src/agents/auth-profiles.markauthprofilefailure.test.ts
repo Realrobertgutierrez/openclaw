@@ -214,6 +214,49 @@ it("only lets complete account evidence relax a hold that arrived after the call
   expect(stored()?.lastAccountQuotaAt).toBe(now + 3);
 });
 
+it.each(["codex_rate_limits", "wham"] as const)(
+  "keeps a delayed exact %s reset after a later lower bound settles first",
+  async (source) => {
+    const auth = fixture();
+    const now = Date.now();
+    const saved = () => {
+      clearRuntimeAuthProfileStoreSnapshots();
+      return loadStore(auth.agentDir);
+    };
+    const write = (blockedUntil: number | null, observedAt: number, partialAccountQuota = false) =>
+      blockUntil({
+        ...auth,
+        store: saved(),
+        profileId,
+        source: partialAccountQuota ? "codex_rate_limits" : source,
+        blockedUntil,
+        observedAt,
+        partialAccountQuota,
+      });
+    const lowerBound = now + 40_000;
+    const exact = now + 6 * 60 * 60_000;
+    await write(lowerBound, now - 100, true);
+    expect(saved().usageStats?.[profileId]?.blockedUntil).toBe(lowerBound);
+    await write(exact, now - 200);
+    const held = saved();
+    expect(held.usageStats?.[profileId]).toMatchObject({
+      blockedUntil: exact,
+      blockedSource: source,
+    });
+    expect(isProfileInCooldown(held, profileId, lowerBound, "sibling")).toBe(true);
+    await write(null, now - 300);
+    expect(saved().usageStats?.[profileId]?.blockedUntil).toBe(exact);
+    await write(null, now - 50);
+    await write(lowerBound, now - 25, true);
+    await write(exact, now - 200);
+    expect(saved().usageStats?.[profileId]?.blockedUntil).toBe(lowerBound);
+    await write(null, now);
+    const recovered = saved();
+    expect(recovered.usageStats?.[profileId]?.blockedUntil).toBeUndefined();
+    expect(isProfileInCooldown(recovered, profileId, lowerBound, "sibling")).toBe(false);
+  },
+);
+
 it.each(["api_key", "token"] as const)(
   "settles native quota for a saved %s but not its replacement",
   async (type) => {

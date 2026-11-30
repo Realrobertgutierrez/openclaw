@@ -133,6 +133,8 @@ export type ProfileUsageStats = {
   blockedUntil?: number;
   /** Latest settled account-quota observation, including confirmed recovery. */
   lastAccountQuotaAt?: number;
+  /** Previous complete observation when the latest quota observation was partial (0 if none). */
+  lastCompleteAccountQuotaAt?: number;
   /** Billing backoff from a native account read, separate from generic disables. */
   accountBillingUntil?: number;
   /** Native evidence by provider bucket. A cleared row keeps its ordering watermark. */

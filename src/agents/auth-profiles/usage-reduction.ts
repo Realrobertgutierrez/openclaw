@@ -155,15 +155,38 @@ function isWhamObservationSuperseded(
   now: number,
 ): boolean {
   // Ordinary observations outrank supplemental renewals and probe scheduling.
-  const ordinary = result.available || (result.blockedUntil && !result.additionalOnly);
+  const exactReset = result.blockedUntil && !result.additionalOnly;
   return (
     Math.max(
       stats?.lastSuccessAt ?? 0,
-      stats?.lastAccountQuotaAt ?? 0,
-      ordinary ? 0 : (stats?.lastProbeAt ?? 0),
+      (exactReset ? stats?.lastCompleteAccountQuotaAt : undefined) ??
+        stats?.lastAccountQuotaAt ??
+        0,
+      result.available || exactReset ? 0 : (stats?.lastProbeAt ?? 0),
     ) > observedAt ||
     (result.available === true && hasTiedAccountHold(stats, observedAt, now))
   );
+}
+
+function extendWithDelayedExactReset(
+  existing: ProfileUsageStats,
+  deadline: number,
+  source: AuthProfileBlockedSource,
+  observedAt: number,
+  now: number,
+): ProfileUsageStats | undefined {
+  // A later partial meter establishes only a lower bound. An exact observation
+  // since the last complete read can extend it, but cannot relax newer evidence.
+  if (observedAt < (existing.lastCompleteAccountQuotaAt ?? Infinity)) {
+    return undefined;
+  }
+  return {
+    ...existing,
+    lastCompleteAccountQuotaAt: observedAt,
+    ...(deadline > Math.max(now, existing.blockedUntil ?? 0)
+      ? { blockedUntil: deadline, blockedSource: source, blockedReason: "subscription_limit" }
+      : {}),
+  };
 }
 
 export function isSameWhamCredential(
@@ -267,6 +290,15 @@ function reconcileAccountQuota(
   now: number,
   observedAt = now,
 ): ProfileUsageStats {
+  if (
+    result.blockedUntil &&
+    !result.additionalOnly &&
+    (stats.lastAccountQuotaAt ?? 0) > observedAt
+  ) {
+    return (
+      extendWithDelayedExactReset(stats, result.blockedUntil, "wham", observedAt, now) ?? stats
+    );
+  }
   // WHAM reports on the account. An explicitly scoped wait remains independent.
   return {
     ...stats,
@@ -275,6 +307,9 @@ function reconcileAccountQuota(
     blockedSource: result.available ? undefined : "wham",
     // A supplemental renewal is not an observation of ordinary account quota.
     lastAccountQuotaAt: result.additionalOnly ? stats.lastAccountQuotaAt : observedAt,
+    lastCompleteAccountQuotaAt: result.additionalOnly
+      ? stats.lastCompleteAccountQuotaAt
+      : undefined,
     ...(result.blockedUntil && !result.additionalOnly
       ? { lastRateLimitAt: Math.max(stats.lastRateLimitAt ?? 0, observedAt) }
       : {}),
@@ -321,8 +356,23 @@ export function reduceAuthProfileQuota(params: {
         existing.lastAccountQuotaAt ?? 0,
       );
   if (latest > observedAt) {
-    return undefined;
+    return !key &&
+      reportedAt !== undefined &&
+      !params.partialAccountQuota &&
+      blockedUntil !== null &&
+      (source === "codex_rate_limits" || (existing.lastSuccessAt ?? 0) <= observedAt)
+      ? extendWithDelayedExactReset(existing, blockedUntil, source, observedAt, now)
+      : undefined;
   }
+  const quotaWatermark = {
+    lastAccountQuotaAt: reportedAt ?? existing.lastAccountQuotaAt,
+    lastCompleteAccountQuotaAt:
+      reportedAt === undefined
+        ? existing.lastCompleteAccountQuotaAt
+        : params.partialAccountQuota
+          ? (existing.lastCompleteAccountQuotaAt ?? existing.lastAccountQuotaAt ?? 0)
+          : undefined,
+  };
   if (
     !key &&
     blockedUntil === null &&
@@ -339,7 +389,7 @@ export function reduceAuthProfileQuota(params: {
   ) {
     // Keep the accepted deadline and its source. A partial observation may still date exhaustion.
     return reportedAt !== undefined && observedAt > (existing.lastAccountQuotaAt ?? 0)
-      ? { ...existing, lastAccountQuotaAt: observedAt }
+      ? { ...existing, ...quotaWatermark }
       : undefined;
   }
   if (blockedUntil === null) {
@@ -374,7 +424,7 @@ export function reduceAuthProfileQuota(params: {
       reportedAt === undefined && isBlockedWindowActiveForModel(existing, now, null)
         ? (existing.blockedSource ?? source)
         : source,
-    lastAccountQuotaAt: reportedAt ?? existing.lastAccountQuotaAt,
+    ...quotaWatermark,
     lastRateLimitAt: now,
     blockedModel: undefined,
     blockedScope: undefined,

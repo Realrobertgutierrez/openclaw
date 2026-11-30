@@ -1,4 +1,4 @@
-# Issue #141257. Net +6184 test lines against a3954edd50; 400 are covered by
+# Issue #141257. Net +6227 test lines against a3954edd50; 400 are covered by
 # the standard budget. Keep distinct coverage for per-model and account holds,
 # persisted-row lifting, concurrent quota settlement and same-turn recovery,
 # native Codex notifications and complete account-read settlement, startup
@@ -66,4 +66,5 @@
 # Streamed failures keep their original receipt even when the account read starts later.
 # A stock named meter does not clear billing; a trusted fallback stays recoverable in its bucket.
 # A saved native cap bounds host jitter even when the measured provider floor is zero.
-5784
+# Reverse exact and partial quota commits through the SQLite owner, with newer recovery controls.
+5827
