@@ -3,6 +3,11 @@ import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import {
+  encodeCodexAccountMeter,
+  projectCodexAccountWindows,
+} from "./rate-limit-account-windows.js";
+import { isCodexCreditDepletion } from "./rate-limit-billing.js";
+import {
   projectCodexAccountReadDisplay,
   projectCodexInlineAccountDisplay,
   projectNoticeDisplay,
@@ -66,6 +71,7 @@ type CodexRateLimitCacheState = ReturnType<typeof projectCodexAccountReadDisplay
   spendControlOrder?: number;
   accountRefusalNotice?: { order: number; code?: string };
   accountRefusalReadOrder?: number;
+  namedBillingRefusalNotice?: { order: number; code: string };
 };
 
 // The physical client has one notification observer even across same-build module copies.
@@ -439,6 +445,7 @@ export function rememberCodexRateLimitsRead(
     reserveRecoveryOrder: currentState?.reserveRecoveryOrder,
     accountRefusalNotice: currentState?.accountRefusalNotice,
     accountRefusalReadOrder,
+    namedBillingRefusalNotice: currentState?.namedBillingRefusalNotice,
     spendControlReached,
     spendControlOrder:
       newerSpendControl !== undefined || reportedSpendControlReached === undefined
@@ -580,6 +587,11 @@ export function mergeCodexRateLimitsUpdate(
             ? { order: currentState.accountRefusalNotice.order }
             : currentState?.accountRefusalNotice,
     accountRefusalReadOrder: currentState?.accountRefusalReadOrder,
+    // Named meters cannot speak for account quota, but explicit credit codes can classify a refusal.
+    namedBillingRefusalNotice:
+      limitId !== "codex" && isCodexCreditDepletion(update.rateLimitReachedType)
+        ? { order, code: update.rateLimitReachedType }
+        : currentState?.namedBillingRefusalNotice,
   });
 }
 
@@ -676,42 +688,6 @@ export function reconcileCodexAccountObservation(
     ...observation,
     value: projectCodexAccountWindows(observation.value, rateLimits),
     minimumResetOnly: true,
-  };
-}
-
-/** Restrict an account observation to selected meters without changing its authority or cause. */
-export function projectCodexAccountWindows(
-  value: JsonValue,
-  windows: JsonObject = Object.fromEntries(
-    readCodexAccountWindows(value).map(({ key, window }) => [key, encodeCodexAccountMeter(window)]),
-  ),
-): JsonObject {
-  const snapshot = readCodexAccountSnapshot(value);
-  const ordinaryUsageAllowed = readOrdinaryUsageAllowed(value);
-  return {
-    ...(ordinaryUsageAllowed === undefined ? {} : { ordinaryUsageAllowed }),
-    rateLimits: {
-      limitId: "codex",
-      ...windows,
-      ...(snapshot?.spendControlReached === undefined
-        ? {}
-        : { spendControlReached: snapshot.spendControlReached }),
-      ...(snapshot?.rateLimitReachedType === undefined
-        ? {}
-        : { rateLimitReachedType: snapshot.rateLimitReachedType }),
-    },
-  };
-}
-
-function encodeCodexAccountMeter(
-  window: ReturnType<typeof readCodexAccountWindows>[number]["window"],
-): JsonObject {
-  return {
-    ...(window.usedPercent !== undefined ? { usedPercent: window.usedPercent } : {}),
-    ...(window.resetsAtMs > 0 ? { resetsAt: window.resetsAtMs / 1_000 } : {}),
-    ...(window.windowDurationMins !== undefined
-      ? { windowDurationMins: window.windowDurationMins }
-      : {}),
   };
 }
 

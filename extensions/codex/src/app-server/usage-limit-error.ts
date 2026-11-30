@@ -20,11 +20,11 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { readCodexUsageLimitAccountEvidence } from "./rate-limit-account-read.js";
+import { projectCodexAccountWindows } from "./rate-limit-account-windows.js";
 import type { CodexAccountBillingObservation } from "./rate-limit-billing.js";
 import {
   confirmsMeasuredCodexAccountCapacity,
   isUntimedCodexAccountRead,
-  projectCodexAccountWindows,
   readCodexTurnReserveNotification,
   readRecentCodexRateLimitState,
   reconcileCodexAccountObservation,
@@ -597,8 +597,9 @@ function readTurnQuotaNotice(
     return {};
   }
   const ordinary = cached?.accountRefusalNotice;
-  const currentOrdinary =
-    ordinary?.code && ordinary.order > checkpoint.order ? ordinary : undefined;
+  const billing = cached?.namedBillingRefusalNotice;
+  const latest = billing && billing.order > (ordinary?.order ?? 0) ? billing : ordinary;
+  const currentOrdinary = latest?.code && latest.order > checkpoint.order ? latest : undefined;
   const reserve = readCodexTurnReserveNotification(
     cached,
     currentOrdinary ? { ...checkpoint, order: currentOrdinary.order } : checkpoint,

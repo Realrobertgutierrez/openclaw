@@ -19,6 +19,8 @@ it.each([
   ["no peer", billing],
   ["peer still active", billing],
   ["peer already released", billing],
+  ["no peer", { ...billing, limitId: "premium" }],
+  ["peer still active", { ...billing, limitId: "premium" }],
 ] as const)(
   "does not attach a competing turn's anonymous notice: %s, %j",
   async (peerState, rateLimits) => {
@@ -49,7 +51,9 @@ it.each([
     await own.drain();
     expect(onNotification).toHaveBeenCalledOnce();
     expect(onNotification.mock.calls[0]?.[0].rateLimitsAtFailure?.rateLimits).toEqual(
-      peerState === "no peer" ? { rateLimits } : undefined,
+      peerState === "no peer"
+        ? { rateLimits: rateLimits.limitId === "premium" ? billing : rateLimits }
+        : undefined,
     );
   },
 );

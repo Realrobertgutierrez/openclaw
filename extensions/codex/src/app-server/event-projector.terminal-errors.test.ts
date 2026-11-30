@@ -704,27 +704,30 @@ describe("CodexAppServerEventProjector terminal errors", () => {
     },
   );
 
-  it("carries Codex's typed credit depletion for provider failover classification (#205277)", async () => {
-    const premium = {
-      limitId: "premium",
-      credits: { hasCredits: false },
-      planType: "team",
-      rateLimitReachedType: "workspace_owner_credits_depleted",
-    };
-    const projector = await createProjector();
-    const error = {
-      message: "Your workspace is out of credits. Add credits to continue.",
-      codexErrorInfo: "usageLimitExceeded",
-    };
-    await fail(projector, error, false, { rateLimits: premium });
-    await fail(projector, error, true, {
-      rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
-    });
-    const { promptError } = readAttemptTerminal(fixture.result(projector));
-    expect(expectUsageLimitPromptError(promptError)).toMatchObject({
-      code: "workspace_owner_credits_depleted",
-    });
-  });
+  it.each([true, false])(
+    "keeps attributed billing or fills an absent refusal receipt: %s",
+    async (attributed) => {
+      const premium = {
+        limitId: "premium",
+        credits: { hasCredits: false },
+        planType: "team",
+        rateLimitReachedType: "workspace_owner_credits_depleted",
+      };
+      const projector = await createProjector();
+      const error = {
+        message: "Your workspace is out of credits. Add credits to continue.",
+        codexErrorInfo: "usageLimitExceeded",
+      };
+      await fail(projector, error, false, attributed ? { rateLimits: premium } : undefined);
+      await fail(projector, error, true, {
+        rateLimits: { limitId: "gpt-reserve", rateLimitReachedType: "rate_limit_reached" },
+      });
+      const { promptError } = readAttemptTerminal(fixture.result(projector));
+      expect(expectUsageLimitPromptError(promptError)).toMatchObject({
+        code: attributed ? "workspace_owner_credits_depleted" : "rate_limit_reached",
+      });
+    },
+  );
 });
 
 describe("CodexAppServerEventProjector usage projection", () => {

@@ -516,11 +516,11 @@ export abstract class CodexTurnProjection {
         {
           message: params.message,
           codexErrorInfo: params.codexErrorInfo,
-          // A later terminal snapshot can improve the message, not reattribute its quota route.
+          // Completion can fill missing evidence, not replace an attributed refusal.
           rateLimitsAtFailure:
-            this.promptError instanceof CodexUsageLimitPromptError
+            (this.promptError instanceof CodexUsageLimitPromptError
               ? this.promptError.rateLimitsAtFailure
-              : params.rateLimitsAtFailure,
+              : undefined) ?? params.rateLimitsAtFailure,
         },
         { model: this.params.modelId, ...this.options.codexRuntime },
       ) ?? params.fallbackMessage;
