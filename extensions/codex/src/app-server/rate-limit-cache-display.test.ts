@@ -110,6 +110,29 @@ it.each([
   },
 );
 
+it("updates meterless allowance without reviving the previous refusal or extending meter age", () => {
+  const client = clientIdentity();
+  const start = Date.UTC(2026, 10, 29);
+  using now = vi.spyOn(Date, "now").mockReturnValue(start);
+  const saved = () => readRecentCodexRateLimits(client, 60_000, "saved-account");
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: { limitId: "codex", primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } },
+  });
+  now.mockReturnValue(start + 40_000);
+  rememberCodexRateLimitsRead(client, { ordinaryUsageAllowed: false });
+  expect(summarizeCodexAccountUsage(saved())?.blocked).toBe(true);
+  const delayed = captureCodexRateLimitCheckpoint();
+  rememberCodexRateLimitsRead(client, { ordinaryUsageAllowed: true });
+  expect(summarizeCodexAccountUsage(saved())?.blocked).toBe(false);
+  rememberCodexRateLimitsRead(client, { ordinaryUsageAllowed: false }, delayed);
+  expect(summarizeCodexAccountUsage(saved())?.blocked).toBe(false);
+  expect(
+    buildCodexAppServerUsageSnapshot(saved()).windows.map((window) => window.usedPercent),
+  ).toEqual([20, 35]);
+  now.mockReturnValue(start + 61_000);
+  expect(saved()).toBeUndefined();
+});
+
 it("retains the reason from a typed meterless refusal without refreshing the sample", () => {
   const client = clientIdentity();
   const start = Date.UTC(2026, 10, 29);

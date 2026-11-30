@@ -6,6 +6,7 @@ import {
   readCodexAccountSnapshot,
   readOrdinaryUsageAllowed,
   resolveCodexRateLimitId,
+  snapshotHasDisplayableMeters,
 } from "./rate-limits.js";
 
 const SPARSE_ACCOUNT_METADATA_KEYS = ["credits", "individualLimit", "planType"] as const;
@@ -22,6 +23,7 @@ export type CodexUsageDisplay = {
   updatedAtMs: number;
   ordinaryUpdatedAtMs?: number;
   accountDisplayOrder?: number;
+  accountAllowanceOrder?: number;
   accountDisplayDetails?: AccountDisplayDetails;
   independentDisplayRows?: ReadonlyMap<string, IndependentDisplayFields>;
 };
@@ -89,11 +91,13 @@ export function projectCodexAccountReadDisplay(
 ): CodexUsageDisplay {
   const { value, updatedAtMs = receivedAt, accountDisplayOrder = 0 } = current ?? {};
   const previousDetails = current?.accountDisplayDetails;
+  const allowanceOrder = current?.accountAllowanceOrder ?? 0;
   if (reply === undefined) {
     return {
       value,
       updatedAtMs,
       accountDisplayOrder,
+      accountAllowanceOrder: current?.accountAllowanceOrder,
       accountDisplayDetails: previousDetails,
       ordinaryUpdatedAtMs: current?.ordinaryUpdatedAtMs,
       independentDisplayRows: current?.independentDisplayRows,
@@ -103,20 +107,16 @@ export function projectCodexAccountReadDisplay(
   const account = replyRows.find(isCodexLimitSnapshot);
   const ordinary = readCodexAccountSnapshot(reply);
   const allowance = readOrdinaryUsageAllowed(reply);
-  const meterKeys = (["primary", "secondary"] as const).filter((key) => {
-    const window = ordinary?.[key];
-    return window && (window.usedPercent !== undefined || window.resetsAtMs > 0);
-  });
-  const meterlessUpdate = meterKeys.length === 0;
+  const meterlessUpdate = !snapshotHasDisplayableMeters(ordinary);
   const keepOrdinary = discardMeters || (meterlessUpdate && value !== undefined);
-  const supersedingRow =
-    newer && newer.order > order ? readCodexAccountRateLimitRow(newer.value) : undefined;
-  // A late reply does not refresh windows that all came from a newer observation.
+  // If a delayed reply fills a gap in a newer sample, expire the combined
+  // view with the already-cached sample instead of redating its meters.
   const retainMeterAge =
     keepOrdinary ||
     (current?.ordinaryUpdatedAtMs !== undefined &&
-      supersedingRow !== undefined &&
-      meterKeys.every((key) => supersedingRow[key] != null));
+      newer !== undefined &&
+      newer.order > order &&
+      snapshotHasDisplayableMeters(readCodexAccountSnapshot(newer.value)));
   let measured = keepOrdinary
     ? value
     : newer === undefined
@@ -128,8 +128,11 @@ export function projectCodexAccountReadDisplay(
       : previousDetails;
   // A plan-only reply does not date the retained balance, and neither field
   // dates the measured windows.
-  const keepRefusal = keepOrdinary && !discardMeters && order >= accountDisplayOrder;
-  const retainedRefusal = keepRefusal ? ordinary?.rateLimitReachedType : undefined;
+  const adoptsAccess =
+    !discardMeters &&
+    order >= Math.max(accountDisplayOrder, allowanceOrder, newer?.order ?? 0) &&
+    (typeof allowance === "boolean" || Boolean(ordinary?.rateLimitReachedType));
+  const retainedRefusal = keepOrdinary && adoptsAccess ? ordinary?.rateLimitReachedType : undefined;
   if (account) {
     const row = readCodexAccountRateLimitRow(measured);
     let summary =
@@ -146,17 +149,20 @@ export function projectCodexAccountReadDisplay(
       measured = mergeRateLimitUpdate(measured, summary, "codex", false, accountDisplayDetails);
     }
   }
-  if (
-    keepRefusal &&
-    (allowance === false || retainedRefusal) &&
-    allowance !== readOrdinaryUsageAllowed(measured)
-  ) {
-    // A denial changes access, not the age or content of the sampled windows.
+  const measuredAllowance = readOrdinaryUsageAllowed(measured);
+  const displayAllowance =
+    keepOrdinary && adoptsAccess
+      ? allowance
+      : order < allowanceOrder
+        ? readOrdinaryUsageAllowed(value)
+        : measuredAllowance;
+  if (displayAllowance !== measuredAllowance) {
+    // An access decision is not a new measurement of either window.
     const envelope = { ...asCodexRateLimitEnvelope(measured) };
-    if (allowance === undefined) {
+    if (displayAllowance === undefined) {
       delete envelope.ordinaryUsageAllowed;
     } else {
-      envelope.ordinaryUsageAllowed = allowance;
+      envelope.ordinaryUsageAllowed = displayAllowance;
     }
     measured = envelope;
   }
@@ -199,6 +205,7 @@ export function projectCodexAccountReadDisplay(
         ? receivedAt
         : updatedAtMs,
     ordinaryUpdatedAtMs: retainMeterAge ? current?.ordinaryUpdatedAtMs : receivedAt,
+    accountAllowanceOrder: adoptsAccess ? order : current?.accountAllowanceOrder,
     accountDisplayOrder:
       !keepOrdinary && !meterlessUpdate && account
         ? Math.max(accountDisplayOrder, order)
@@ -235,6 +242,7 @@ export function projectCodexInlineAccountDisplay(
     updatedAtMs: observation.observedAt,
     ordinaryUpdatedAtMs: observation.observedAt,
     accountDisplayOrder: observation.order,
+    accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
     independentDisplayRows: current?.independentDisplayRows,
   };
@@ -266,6 +274,7 @@ export function projectNoticeDisplay(
     updatedAtMs: observedAt,
     ordinaryUpdatedAtMs: isAccount ? observedAt : current?.ordinaryUpdatedAtMs,
     accountDisplayOrder: isAccount ? order : current?.accountDisplayOrder,
+    accountAllowanceOrder: current?.accountAllowanceOrder,
     accountDisplayDetails,
     independentDisplayRows: independent ? new Map(priorRows).set(limitId, independent) : priorRows,
   };

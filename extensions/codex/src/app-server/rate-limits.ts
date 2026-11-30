@@ -519,12 +519,14 @@ export function isRateLimitSnapshot(value: JsonObject): boolean {
 }
 
 export function snapshotHasDisplayableData(snapshot: RateLimitSnapshot): boolean {
-  return (
-    Boolean(snapshot.rateLimitReachedType) ||
-    readWindowEntries(snapshot).some(
-      (entry) => entry.window.usedPercent !== undefined || entry.window.resetsAtMs > 0,
-    )
-  );
+  return Boolean(snapshot.rateLimitReachedType) || snapshotHasDisplayableMeters(snapshot);
+}
+
+export function snapshotHasDisplayableMeters(snapshot: RateLimitSnapshot | undefined): boolean {
+  return LIMIT_WINDOW_KEYS.some((key) => {
+    const window = snapshot?.[key];
+    return window !== undefined && (window.usedPercent !== undefined || window.resetsAtMs > 0);
+  });
 }
 
 function formatRateLimitWindowDetails(window: RateLimitReset, nowMs: number): string {
