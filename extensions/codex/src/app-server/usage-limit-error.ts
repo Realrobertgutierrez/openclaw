@@ -34,6 +34,7 @@ import {
   type CodexRateLimitObservation,
   type CodexTurnRateLimitCheckpoint,
 } from "./rate-limit-cache.js";
+import { stripCodexRetryAdvice } from "./rate-limit-time.js";
 import {
   coversCodexAccountRateLimitWindows,
   isUnresolvedCodexAccountExhaustion,
@@ -506,27 +507,20 @@ async function refreshCodexUsageLimitError(params: {
     (inlineReserveRefusal ? params.source.turnStartReceipt : undefined) ?? params.checkpoint;
   const reserveRead = accountRead?.reserveRead;
   const afterRead = reserveRead?.checkpoint ?? reserveCheckpoint;
-  const turnReserveBlock =
-    reserveRefused && !params.turnRoute?.overlappedNativeTurn
-      ? resolveCodexTurnReserveBlock(
-          [
-            readCodexTurnReserveNotification(latest, afterRead),
-            reserveRead?.value,
-            ...(reserveRead
-              ? [
-                  readCodexTurnReserveNotification(
-                    latest,
-                    reserveCheckpoint,
-                    reserveRead.checkpoint.order,
-                  ),
-                ]
-              : []),
-            ...initialReserve,
-          ],
-          reserveRead?.recovered === true ||
-            (latest?.reserveRecoveryOrder ?? 0) > (afterRead?.order ?? Infinity),
-        )
-      : reserveRefused;
+  const reviseReserve = !params.turnRoute?.overlappedNativeTurn && reserveRefused;
+  const turnReserveBlock = reviseReserve
+    ? resolveCodexTurnReserveBlock(
+        [
+          readCodexTurnReserveNotification(latest, afterRead),
+          reserveRead?.value,
+          reserveRead &&
+            readCodexTurnReserveNotification(latest, reserveCheckpoint, afterRead?.order),
+          ...initialReserve,
+        ],
+        reserveRead?.recovered === true ||
+          (latest?.reserveRecoveryOrder ?? 0) > (afterRead?.order ?? Infinity),
+      )
+    : reserveRefused;
   const reserveRefusal = reserveRefused ? (turnReserveBlock ? "blocked" : "recovered") : undefined;
   const reserveResetAt = turnReserveBlock
     ? selectSnapshotBlockingReset(turnReserveBlock, now, undefined, "lower-bound")?.resetsAtMs
@@ -538,13 +532,14 @@ async function refreshCodexUsageLimitError(params: {
         cached?.reserveEvidence?.rateLimitReachedType?.order ??
         0) || reserveRead?.typedRefusal === true;
   const nativeMessage =
-    reserveRefused &&
-    !params.turnRoute?.overlappedNativeTurn &&
+    reviseReserve &&
     (newerRefusal ||
       reserveResetAt !==
-        selectSnapshotBlockingReset(reserveRefused, now, undefined, "lower-bound")?.resetsAtMs)
+        selectSnapshotBlockingReset(reviseReserve, now, undefined, "lower-bound")?.resetsAtMs)
       ? undefined
-      : params.source.message;
+      : reserveResetAt === undefined
+        ? params.source.message
+        : stripCodexRetryAdvice(params.source.message);
   const message =
     reserveRefusal === "recovered"
       ? "Codex reported that Reserve has recovered. Retry the request."
@@ -575,7 +570,10 @@ async function refreshCodexUsageLimitError(params: {
       ? {
           // Recovery removes the Reserve wait, not the turn's Reserve attribution.
           retryAt: turnReserveBlock ? reserveResetAt : now,
-          nativeMessage: turnReserveBlock ? (nativeMessage ?? undefined) : undefined,
+          nativeMessage:
+            turnReserveBlock && reserveResetAt === undefined
+              ? (nativeMessage ?? undefined)
+              : undefined,
         }
       : undefined,
     promptError,
@@ -605,8 +603,9 @@ function readTurnQuotaNotice(
     cached,
     currentOrdinary ? { ...checkpoint, order: currentOrdinary.order } : checkpoint,
   );
-  if (reserve && resolveCodexTurnReserveBlock([reserve])) {
-    // Once a newer Reserve refusal owns the turn, older in-turn Reserve meters can supply timing.
+  const reserveBlock = reserve && resolveCodexTurnReserveBlock([reserve]);
+  if (reserveBlock && (!currentOrdinary || reserveBlock.rateLimitReachedType != null)) {
+    // A meter cannot replace an already-attributed ordinary refusal.
     return {
       reserve: currentOrdinary ? readCodexTurnReserveNotification(cached, checkpoint) : reserve,
     };

@@ -19,6 +19,15 @@ export function extractCodexRetryHint(message: string | undefined): string | und
   return message?.match(CODEX_RETRY_ADVICE)?.[1]?.trim();
 }
 
+export function stripCodexRetryAdvice(message: string | null | undefined): string | undefined {
+  return (
+    message
+      ?.replace(new RegExp(CODEX_RETRY_ADVICE, "giu"), "")
+      .replace(/\bretry(?:[- ]after\b\s*:?\s*| in\s+)(?:[^.!?\n;]|\.(?=\d))+(?:[.!?]|$)/giu, "")
+      .trim() || undefined
+  );
+}
+
 /** Render the measured wait without turning a lower bound into a promise. */
 export function formatCodexQuotaRetryGuidance(params: {
   message: string | undefined;
