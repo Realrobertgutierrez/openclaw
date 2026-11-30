@@ -247,14 +247,19 @@ export function isSameQuotaCredential(
   if (normalizeProviderId(expected.provider) !== normalizeProviderId(current.provider)) {
     return false;
   }
+  // Secret resolution overlays a value on the runtime credential without changing
+  // its saved identity. An explicit reference overrides plaintext on either side.
   if (expected.type === "api_key" && current.type === "api_key") {
-    return expected.key === current.key && isDeepStrictEqual(expected.keyRef, current.keyRef);
+    return (
+      isDeepStrictEqual(expected.keyRef, current.keyRef) &&
+      (current.keyRef !== undefined || expected.key === current.key)
+    );
   }
   return (
     expected.type === "token" &&
     current.type === "token" &&
-    expected.token === current.token &&
-    isDeepStrictEqual(expected.tokenRef, current.tokenRef)
+    isDeepStrictEqual(expected.tokenRef, current.tokenRef) &&
+    (current.tokenRef !== undefined || expected.token === current.token)
   );
 }
 
