@@ -15,7 +15,10 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import { readCodexUsageLimitAccountEvidence } from "./rate-limit-account-read.js";
-import type { CodexAccountBillingObservation } from "./rate-limit-billing.js";
+import {
+  isCodexCreditDepletion,
+  type CodexAccountBillingObservation,
+} from "./rate-limit-billing.js";
 import {
   confirmsMeasuredCodexAccountCapacity,
   isUntimedCodexAccountRead,
@@ -106,7 +109,7 @@ type CodexUsageLimitErrorSource = {
 
 type CodexUsageLimitErrorResult = {
   message: string;
-  promptError: Error;
+  promptError: Error & { readonly code?: string };
   rateLimitsForProfile?: CodexRateLimitObservation;
   accountBilling?: CodexAccountBillingObservation;
   authHandoff?: CodexAppServerAuthHandoff;
@@ -302,6 +305,10 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
       });
     }
   }
+  // An accepted allowance settles billing without changing the failed turn's code.
+  const billingFailure =
+    confirmedCreditDepletion ||
+    (settlement.billingHandled && isCodexCreditDepletion(promptError.code));
   // An ordinary billing observation must not classify or time a Reserve retry.
   if (reserveRetry) {
     recordNativeRateLimitFailure(promptError, {
@@ -311,10 +318,10 @@ export async function markCodexAuthProfileBlockedFromRateLimits(params: {
         ? { billingFallbackObservedAt: accountBilling.observedAt }
         : {}),
     });
-  } else if (typeof blockedUntil === "number" || confirmedCreditDepletion) {
+  } else if (typeof blockedUntil === "number" || billingFailure) {
     recordNativeRateLimitFailure(promptError, {
       kind: "account",
-      ...(confirmedCreditDepletion && {
+      ...(billingFailure && {
         reason: "billing",
         ...(settlement.billingHandled && { billingHandled: true }),
       }),
