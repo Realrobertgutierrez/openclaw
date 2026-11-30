@@ -9,6 +9,7 @@ import {
 import {
   buildCodexAppServerUsageSnapshot,
   formatCodexUsageLimitErrorMessage,
+  summarizeCodexAccountUsage,
 } from "./rate-limits.js";
 
 function clientIdentity(): CodexAppServerClient {
@@ -109,24 +110,60 @@ it.each([
   },
 );
 
-it("does not revive a credit balance cleared by a newer measured read", () => {
+it("retains the reason from a typed meterless refusal without refreshing the sample", () => {
   const client = clientIdentity();
+  const start = Date.UTC(2026, 10, 29);
+  using now = vi.spyOn(Date, "now").mockReturnValue(start);
+  rememberCodexRateLimitsRead(client, {
+    ordinaryUsageAllowed: true,
+    rateLimits: { limitId: "codex", primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } },
+  });
+  now.mockReturnValue(start + 40_000);
+  rememberCodexRateLimitsRead(client, {
+    rateLimits: {
+      limitId: "codex",
+      primary: null,
+      secondary: null,
+      rateLimitReachedType: "workspace_owner_credits_depleted",
+    },
+  });
+  const saved = readRecentCodexRateLimits(client, 60_000, "saved-account");
+  expect(saved).toHaveProperty(
+    "rateLimits.rateLimitReachedType",
+    "workspace_owner_credits_depleted",
+  );
+  expect(summarizeCodexAccountUsage(saved)).toMatchObject({ blocked: true });
+  expect(
+    buildCodexAppServerUsageSnapshot(saved).windows.map((window) => window.usedPercent),
+  ).toEqual([20, 35]);
+  now.mockReturnValue(start + 61_000);
+  expect(readRecentCodexRateLimits(client, 60_000, "saved-account")).toBeUndefined();
+});
+
+it("does not revive credits or renew the selected sample after an older measured read", () => {
+  const client = clientIdentity();
+  const start = Date.UTC(2026, 10, 29);
+  using now = vi.spyOn(Date, "now").mockReturnValue(start);
   const meters = { limitId: "codex", primary: { usedPercent: 20 }, secondary: { usedPercent: 35 } };
   rememberCodexRateLimitsRead(client, { rateLimits: { ...meters, credits: { balance: "8" } } });
   const older = captureCodexRateLimitCheckpoint();
   const newer = captureCodexRateLimitCheckpoint();
   rememberCodexRateLimitsRead(client, { rateLimits: { ...meters, credits: null } }, newer);
+  now.mockReturnValue(start + 4_000);
   rememberCodexRateLimitsRead(
     client,
-    { rateLimits: { ...meters, credits: { balance: "2" } } },
+    { rateLimits: { ...meters, primary: { usedPercent: 40 }, credits: { balance: "2" } } },
     older,
   );
   const snapshot = buildCodexAppServerUsageSnapshot(
     readRecentCodexRateLimits(client, 60_000, "saved-account"),
     { accountDetails: true },
   );
-  expect(snapshot.windows).toHaveLength(2);
+  expect(snapshot.windows.map((window) => window.usedPercent)).toEqual([20, 35]);
   expect(snapshot.billing ?? []).toEqual([]);
+  now.mockReturnValue(start + 61_000);
+  expect(readRecentCodexRateLimits(client, 60_000, "saved-account")).toBeUndefined();
+  expect(readRecentCodexRateLimits(client, 60_000)).toBeUndefined();
 });
 
 it("reports fresh Reserve retry guidance without reviving expired ordinary meters", () => {
