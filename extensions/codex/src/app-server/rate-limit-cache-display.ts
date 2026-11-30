@@ -52,13 +52,17 @@ export function readFreshCodexRateLimitDisplay(
   maxAgeMs: number,
   view: "retry-guidance" | "saved-account",
 ): JsonValue | undefined {
+  const fresh = readFreshOrdinaryDisplay(
+    state,
+    maxAgeMs,
+    view === "retry-guidance" ? "ordinary-meters" : undefined,
+  );
   if (view === "saved-account") {
-    return readFreshCodexUsage(state, maxAgeMs)?.value;
+    return fresh;
   }
-  const fresh = readFreshCodexUsage(state, maxAgeMs, "ordinary-meters");
   const reserve = state?.independentDisplayRows?.get("gpt-reserve");
   if (!reserve || maxAgeMs <= 0) {
-    return fresh?.value;
+    return fresh;
   }
   const cutoff = Date.now() - maxAgeMs;
   const projected: JsonObject = {};
@@ -70,16 +74,45 @@ export function readFreshCodexRateLimitDisplay(
       }
     }
   }
-  if (fresh) {
+  if (fresh !== undefined) {
     const reserveRow = projectIndependentRow(reserve);
     for (const key of RESERVE_GUIDANCE_FIELDS) {
       delete reserveRow[key];
     }
-    return mergeRateLimitUpdate(fresh.value, { ...reserveRow, ...projected }, "gpt-reserve", false);
+    return mergeRateLimitUpdate(fresh, { ...reserveRow, ...projected }, "gpt-reserve", false);
   }
   return Object.keys(projected).length
     ? { rateLimits: { limitId: "gpt-reserve", ...projected } }
     : undefined;
+}
+
+function readFreshOrdinaryDisplay(
+  state: CodexUsageDisplay | undefined,
+  maxAgeMs: number,
+  view?: "ordinary-meters",
+): JsonValue | undefined {
+  const primaryAt = state?.accountDisplayWindows?.primary?.observedAt;
+  const secondaryAt = state?.accountDisplayWindows?.secondary?.observedAt;
+  if (
+    state &&
+    maxAgeMs > 0 &&
+    primaryAt !== undefined &&
+    secondaryAt !== undefined &&
+    Math.abs(primaryAt - secondaryAt) >= maxAgeMs
+  ) {
+    // A partial sample received after its sibling expired starts a new view.
+    // Merely querying after the earlier deadline still expires the old view.
+    const newerAt = Math.max(primaryAt, secondaryAt);
+    if (Date.now() - newerAt >= maxAgeMs) {
+      return undefined;
+    }
+    const expired = primaryAt < secondaryAt ? "primary" : "secondary";
+    const row = readCodexAccountRateLimitRow(state.value);
+    if (row) {
+      return mergeRateLimitUpdate(state.value, { ...row, [expired]: null }, "codex", false);
+    }
+  }
+  return readFreshCodexUsage(state, maxAgeMs, view)?.value;
 }
 
 export function projectCodexAccountReadDisplay(

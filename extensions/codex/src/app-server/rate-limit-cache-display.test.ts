@@ -237,6 +237,33 @@ it.each([false, true])(
   },
 );
 
+it.each(["primary", "secondary"] as const)(
+  "uses a fresh %s sample without bringing back the expired sibling",
+  (key) => {
+    const client = clientIdentity();
+    const start = Date.UTC(2026, 10, 29);
+    using now = vi.spyOn(Date, "now").mockReturnValue(start);
+    const saved = () => readRecentCodexRateLimits(client, 60_000, "saved-account");
+    rememberCodexRateLimitsRead(client, {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 20 },
+        secondary: { usedPercent: 35 },
+      },
+    });
+    now.mockReturnValue(start + 61_000);
+    expect(saved()).toBeUndefined();
+    rememberCodexRateLimitsRead(client, {
+      rateLimits: { limitId: "codex", [key]: { usedPercent: 22 } },
+    });
+    expect(
+      buildCodexAppServerUsageSnapshot(saved()).windows.map((window) => window.usedPercent),
+    ).toEqual([22]);
+    now.mockReturnValue(start + 122_000);
+    expect(saved()).toBeUndefined();
+  },
+);
+
 it("orders windows independently when the newest measured read has only one window", () => {
   const client = clientIdentity();
   const start = Date.UTC(2026, 10, 29);
