@@ -145,7 +145,9 @@ export async function upgradeStateDirectory(params: {
       let restore: StateUpgradeRestore | undefined;
       try {
         restore = await beginStateUpgradeRestore(env);
-        const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory.targets);
+        const legacySources =
+          inventory.legacySources ??
+          (await hasLegacyStateSources(stateDir, config, env, inventory.targets));
         // Additive-only schema work has no historical content repair to run.
         // Reader-floor upgrades retain the full Doctor detector after convergence.
         if (outdated.length === 0 && !configRepair && !includeRepair && !legacySources) {
